@@ -24,6 +24,7 @@ Only what is built and tested is listed as done.
 | Rule R3 `brake`, the panic brake | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); not yet installed in pockets by the transactions |
+| Rule R5 `payment_fee`, the protocol's fee on pocket payments (rate, maximum, notice and threshold are deployment values, not set yet) | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); not yet installed in pockets by the transactions |
 | Test stablecoin `tUSD` for devnet and preprod (a faucet, no value) | Minting policy done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak) |
 | Transactions: create the safe and a pocket, fund a pocket, pay from it within the daily cap | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
 | Other transactions (top-up from the safe, brake, suppliers, scheduled payments, close) | Planned |

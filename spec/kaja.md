@@ -70,6 +70,7 @@ Kaja adds three rules and reuses everything else:
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**; not yet installed in pockets by the off-chain builders |
+| **R5 `payment_fee`** | Kaja, `on-chain/validators/kaja/payment_fee.ak` | **Implemented and tested**; not yet installed in pockets by the off-chain builders, and its deployment values are not set |
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | **Off-chain: create the safe and a pocket, deposit into a pocket, pay from a pocket** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
@@ -108,15 +109,22 @@ for the smallest kind of business: one owner, a few managers, no crypto team.
 
 **How Kaja earns.** By a fee on payments, like a payment processor, and by
 nothing else: there is no subscription. The fee is a share of the stablecoin
-that leaves a pocket in a payment. It is not implemented at this commit, and
-the rate is not set here. Three properties are part of the design, because the
-payer has to be able to rely on them:
+that leaves a pocket in a payment, enforced on chain by rule R5
+`payment_fee` (§7.7). The rate, its maximum, the notice period and the
+settlement threshold are not set in this repository: they are deployment
+values. Three properties are part of the design, because the payer has to be
+able to rely on them:
 
 - a **hard maximum** fixed in the rule a shop installs, which the operator can
   never exceed;
 - **notice before any change** of the rate, enforced by the apply delay of a
   library Settings instance;
 - a rate of **zero** is valid.
+
+The fee is owed on every payment, whoever signs it, and accrues exactly (no
+rounding per payment); it is paid to the protocol's address inside a payment,
+once the amount owed reaches a threshold. Only pockets pay it: the safe does
+not.
 
 Because the protocol is non-custodial, the owner can always remove a rule or
 close a pocket. Revenue therefore depends on the service being worth paying
@@ -166,7 +174,9 @@ flowchart TB
     r1["R1 daily_cap_token"]
     r2["R2 suppliers_only"]
     r3["R3 brake"]
+    r5["R5 payment_fee"]
   end
+  protocol([Kaja protocol])
 
   owner -- "tops up" --> safe
   safe -- "top-up (owner signs)" --> pocket
@@ -174,7 +184,10 @@ flowchart TB
   manager -- "pays, within the rules" --> pocket
   pocket -- "payment" --> supplier
   vesting -- "claim on the due date" --> supplier
-  pocket -. "every spend runs" .-> r1 & r2 & r3 & feeCap
+  pocket -. "every spend runs" .-> r1 & r2 & r3 & r5 & feeCap
+  r5 -. "reads the rate" .-> rate["settings<br/>fee rate"]
+  pocket -- "fee, once it reaches the threshold" --> protocol
+  protocol -- "proposes rate changes, with notice" --> rate
   safe -. "every spend runs" .-> feeCap
   safe & pocket -. "every deposit runs" .-> depositList
   safe -. "reads" .-> floors
@@ -192,8 +205,9 @@ For one shop with one manager:
 | Safe floor | library `settings` | `WalletConfig { members: [owner], threshold: 1 }` |
 | Pocket floor | library `settings` | `WalletConfig { members: [manager, owner], threshold: 1 }`, with an apply delay so a change of manager is visible before it takes effect |
 | Pause flag | library `settings_typed` | `ProtocolSettings { pause_protocol: False }`, no apply delay |
+| Fee rate | library `settings`, administered by the protocol operator | The rate in parts per million, with an apply delay that is the notice period. One instance for every shop |
 | Safe | library `smart_wallet`, `admin = owner` | `spenders`: `fee_cap`. `depositors`: `asset_deposit_allow_list` (ADA and the stablecoin) |
-| Pocket | library `smart_wallet`, `admin = owner` | `spenders`: `fee_cap`, `daily_cap_token`, `suppliers_only`, `brake`. `depositors`: `asset_deposit_allow_list` (ADA and the stablecoin) |
+| Pocket | library `smart_wallet`, `admin = owner` | `spenders`: `fee_cap`, `daily_cap_token`, `suppliers_only` (its list starts with the protocol's address, so a manager's payment can settle the fee), `brake`, `payment_fee`. `depositors`: `asset_deposit_allow_list` (ADA and the stablecoin) |
 
 Each further manager gets one more pocket and one more pocket floor. The pause
 flag is shared by all of a shop's pockets.
@@ -405,6 +419,49 @@ No script can be shared between pockets: the wallet and its floor Settings
 are parameterised by the pocket's own seed UTxO, and every rule by its
 pocket's address.
 
+### 7.7 R5 `payment_fee` (implemented)
+
+`on-chain/validators/kaja/payment_fee.ak`
+
+| | |
+|---|---|
+| **Parameters** | `wallet`, `wallet_token_name`: the pocket. `asset_policy`, `asset_name`: the stablecoin. `rate_settings_policy`, `rate_settings_token_name`: the NFT of the Settings instance holding the rate. `max_rate`: parts per million, `0 <= max_rate <= 1_000_000`. `threshold`: positive, in the asset's smallest unit. `protocol`: the address the fee is paid to. |
+| **Own data** | `FeeState { owed }`: what the pocket owes, in millionths of the asset's smallest unit; must be `{ 0 }` at registration. |
+| **Reference input** | The rate Settings UTxO, always. |
+
+**Rule.** The same for every signer; the owner's approval does not lift it.
+Let `leaving` be the asset the pocket UTxO (the one carrying its NFT) loses,
+`settled` the asset the outputs at exactly `protocol` receive, and `rate` the
+Settings value in force (`current`). All of:
+
+1. `0 <= rate <= max_rate`.
+2. `settled <= leaving`: what settles the fee comes out of the pocket.
+3. `owed' = owed + (leaving - settled) * rate - settled * 1_000_000`, and
+   `0 <= owed' < threshold * 1_000_000`.
+4. The output state is exactly `{ owed' }`.
+
+So every payment adds its exact fee to the debt, the debt never becomes a
+credit, and the payment that brings it to the threshold must also settle it,
+in whole units, down below the threshold.
+
+**Why the rate lives in a Settings instance.** The library's Settings changes
+a value in two steps, propose then apply, with an apply delay between them:
+a change is on chain, visible to every shop, for the whole delay before it
+applies. The delay is the notice period. The ceiling `max_rate` is in the
+rule's own parameters, which the shop installed, so no Settings value can
+exceed it.
+
+**With R2.** Settling pays the pocket's tokens to the protocol's address. R2
+lets the pocket pay only listed addresses, so the builders put the protocol's
+address in the supplier list when they create a pocket. An owner who removes
+it can still settle (the owner's approval lifts R2), but the manager's
+payments stop once the debt reaches the threshold.
+
+**What the rule does not do.** It does not stop the owner from removing it
+(`UpdatePermissions`) or closing the pocket; a debt below the threshold is
+then never paid. The protocol cannot take anything: it only receives what a
+payment settles.
+
 ## 8. Transactions
 
 Builders exist for creating the safe and a pocket, depositing into a pocket,
@@ -515,12 +572,20 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   Settings say.
 - **K9. Non-custodial.** No validator parameter and no Settings value names a
   credential other than the shop's own (owner, managers) and the shop's own
-  script instances. The test token (R4) has no issuer: anyone may mint it.
+  script instances, with one exception: R5 names the protocol's address, which
+  can only receive the fee, and reads the rate from a Settings instance the
+  protocol operator administers, within the rule's maximum. The test token
+  (R4) has no issuer: anyone may mint it.
 - **K10. Authentic state only.** A rule reads pocket state only from the UTxO
-  carrying the pocket NFT, and the pause flag only from the UTxO carrying the
-  Settings NFT fixed in its parameters.
+  carrying the pocket NFT, and the pause flag and the fee rate only from the
+  UTxO carrying the Settings NFT fixed in its parameters.
 - **K11. Reference scripts stay the owner's.** An output of `script_store`
   is spent only with the approval of the owner its datum names.
+- **K12. The fee is exact and bounded.** Every spend of a pocket that keeps
+  R5 adds exactly `rate` parts per million of what it pays out to the debt,
+  with `rate` never above the rule's `max_rate`; the debt is never negative
+  and is below the threshold after every spend; the owner's approval does
+  not change this.
 
 ### Traceability
 
@@ -558,6 +623,13 @@ have no tests yet.
 | K3, the owner's approval | `suppliers_only` | `withdraw_accepts_an_owner_payment_to_anyone`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
 | K7 | `suppliers_only` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed` |
 | K10 | `suppliers_only` | `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| K12, accruing | `payment_fee` | `withdraw_accrues_the_rate_on_a_payment`, `withdraw_accrues_a_payment_of_one_unit_exactly`, `withdraw_adds_to_what_is_already_owed`, `withdraw_accepts_a_spend_of_nothing`, `withdraw_rejects_an_understated_debt`, `withdraw_rejects_keeping_the_old_debt`, `prop_only_the_exact_debt_is_accepted` |
+| K12, settling | `payment_fee` | `withdraw_accepts_a_debt_just_below_the_threshold`, `withdraw_rejects_reaching_the_threshold_without_settling`, `withdraw_accepts_a_spend_that_settles`, `withdraw_accepts_settling_everything`, `withdraw_rejects_settling_too_little`, `withdraw_rejects_paying_the_protocol_more_than_owed`, `withdraw_rejects_a_settlement_to_another_stake_address`, `withdraw_rejects_settling_more_than_the_pocket_lost`, `prop_settling_leaves_less_than_the_threshold` |
+| K12, the rate | `payment_fee` | `withdraw_accepts_the_maximum_rate`, `withdraw_accepts_a_rate_of_zero`, `withdraw_rejects_a_rate_one_part_above_the_maximum`, `withdraw_rejects_a_negative_rate`, `withdraw_rejects_a_malformed_rate` |
+| K12, the owner | `payment_fee` | `withdraw_charges_the_owner_too`, `withdraw_charges_the_owner_like_anyone` |
+| K12, parameters and initial state | `payment_fee` | `publish_accepts_registration_with_nothing_owed`, `publish_rejects_registration_with_a_debt`, `publish_rejects_registration_with_a_credit`, `publish_accepts_a_maximum_of_all_of_it`, `publish_rejects_a_maximum_above_all_of_it`, `publish_rejects_a_negative_maximum`, `publish_rejects_a_threshold_of_zero` |
+| K7 | `payment_fee` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed` |
+| K10 | `payment_fee` | `withdraw_rejects_a_rate_under_a_forged_policy`, `withdraw_rejects_a_spend_without_the_rate`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
 | K2, K4, K11 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet): a payment within the cap is accepted and counted, one beyond it is refused by the validators, the rest of the day's budget still goes through |
@@ -578,6 +650,7 @@ the tests named for it do not notice, fails the check.
 | `daily_cap_token` | 24 | 24 |
 | `tusd` | 5 | 5 |
 | `suppliers_only` | 17 | 17 |
+| `payment_fee` | 14 | 14 |
 | `script_store` | 3 | 3 |
 
 The mutants cover each condition of each handler: the parameter and initial
@@ -648,6 +721,11 @@ vulnerability catalogue.
   funding are all refused; so are deposit-taking certificates, treasury
   donations and governance proposals, which would move value outside the
   outputs.
+- **Dodging or inflating the fee** (K12). R5 accepts exactly one new debt
+  per spend; the owner's approval does not lift it; a settlement counts only
+  at the protocol's exact address and only out of what the pocket lost; the
+  rate is read only from the Settings NFT fixed in the parameters and never
+  above `max_rate`.
 - **Faking the passage of time** (`time-handling`; K4). The end of a hold is
   proved only by the transaction's lower validity bound, which the ledger does
   not accept from the future. An upper bound proves nothing.
@@ -700,7 +778,13 @@ the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
   The library's `lovelace_spending_period_limit` can cap it per day; whether to
   add it is decided when the pocket is assembled and its execution budget is
   measured.
-- **The fee is not bounded yet.** R2 lets a pocket's ADA go to the fee, and
+- **The operator's Settings must stay available.** Every pocket spend reads
+  the rate Settings UTxO. The library keeps its NFT locked at the Settings
+  script; the operator can change the value (within `max_rate`, with notice)
+  but not remove the UTxO. The apply delay, which is the notice period, is
+  not validated on chain (smart-wallet spec §8 notes the same for every
+  Settings instance): the deployment sets it and publishes it.
+- **The transaction fee is not bounded yet.** R2 lets a pocket's ADA go to the fee, and
   `fee_cap` is not wired yet (§2). A manager could burn a pocket's ADA as an
   oversized fee: the ADA is destroyed, not taken, and the tokens are not
   affected.
