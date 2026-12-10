@@ -67,7 +67,7 @@ Kaja adds three rules and reuses everything else:
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | R2 `suppliers_only` | Kaja | Specified below; not implemented |
-| R4 `tusd` (test stablecoin) | Kaja | Specified below; not implemented |
+| **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | Off-chain actions, web app, preprod deployment | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
@@ -332,14 +332,22 @@ transaction cannot each claim the other's funds as "outside". Rewriting the
 list is part of the rule's own transition, open to a transaction the owner
 approves and to no other.
 
-### 7.5 R4 `tusd` (specified, not implemented)
+### 7.5 R4 `tusd` (implemented)
+
+`on-chain/validators/kaja/tusd.ak`
 
 A minting policy for a **test** stablecoin, used on devnet and preprod so that
-anyone can try Kaja with nothing but test ADA. It is a faucet: anyone may mint
-up to a fixed amount per transaction, under the one asset name the policy
-allows. The token has no value and is not part of the product. The rules take
-the asset they cap as a parameter and never ask who minted it, so on mainnet a
-shop configures an existing stablecoin and no validator changes.
+anyone can try Kaja with nothing but test ADA. The token has no value and is
+not part of the product.
+
+It is a faucet. The policy takes no parameters and asks for no signature: a
+transaction may mint up to `max_mint` (1,000 tUSD, at 6 decimals) of the one
+asset name `tUSD`, and may burn any amount. Nothing else may be minted or
+burned under the policy in the same transaction.
+
+The rules take the asset they work with as a parameter and never ask who
+minted it, so on mainnet a shop configures an existing stablecoin and no
+validator changes.
 
 ## 8. Transactions
 
@@ -434,7 +442,7 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   Settings say.
 - **K9. Non-custodial.** No validator parameter and no Settings value names a
   credential other than the shop's own (owner, managers) and the shop's own
-  script instances. The test token's issuer key is outside the product.
+  script instances. The test token (R4) has no issuer: anyone may mint it.
 - **K10. Authentic state only.** A rule reads pocket state only from the UTxO
   carrying the pocket NFT, and the pause flag only from the UTxO carrying the
   Settings NFT fixed in its parameters.
@@ -468,6 +476,7 @@ have no tests yet.
 | K7 | `daily_cap_token` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed`, `publish_rejects_out_of_band_unregistration` |
 | K10 | `brake` | `withdraw_rejects_a_manager_spend_without_the_pause_settings`, `withdraw_rejects_pause_settings_under_a_forged_policy`, `withdraw_rejects_pause_settings_under_another_token_name`, `withdraw_ignores_a_look_alike_claiming_not_paused`, `withdraw_rejects_a_malformed_pause_value`, `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K1, K3, K8, K9 | | None yet |
 
 ### How the tests are checked
@@ -483,6 +492,7 @@ the tests named for it do not notice, fails the check.
 |---|---|---|
 | `brake` | 14 | 14 |
 | `daily_cap_token` | 24 | 24 |
+| `tusd` | 5 | 5 |
 
 The mutants cover each condition of each handler: the parameter and initial
 state checks, the owner's exemption in both directions, each bound off by one

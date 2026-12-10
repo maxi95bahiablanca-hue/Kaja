@@ -405,6 +405,46 @@ const RULES = {
       },
     ],
   },
+
+  tusd: {
+    file: "validators/kaja/tusd.ak",
+    tests: "kaja/tusd",
+    mutants: [
+      {
+        name: "any asset name may be minted",
+        find: "(name == token_name)?,",
+        replace: "True,",
+        killedBy: ["mint_rejects_another_asset_name"],
+      },
+      {
+        name: "any amount may be minted",
+        find: "(quantity <= max_mint)?,",
+        replace: "True,",
+        killedBy: [
+          "mint_rejects_one_unit_above_the_maximum",
+          "prop_mint_is_approved_iff_within_the_maximum",
+        ],
+      },
+      {
+        name: "the maximum is one unit too tight",
+        find: "(quantity <= max_mint)?,",
+        replace: "(quantity < max_mint)?,",
+        killedBy: ["mint_accepts_exactly_the_maximum"],
+      },
+      {
+        name: "the maximum is one unit too loose",
+        find: "(quantity <= max_mint)?,",
+        replace: "(quantity <= max_mint + 1)?,",
+        killedBy: ["mint_rejects_one_unit_above_the_maximum"],
+      },
+      {
+        name: "burning is refused",
+        find: "(quantity <= max_mint)?,",
+        replace: "(quantity > 0 && quantity <= max_mint)?,",
+        killedBy: ["mint_accepts_a_burn_of_any_size"],
+      },
+    ],
+  },
 };
 
 const jobs = Math.max(1, Number(process.env.MUTATION_JOBS ?? "2") || 2);

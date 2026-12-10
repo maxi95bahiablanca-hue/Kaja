@@ -24,7 +24,7 @@ Only what is built and tested is listed as done.
 | Rule R3 `brake`, the panic brake | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R2 `suppliers_only`, the supplier allow-list | Planned |
-| Test stablecoin for devnet and preprod | Planned |
+| Test stablecoin `tUSD` for devnet and preprod (a faucet, no value) | Minting policy done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak) |
 | Transactions for the safe and the pockets | Planned |
 | Web app | Planned |
 | Preprod deployment | Planned |
