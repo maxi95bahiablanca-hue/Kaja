@@ -69,7 +69,7 @@ Kaja adds three rules and reuses everything else:
 | `lib/protocol_settings.ak` (`ProtocolSettings { pause_protocol }`) | cardano-init scaffold | In use by `brake` |
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
-| R2 `suppliers_only` | Kaja | Specified below; not implemented |
+| **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**; not yet installed in pockets by the off-chain builders |
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | **Off-chain: create the safe and a pocket, deposit into a pocket, pay from a pocket** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
@@ -323,19 +323,46 @@ leaving the pocket are not this instance's business. A cap of zero means the
 manager cannot move the asset at all without the owner. See §10 for the
 pocket's ADA.
 
-### 7.4 R2 `suppliers_only` (specified, not implemented)
+### 7.4 R2 `suppliers_only` (implemented)
 
-A stateful rule whose state is the list of supplier addresses (bounded in
-length). On a spend the owner did not approve: the list is unchanged; the
-transaction has no hidden outflows (the library's `no_hidden_outflows`); and,
-for every asset, the amount sent to addresses outside the list plus the amount
-burned is at most the amount the transaction's key-locked inputs brought in. So
-a manager may add a personal UTxO to pay the fee and take the change back,
-while value that was in the pocket can only reach a listed supplier or the fee.
-Only key-locked inputs count as outside funding, so two pockets spent in one
-transaction cannot each claim the other's funds as "outside". Rewriting the
-list is part of the rule's own transition, open to a transaction the owner
-approves and to no other.
+`on-chain/validators/kaja/suppliers_only.ak`
+
+| | |
+|---|---|
+| **Parameters** | `wallet`, `wallet_token_name`: the pocket. `owner`. |
+| **Own data** | The list of supplier addresses (`List<Address>`), at most `max_suppliers` (20) long. Registration checks the length. |
+
+**Rule.** The current list is read from the pocket input and the new list
+from the pocket output, before anything else; both must decode.
+
+- If the owner approves the transaction: the new list must be at most 20
+  addresses long. Nothing else is checked; this is how the owner edits the
+  list, in any spend of the pocket.
+- Otherwise, all of:
+  1. The list is unchanged.
+  2. No value leaves outside the outputs (the library's
+     `no_hidden_outflows`: no deposit-taking certificate, treasury donation
+     or governance proposal).
+  3. For every asset, ADA included: what goes to outputs that are neither the
+     pocket (the output carrying its NFT) nor a listed supplier, plus what the
+     transaction burns, is at most what its key-locked inputs bring in.
+
+**Why count value instead of outputs.** The library's recipient allow-lists
+require every output outside the wallet to be listed, including the change of
+whoever pays the fee, so the manager's own address would have to be listed,
+and then the manager could pay the pocket's funds to it. Counting value lets
+the manager add a personal UTxO for the fee and take its change back: whatever
+the pocket loses goes to the pocket output, a supplier, an unlisted output, a
+burn or the fee, and unlisted outputs and burns are covered by the manager's
+own funds first. So the pocket's own value reaches only a supplier or the fee.
+
+**What is not outside funding.** Script-locked inputs (two pockets spent in
+one transaction cannot each vouch for the other's outflow), minted tokens, and
+reference inputs. An output at the pocket's address without its NFT is
+unlisted.
+
+**Addresses match in full.** The supplier's payment key with another stake
+key, or none, is another address.
 
 ### 7.5 R4 `tusd` (implemented)
 
@@ -469,7 +496,8 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   leaves a pocket in transactions the owner did not approve never exceeds the
   cap. The count is of that asset itself, by whatever route it leaves.
 - **K3. Suppliers only.** In a transaction the owner did not approve, value
-  that was in a pocket leaves it only to a listed supplier or as the fee.
+  that was in a pocket leaves it only to a listed supplier or as the fee, and
+  the list does not change. The list is never longer than 20 addresses.
 - **K4. Brake.** While the shop is paused (§7.2), no pocket spend passes
   without the owner's approval. Only the pause Settings' administrator can
   pause. A pause that is proposed and never applied stops holding after its
@@ -523,10 +551,17 @@ have no tests yet.
 | K7 | `daily_cap_token` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed`, `publish_rejects_out_of_band_unregistration` |
 | K10 | `brake` | `withdraw_rejects_a_manager_spend_without_the_pause_settings`, `withdraw_rejects_pause_settings_under_a_forged_policy`, `withdraw_rejects_pause_settings_under_another_token_name`, `withdraw_ignores_a_look_alike_claiming_not_paused`, `withdraw_rejects_a_malformed_pause_value`, `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| K3, where value goes | `suppliers_only` | `withdraw_accepts_a_payment_to_a_listed_supplier`, `withdraw_accepts_the_whole_pocket_to_a_listed_supplier`, `withdraw_rejects_a_payment_to_an_unlisted_address`, `withdraw_rejects_the_suppliers_key_with_another_stake_key`, `withdraw_rejects_an_output_at_the_pockets_address_without_the_nft`, `prop_the_pockets_tokens_reach_only_listed_suppliers` |
+| K3, the manager's own funds | `suppliers_only` | `withdraw_accepts_change_the_manager_brought_in`, `withdraw_accepts_change_of_everything_the_manager_brought_in`, `withdraw_rejects_change_with_one_unit_of_the_pockets_token`, `withdraw_rejects_change_with_one_lovelace_of_the_pocket`, `withdraw_does_not_count_a_script_input_as_outside_funds`, `withdraw_does_not_count_minted_tokens_as_outside_funds`, `withdraw_rejects_burning_the_pockets_tokens`, `withdraw_accepts_burning_the_managers_own_tokens` |
+| K3, hidden outflows | `suppliers_only` | `withdraw_rejects_a_deposit_taking_certificate`, `withdraw_rejects_a_treasury_donation`, `withdraw_rejects_a_governance_proposal` |
+| K3, the list | `suppliers_only` | `publish_accepts_a_list_of_suppliers`, `publish_accepts_an_empty_list`, `publish_accepts_the_longest_list`, `publish_rejects_a_list_one_supplier_too_long`, `publish_rejects_malformed_data`, `withdraw_rejects_a_manager_adding_a_supplier`, `withdraw_accepts_the_owner_adding_a_supplier`, `withdraw_accepts_the_owner_removing_every_supplier`, `withdraw_accepts_the_owner_writing_the_longest_list`, `withdraw_rejects_the_owner_writing_a_list_one_too_long`, `withdraw_rejects_the_owner_writing_malformed_data` |
+| K3, the owner's approval | `suppliers_only` | `withdraw_accepts_an_owner_payment_to_anyone`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
+| K7 | `suppliers_only` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed` |
+| K10 | `suppliers_only` | `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
 | K2, K4, K11 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet): a payment within the cap is accepted and counted, one beyond it is refused by the validators, the rest of the day's budget still goes through |
-| K1, K3, K8, K9 | | None yet |
+| K1, K8, K9 | | None yet |
 
 ### How the tests are checked
 
@@ -542,6 +577,7 @@ the tests named for it do not notice, fails the check.
 | `brake` | 14 | 14 |
 | `daily_cap_token` | 24 | 24 |
 | `tusd` | 5 | 5 |
+| `suppliers_only` | 17 | 17 |
 | `script_store` | 3 | 3 |
 
 The mutants cover each condition of each handler: the parameter and initial
@@ -549,7 +585,9 @@ state checks, the owner's exemption in both directions, each bound off by one
 (the cap by one unit, the hold deadline by one millisecond, the period edge by
 one instant), and the accounting itself (counting lovelace instead of the
 token, matching the asset by name only, forgetting earlier spends, netting
-what the transaction mints).
+what the transaction mints; for R2, matching suppliers by payment key only,
+counting script inputs or minted tokens as the manager's own funds, ignoring
+burns, and the funding bound off by one unit).
 
 ## 10. Threat model
 
@@ -602,13 +640,21 @@ vulnerability catalogue.
   K5). In both rules the data is read and checked before, and independently
   of, the approval: an approved spend leaves the brake's marker and the cap's
   count exactly as they were.
+- **Paying the pocket to someone unlisted** (K3). R2 counts value, per
+  asset: whatever goes to an unlisted output or is burned must be covered by
+  key-locked inputs. A self-payment disguised as change, a payment to the
+  supplier's key under another stake key, tokens parked at the pocket's
+  address without its NFT, a burn, or another pocket's input offered as
+  funding are all refused; so are deposit-taking certificates, treasury
+  donations and governance proposals, which would move value outside the
+  outputs.
 - **Faking the passage of time** (`time-handling`; K4). The end of a hold is
   proved only by the transaction's lower validity bound, which the ledger does
   not accept from the future. An upper bound proves nothing.
 
-The two rules are tested one at a time. Tests that run a whole pocket
-transaction through the library's wallet and every rule together come with the
-remaining rule.
+The rules are tested one at a time with `aiken check`. Whole pocket
+transactions, through the library's wallet and the rules a pocket has, run on
+the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
 
 ### Design decisions to be aware of
 
@@ -654,9 +700,12 @@ remaining rule.
   The library's `lovelace_spending_period_limit` can cap it per day; whether to
   add it is decided when the pocket is assembled and its execution budget is
   measured.
-- **Not yet covered.** K1, K3, K8 and K9 are stated but not enforced or tested
-  until the remaining rule and the transaction builders exist (§2). Until R2
-  exists, nothing restricts where a pocket's funds go.
+- **The fee is not bounded yet.** R2 lets a pocket's ADA go to the fee, and
+  `fee_cap` is not wired yet (§2). A manager could burn a pocket's ADA as an
+  oversized fee: the ADA is destroyed, not taken, and the tokens are not
+  affected.
+- **Not yet covered.** K1, K8 and K9 are stated but not enforced or tested
+  until the transaction builders for them exist (§2).
 - **Not applicable.** `cheap-spam` (no shared open state: one pocket per
   manager, the safe only the owner moves), `hash-grinding` (no attacker-chosen
   hashes) and `signature-domain-separation` (no off-chain signed messages).

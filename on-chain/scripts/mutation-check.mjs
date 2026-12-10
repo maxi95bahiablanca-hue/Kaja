@@ -445,6 +445,133 @@ const RULES = {
       },
     ],
   },
+  suppliers_only: {
+    file: "validators/kaja/suppliers_only.ak",
+    tests: "kaja/suppliers_only",
+    mutants: [
+      {
+        name: "registration accepts any length",
+        find: "(list.length(suppliers) <= max_suppliers)?",
+        replace: "True",
+        killedBy: ["publish_rejects_a_list_one_supplier_too_long"],
+      },
+      {
+        name: "registration is one supplier too tight",
+        find: "(list.length(suppliers) <= max_suppliers)?",
+        replace: "(list.length(suppliers) < max_suppliers)?",
+        killedBy: ["publish_accepts_the_longest_list"],
+      },
+      {
+        name: "the owner may write any length",
+        find: "(list.length(next) <= max_suppliers)?",
+        replace: "True",
+        killedBy: ["withdraw_rejects_the_owner_writing_a_list_one_too_long"],
+      },
+      {
+        name: "the owner's list is one supplier too tight",
+        find: "(list.length(next) <= max_suppliers)?",
+        replace: "(list.length(next) < max_suppliers)?",
+        killedBy: ["withdraw_accepts_the_owner_writing_the_longest_list"],
+      },
+      {
+        name: "nobody is the owner",
+        find: "if authorization.is_authorized(\n      owner,\n      self.extra_signatories,\n      self.withdrawals,\n    ) {",
+        replace: "if False {",
+        killedBy: [
+          "withdraw_accepts_the_owner_adding_a_supplier",
+          "withdraw_accepts_an_owner_payment_to_anyone",
+        ],
+      },
+      {
+        name: "everyone is the owner",
+        find: "if authorization.is_authorized(\n      owner,\n      self.extra_signatories,\n      self.withdrawals,\n    ) {",
+        replace: "if True {",
+        killedBy: [
+          "withdraw_rejects_a_payment_to_an_unlisted_address",
+          "withdraw_rejects_a_manager_adding_a_supplier",
+        ],
+      },
+      {
+        name: "a script owner cannot approve",
+        find: "      self.extra_signatories,\n      self.withdrawals,\n    ) {",
+        replace: "      self.extra_signatories,\n      [],\n    ) {",
+        killedBy: ["withdraw_accepts_a_script_owner_that_was_invoked"],
+      },
+      {
+        name: "the manager may rewrite the list",
+        find: "(next == current)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_manager_adding_a_supplier"],
+      },
+      {
+        name: "value may leave outside the outputs",
+        find: "no_hidden_outflows(self)?,",
+        replace: "True,",
+        killedBy: [
+          "withdraw_rejects_a_deposit_taking_certificate",
+          "withdraw_rejects_a_treasury_donation",
+          "withdraw_rejects_a_governance_proposal",
+        ],
+      },
+      {
+        name: "outflows are not counted",
+        find: "only_outside_funds_leave_unlisted(\n          self,\n          wallet,\n          wallet_token_name,\n          current,\n        )?,",
+        replace: "True,",
+        killedBy: [
+          "withdraw_rejects_a_payment_to_an_unlisted_address",
+          "withdraw_rejects_change_with_one_unit_of_the_pockets_token",
+          "prop_the_pockets_tokens_reach_only_listed_suppliers",
+        ],
+      },
+      {
+        name: "any output at the pocket's address is the pocket",
+        find: "assets.has_nft(output.value, wallet_hash, wallet_token_name),",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_an_output_at_the_pockets_address_without_the_nft"],
+      },
+      {
+        name: "suppliers are matched by payment key only",
+        find: "list.has(suppliers, output.address),",
+        replace:
+          "list.any(\n          suppliers,\n          fn(a) { a.payment_credential == output.address.payment_credential },\n        ),",
+        killedBy: ["withdraw_rejects_the_suppliers_key_with_another_stake_key"],
+      },
+      {
+        name: "script inputs count as outside funds",
+        find: "Script(_) -> total",
+        replace: "Script(_) -> assets.merge(total, input.output.value)",
+        killedBy: ["withdraw_does_not_count_a_script_input_as_outside_funds"],
+      },
+      {
+        name: "burns are not counted",
+        find: "if quantity < 0 {",
+        replace: "if False {",
+        killedBy: ["withdraw_rejects_burning_the_pockets_tokens"],
+      },
+      {
+        name: "minting counts as outside funds",
+        find: "      } else {\n        total\n      }\n    },\n  )\n  let outside",
+        replace:
+          "      } else {\n        assets.add(total, policy, name, -quantity)\n      }\n    },\n  )\n  let outside",
+        killedBy: ["withdraw_does_not_count_minted_tokens_as_outside_funds"],
+      },
+      {
+        name: "one unit of the pocket may leave unlisted",
+        find: "quantity <= assets.quantity_of(outside, policy, name)",
+        replace: "quantity <= assets.quantity_of(outside, policy, name) + 1",
+        killedBy: [
+          "withdraw_rejects_change_with_one_unit_of_the_pockets_token",
+          "withdraw_rejects_change_with_one_lovelace_of_the_pocket",
+        ],
+      },
+      {
+        name: "the manager's own funds are one unit short",
+        find: "quantity <= assets.quantity_of(outside, policy, name)",
+        replace: "quantity < assets.quantity_of(outside, policy, name)",
+        killedBy: ["withdraw_accepts_change_of_everything_the_manager_brought_in"],
+      },
+    ],
+  },
   script_store: {
     file: "validators/kaja/script_store.ak",
     tests: "kaja/script_store",
