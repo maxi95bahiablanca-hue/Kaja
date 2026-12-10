@@ -445,6 +445,34 @@ const RULES = {
       },
     ],
   },
+  script_store: {
+    file: "validators/kaja/script_store.ak",
+    tests: "kaja/script_store",
+    mutants: [
+      {
+        name: "anyone may spend",
+        find: "authorization.is_authorized(owner, self.extra_signatories, self.withdrawals)",
+        replace: "True",
+        killedBy: [
+          "spend_rejects_another_signature",
+          "spend_rejects_a_script_owner_that_was_not_invoked",
+        ],
+      },
+      {
+        name: "a script owner cannot approve",
+        find: "authorization.is_authorized(owner, self.extra_signatories, self.withdrawals)",
+        replace: "authorization.is_authorized(owner, self.extra_signatories, [])",
+        killedBy: ["spend_accepts_a_script_owner_that_was_invoked"],
+      },
+      {
+        name: "an output without a datum is anyone's",
+        find: "expect Some(owner) = owner\n    authorization.is_authorized(owner, self.extra_signatories, self.withdrawals)",
+        replace:
+          "when owner is {\n      Some(owner) ->\n        authorization.is_authorized(owner, self.extra_signatories, self.withdrawals)\n      None -> True\n    }",
+        killedBy: ["spend_rejects_an_output_without_a_datum"],
+      },
+    ],
+  },
 };
 
 const jobs = Math.max(1, Number(process.env.MUTATION_JOBS ?? "2") || 2);

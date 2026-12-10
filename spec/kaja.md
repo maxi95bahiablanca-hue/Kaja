@@ -35,7 +35,9 @@ library `settings` instance, and the pause flag in a `settings_typed` instance.
 The Kaja rules are **delegated withdraw-0 scripts** plugged into each pocket's
 `spenders` map, written against the library's `smart_wallet/withdrawal`
 framework. The library runs every delegated script on every spend, so a rule
-cannot be skipped.
+cannot be skipped. Those scripts together are larger than a transaction may
+be, so each wallet's scripts are published once as reference scripts, in
+outputs that the owner can always take back (`script_store`, §7.6).
 
 ### What the library ships and what Kaja adds
 
@@ -68,6 +70,7 @@ Kaja adds three rules and reuses everything else:
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | R2 `suppliers_only` | Kaja | Specified below; not implemented |
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
+| **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | Off-chain actions, web app, preprod deployment | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
@@ -349,6 +352,30 @@ The rules take the asset they work with as a parameter and never ask who
 minted it, so on mainnet a shop configures an existing stablecoin and no
 validator changes.
 
+### 7.6 `script_store` (implemented)
+
+`on-chain/validators/kaja/script_store.ak`
+
+A spending validator with no parameters. Each of its outputs holds one
+reference script, and its inline datum is the owner's credential. An output is
+spent only with that owner's approval (a key signs, a script is invoked as a
+withdrawal); an output without a datum cannot be spent at all.
+
+Why it exists: a pocket payment runs the smart wallet and every rule, and the
+scripts alone exceed the 16 KiB transaction limit; creating a pocket, which
+registers every rule, does too. With the scripts published here, transactions
+only point at them. The minimum ADA these outputs hold stays the owner's: the
+owner can take it back, for example after closing a pocket.
+
+No validator reads the outputs' datums or values. The ledger checks that a
+reference script hashes to the script it stands for, so an output that
+anyone else places at the store, whatever it claims, cannot stand in for a
+Kaja script.
+
+No script can be shared between pockets: the wallet and its floor Settings
+are parameterised by the pocket's own seed UTxO, and every rule by its
+pocket's address.
+
 ## 8. Transactions
 
 Off-chain builders for these do not exist yet (§2). The table states which
@@ -446,6 +473,8 @@ and for every pocket, since they are unmodified instances. Kaja adds:
 - **K10. Authentic state only.** A rule reads pocket state only from the UTxO
   carrying the pocket NFT, and the pause flag only from the UTxO carrying the
   Settings NFT fixed in its parameters.
+- **K11. Reference scripts stay the owner's.** An output of `script_store`
+  is spent only with the approval of the owner its datum names.
 
 ### Traceability
 
@@ -477,6 +506,7 @@ have no tests yet.
 | K10 | `brake` | `withdraw_rejects_a_manager_spend_without_the_pause_settings`, `withdraw_rejects_pause_settings_under_a_forged_policy`, `withdraw_rejects_pause_settings_under_another_token_name`, `withdraw_ignores_a_look_alike_claiming_not_paused`, `withdraw_rejects_a_malformed_pause_value`, `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
+| K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
 | K1, K3, K8, K9 | | None yet |
 
 ### How the tests are checked
@@ -493,6 +523,7 @@ the tests named for it do not notice, fails the check.
 | `brake` | 14 | 14 |
 | `daily_cap_token` | 24 | 24 |
 | `tusd` | 5 | 5 |
+| `script_store` | 3 | 3 |
 
 The mutants cover each condition of each handler: the parameter and initial
 state checks, the owner's exemption in both directions, each bound off by one
