@@ -51,3 +51,19 @@ export class Limits {
     }
   }
 }
+
+/**
+ * The visitor's IP. Behind the reverse proxy every connection comes from the
+ * loopback address, and the proxy names the visitor in X-Forwarded-For: the
+ * last entry is the one it added. From anywhere else the header proves
+ * nothing, so the connection's own address counts.
+ */
+export function clientIp(headers, remoteAddress) {
+  const remote = String(remoteAddress ?? "").replace(/^::ffff:/, "");
+  const loopback = remote === "127.0.0.1" || remote === "::1";
+  const forwarded = String(headers?.["x-forwarded-for"] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return loopback && forwarded.length > 0 ? forwarded[forwarded.length - 1] : remote || "?";
+}

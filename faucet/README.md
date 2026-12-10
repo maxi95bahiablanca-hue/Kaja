@@ -12,6 +12,24 @@ POST /grifo         {"address": "addr_test1..."}  ->  {"txHash": "...", "amountA
 GET  /grifo/health                                ->  {"ok": true, "balanceAda": 1234, "amountAda": 500}
 ```
 
+It also keeps the app's **shared board** ([`board.mjs`](board.mjs)): what an
+owner and a manager hand each other and no chain carries. Only public data,
+never a key or a signature:
+
+```
+POST /grifo/invites                      {"shop", "name"}             -> {"id", "ownerToken", "managerToken"}
+GET  /grifo/invites/:id?token=…                                       -> the invitation (either side)
+POST /grifo/invites/:id/accept           {"token", "address", "name"} (the manager: where they sign from)
+POST /grifo/invites/:id/pocket           {"token", "plan"}            (the owner: the pocket's public plan)
+POST /grifo/invites/:id/requests         {"token", "to", "toName", "amount", "note"}  (the manager asks)
+GET  /grifo/invites/:id/requests?token=…                              -> the requests (either side)
+POST /grifo/requests/:id                 {"token", "status", "tx"}    (the owner answers)
+```
+
+Each invitation has two random tokens, one per side, and only a side's token
+writes that side. Writes are limited to 60 a minute per visitor. The board is
+one JSON file in `FAUCET_DATA_DIR` (default `faucet/data/`, not in git).
+
 ## What it refuses
 
 - Anything but a preprod address (`addr_test1…`).
@@ -48,9 +66,12 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `FAUCET_MIN_BALANCE_ADA` | `200` | It stops paying when a payment would leave less than this |
 | `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `60` | Limits |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
+| `FAUCET_DATA_DIR` | `faucet/data` | Where the shared board is kept |
 
-Behind Caddy, same origin as the web app (the visitor's IP comes from
-`X-Forwarded-For`, which Caddy sets):
+Behind Caddy, same origin as the web app. Every connection then comes from
+127.0.0.1, so the service takes the visitor's IP from the last
+`X-Forwarded-For` entry, which Caddy sets, and only for loopback
+connections; a header from anywhere else is ignored:
 
 ```
 handle /grifo* {

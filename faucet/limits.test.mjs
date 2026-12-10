@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isTestAddress, Limits } from "./limits.mjs";
+import { clientIp, isTestAddress, Limits } from "./limits.mjs";
 
 const a = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 const b = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
@@ -35,4 +35,12 @@ test("daily limits per IP and in all, reset the next UTC day", () => {
   l.record("2.2.2.2", a, t);
   assert.match(l.refusal("3.3.3.3", a, t), /faucet's daily limit/);
   assert.equal(l.refusal("1.1.1.1", a, Date.UTC(2026, 11, 11, 0, 0, 1)), null);
+});
+
+test("the visitor's IP comes from the proxy's header only behind the proxy", () => {
+  assert.equal(clientIp({ "x-forwarded-for": "203.0.113.7" }, "127.0.0.1"), "203.0.113.7");
+  assert.equal(clientIp({ "x-forwarded-for": "203.0.113.7" }, "::ffff:127.0.0.1"), "203.0.113.7");
+  assert.equal(clientIp({ "x-forwarded-for": "6.6.6.6, 203.0.113.7" }, "::1"), "203.0.113.7");
+  assert.equal(clientIp({ "x-forwarded-for": "6.6.6.6" }, "198.51.100.2"), "198.51.100.2");
+  assert.equal(clientIp({}, "127.0.0.1"), "127.0.0.1");
 });

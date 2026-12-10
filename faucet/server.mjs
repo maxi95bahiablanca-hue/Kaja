@@ -4,6 +4,9 @@
 //   POST /grifo  {"address": "addr_test1..."}  ->  {"txHash": "..."}
 //   GET  /grifo/health                         ->  {"ok": true, "balanceAda": 1234}
 //
+// It also keeps the app's shared board (board.mjs): invitations from an
+// owner to a manager, and a manager's approval requests. Public data only.
+//
 // Preprod only. The wallet's recovery phrase is read from a file outside the
 // repository (FAUCET_WALLET_FILE, a JSON file {"mnemonic": "..."}, mode 600)
 // and never printed. Chain access is Koios, which needs no key. See README.md.
@@ -12,7 +15,8 @@ import { createServer } from "node:http";
 
 import { KoiosProvider, MeshWallet, output, TxBuilder } from "@meshsdk/core";
 
-import { isTestAddress, Limits } from "./limits.mjs";
+import { Board, BoardError } from "./board.mjs";
+import { clientIp, isTestAddress, Limits } from "./limits.mjs";
 
 const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
 const PORT = Number(env("FAUCET_PORT", "3071"));
@@ -23,6 +27,9 @@ const WALLET_FILE = env("FAUCET_WALLET_FILE", "");
 /** Only for a local web dev server on another origin; behind Caddy the web is same-origin. */
 const ALLOW_ORIGIN = env("FAUCET_ALLOW_ORIGIN", "");
 const ADA = 1_000_000n;
+/** Where the shared board is kept (invitations and requests: public data only). */
+const DATA_DIR = env("FAUCET_DATA_DIR", new URL("./data", import.meta.url).pathname);
+const board = new Board(DATA_DIR);
 
 function loadWords() {
   if (!WALLET_FILE) throw new Error("FAUCET_WALLET_FILE is not set");
@@ -86,36 +93,68 @@ function pay(address) {
 }
 
 function send(res, status, body, origin) {
-  const headers = { "content-type": "application/json", "cache-control": "no-store" };
+  const headers = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
   if (ALLOW_ORIGIN && origin === ALLOW_ORIGIN) Object.assign(headers, { "access-control-allow-origin": origin, "access-control-allow-headers": "content-type" });
   res.writeHead(status, headers);
   res.end(JSON.stringify(body));
 }
 
-/** The visitor's IP: Caddy puts it first in X-Forwarded-For; the socket otherwise. */
-const ipOf = (req) => String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+const ipOf = (req) => clientIp(req.headers, req.socket.remoteAddress);
+
+/** A small budget for board writes: 60 a minute per visitor. */
+const writes = new Map();
+function writeAllowed(ip, now = Date.now()) {
+  const recent = (writes.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 60) return false;
+  recent.push(now);
+  writes.set(ip, recent);
+  return true;
+}
+
+async function body(req, limit) {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > limit) throw new BoardError(413, "request too large");
+  }
+  try {
+    return JSON.parse(raw || "{}");
+  } catch {
+    throw new BoardError(400, "send JSON");
+  }
+}
 
 const server = createServer(async (req, res) => {
   const origin = req.headers.origin;
-  const path = (req.url ?? "").split("?")[0].replace(/\/+$/, "");
+  const url = new URL(req.url ?? "/", "http://local");
+  // Served under /grifo behind the proxy, or at the root when run alone.
+  const route = url.pathname.replace(/\/+$/, "").replace(/^\/grifo/, "");
+  const parts = route.split("/").filter(Boolean);
+  const ip = ipOf(req);
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
-    if (req.method === "GET" && path.endsWith("/health")) return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
-    if (req.method !== "POST") return send(res, 405, { error: "POST an address" }, origin);
-    let raw = "";
-    for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 2_000) return send(res, 413, { error: "request too large" }, origin);
+    if (req.method === "GET" && route === "/health") return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
+
+    // The shared board: invitations and approval requests.
+    if (parts[0] === "invites" || parts[0] === "requests") {
+      const token = url.searchParams.get("token") ?? "";
+      if (req.method === "GET" && parts[0] === "invites" && parts.length === 2) return send(res, 200, board.getInvite(parts[1], token), origin);
+      if (req.method === "GET" && parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.requests(parts[1], token), origin);
+      if (req.method !== "POST") throw new BoardError(405, "not allowed");
+      if (!writeAllowed(ip)) throw new BoardError(429, "too many requests; try again in a minute");
+      const b = await body(req, 24_000);
+      if (parts[0] === "invites" && parts.length === 1) return send(res, 200, board.createInvite(b), origin);
+      if (parts[0] === "invites" && parts[2] === "accept") return send(res, 200, board.accept(parts[1], b.token, b), origin);
+      if (parts[0] === "invites" && parts[2] === "pocket") return send(res, 200, board.setPocket(parts[1], b.token, b.plan), origin);
+      if (parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.request(parts[1], b.token, b), origin);
+      if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);
+      throw new BoardError(404, "not found");
     }
-    const address = (() => {
-      try {
-        return JSON.parse(raw).address;
-      } catch {
-        return undefined;
-      }
-    })();
+
+    // The faucet.
+    if (req.method !== "POST" || parts.length > 0) return send(res, 405, { error: "POST an address" }, origin);
+    const { address } = await body(req, 2_000);
     if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
-    const ip = ipOf(req);
     const refusal = limits.refusal(ip, address);
     if (refusal) return send(res, 429, { error: refusal }, origin);
     limits.record(ip, address);
@@ -123,6 +162,7 @@ const server = createServer(async (req, res) => {
     console.log(`${new Date().toISOString()} paid ${AMOUNT_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
     return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA) }, origin);
   } catch (error) {
+    if (error instanceof BoardError) return send(res, error.status, { error: error.message }, origin);
     console.error(`${new Date().toISOString()} ${String(error?.message ?? error).slice(0, 300)}`);
     return send(res, error?.status ?? 502, { error: error?.status ? error.message : "the faucet could not send right now; try again in a minute" }, origin);
   }
