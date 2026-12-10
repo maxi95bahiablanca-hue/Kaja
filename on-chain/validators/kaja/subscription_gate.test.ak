@@ -387,6 +387,56 @@ test deposit_rejects_a_safe_covering_only_one_of_two_pockets() fail {
   )
 }
 
+// K12. Stopped because moving the currency from another pocket into this one
+// nets to nothing across scripts, but the safe is not spent: the load would
+// not be counted.
+test deposit_rejects_a_transfer_from_another_pocket() fail {
+  let other = #"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+  deposit_withdraw(
+    Transaction {
+      ..placeholder,
+      inputs: [
+        pocket_in_d(),
+        Input {
+          output_reference: output_reference(4),
+          output: wallet_output(other, "pocket", tusd(100 * tusd_unit), []),
+        },
+      ],
+      outputs: [
+        pocket_out_d(100 * tusd_unit),
+        wallet_output(other, "pocket", tusd(0), []),
+      ],
+      withdrawals: [Pair(Script(depositor_hash), 0)],
+    },
+  )
+}
+
+// K10. Stopped because an input at the safe's address without its NFT does
+// not count as spending the safe.
+test deposit_rejects_a_transfer_from_another_pocket_beside_a_decoy_safe() fail {
+  let other = #"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+  let decoy = Output { ..safe_utxo(paid_until), value: tusd(5 * tusd_unit) }
+  deposit_withdraw(
+    Transaction {
+      ..placeholder,
+      inputs: [
+        pocket_in_d(),
+        Input { output_reference: output_reference(5), output: decoy },
+        Input {
+          output_reference: output_reference(4),
+          output: wallet_output(other, "pocket", tusd(100 * tusd_unit), []),
+        },
+      ],
+      outputs: [
+        pocket_out_d(100 * tusd_unit),
+        decoy,
+        wallet_output(other, "pocket", tusd(0), []),
+      ],
+      withdrawals: [Pair(Script(depositor_hash), 0)],
+    },
+  )
+}
+
 // Stopped because the depositor's marker cannot be rewritten.
 test deposit_rejects_a_rewritten_marker() fail {
   let tx = deposit(100 * tusd_unit, 100 * tusd_unit, 0, True)

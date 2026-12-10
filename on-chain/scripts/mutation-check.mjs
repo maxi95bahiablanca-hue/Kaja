@@ -749,9 +749,9 @@ const RULES = {
     tests: "kaja/subscription_gate",
     mutants: [
       { name: "anything may be deposited", find: "added <= 0 || and {", replace: "True || and {", killedBy: ["deposit_rejects_tusd_from_outside_the_safe", "deposit_rejects_a_safe_giving_one_unit_less"] },
-      { name: "ADA needs the safe too", find: "added <= 0 || and {", replace: "False || and {", killedBy: ["withdraw_does_not_count_a_deposit_into_the_safe"] },
-      { name: "the safe need not be spent", find: "          list.any(\n            tx.inputs,", replace: "          True || list.any(\n            tx.inputs,", killedBy: ["deposit_rejects_tusd_from_outside_the_safe"] },
-      { name: "a decoy counts as the safe", find: "== safe && assets.has_nft(\n                i.output.value,\n                safe_hash,\n                safe_token_name,\n              )", replace: "== safe", killedBy: ["deposit_rejects_a_decoy_safe"] },
+      { name: "ADA needs the safe too", find: "added <= 0 || and {", replace: "False || and {", killedBy: ["deposit_accepts_ada_alone_without_the_safe"] },
+      { name: "the safe need not be spent", find: "          list.any(\n            tx.inputs,", replace: "          True || list.any(\n            tx.inputs,", killedBy: ["deposit_rejects_a_transfer_from_another_pocket"] },
+      { name: "a decoy counts as the safe", find: "== safe && assets.has_nft(\n                i.output.value,\n                safe_hash,\n                safe_token_name,\n              )", replace: "== safe", killedBy: ["deposit_rejects_a_transfer_from_another_pocket_beside_a_decoy_safe"] },
       { name: "the safe may give less", find: "(safe_outflow(tx, safe, safe_token_name, asset_policy, asset_name) >= net_into_other_scripts(", replace: "(safe_outflow(tx, safe, safe_token_name, asset_policy, asset_name) + 1 >= net_into_other_scripts(", killedBy: ["deposit_rejects_a_safe_giving_one_unit_less"] },
       { name: "the marker is not checked", find: "    withdrawal.reference_withdraw(\n      self,", replace: "    rule_only(\n      self,", append: RULE_ONLY, killedBy: ["deposit_rejects_a_rewritten_marker"] },
     ],
