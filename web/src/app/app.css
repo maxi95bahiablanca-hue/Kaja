@@ -184,3 +184,5 @@ button.row:hover { background: var(--hover); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+.card.row { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+button.card.row:hover { background: var(--hover); border-color: var(--line-2); }

@@ -94,9 +94,20 @@ machine-translate them:
   **More** the subscription (paid until, loaded this month, next step), the
   wallet, the safe's file and "How it works inside". Every transaction is
   built by the off-chain library, which loads only once the visitor enters.
+- **The manager's side.** The owner invites a manager with a link; the
+  manager opens it on their phone and enters, which hands the owner their
+  address; the owner gives them a pocket. The manager then sees what is
+  available today, pays an approved supplier within it, and for anything
+  else (over the day's budget, or someone not on the list) sends a request:
+  the owner sees it on the panel and approves it, which pays it from the
+  manager's pocket with the owner's signature, or rejects it. Invitations and
+  requests go through a small board next to the faucet that keeps only public
+  data ([`faucet/board.mjs`](faucet/board.mjs)).
 
 The app has been run end to end on preprod at 390 px in headless Chrome, with
-no wallet extension.
+no wallet extension: an owner and a manager in two browsers, from opening the
+safe and inviting the manager to a payment within the budget and a request
+the owner approved.
 
 **No provider key is needed, and none is ever built into the site.** The app
 reads the chain through Koios served from its own origin (see

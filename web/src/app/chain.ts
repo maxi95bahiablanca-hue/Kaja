@@ -194,13 +194,22 @@ export class KajaApp {
   private async send(built: BuiltTx, step: Step): Promise<string> {
     step("signing");
     await built.sign();
-    try {
-      await built.submit();
-    } catch (error) {
+    // A public provider's submission endpoint can fail on its side (its node
+    // socket, a 5xx): check whether the transaction went out, and send the
+    // same signed transaction again; it is never rebuilt.
+    for (let attempt = 1; ; attempt++) {
       try {
-        await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: 120_000 });
-      } catch {
-        throw error;
+        await built.submit();
+        break;
+      } catch (error) {
+        const found = await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: attempt < 4 ? 20_000 : 120_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (found) break;
+        const cause = String((error as { cause?: unknown })?.cause ?? "") + String((error as Error)?.message ?? error);
+        const transient = /Network\.Socket|socket|ECONN|ETIMEDOUT|timeout|"status":\s*5\d\d|50[0-4]|Bad Gateway|Service Unavailable/i.test(cause);
+        if (!transient || attempt >= 4) throw error;
+        await pause(5_000 * attempt);
       }
     }
     step("waiting", built.txHash);

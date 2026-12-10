@@ -1,0 +1,62 @@
+// The shared board (served next to the faucet, see ../../../faucet): what an
+// owner and a manager hand each other. Public data only.
+const BASE = (import.meta.env.VITE_FAUCET_URL ?? "").trim().replace(/\/+$/, "");
+
+export const hasBoard = BASE.length > 0;
+
+export type Invite = {
+  id: string;
+  shop: string;
+  name: string;
+  status: "open" | "accepted" | "ready";
+  address?: string;
+  managerName?: string;
+  plan?: string;
+  side?: "owner" | "manager";
+};
+
+export type PayRequest = {
+  id: string;
+  invite: string;
+  to: string;
+  toName: string;
+  amount: string;
+  note: string;
+  createdAt: number;
+  status: "pending" | "approved" | "rejected";
+  tx?: string;
+};
+
+async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const response = await fetch(`${BASE}${path}`, {
+    method: init?.method ?? "GET",
+    headers: init?.body ? { "content-type": "application/json" } : undefined,
+    body: init?.body ? JSON.stringify(init.body) : undefined,
+  });
+  const body = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "board", status: response.status });
+  return body;
+}
+
+export const createInvite = (shop: string, name: string) =>
+  call<{ id: string; ownerToken: string; managerToken: string }>("/invites", { method: "POST", body: { shop, name } });
+export const getInvite = (id: string, token: string) => call<Invite>(`/invites/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`);
+export const acceptInvite = (id: string, token: string, address: string, name: string) =>
+  call<Invite>(`/invites/${encodeURIComponent(id)}/accept`, { method: "POST", body: { token, address, name } });
+export const givePocket = (id: string, token: string, plan: string) =>
+  call<Invite>(`/invites/${encodeURIComponent(id)}/pocket`, { method: "POST", body: { token, plan } });
+export const askApproval = (id: string, token: string, r: { to: string; toName: string; amount: string; note: string }) =>
+  call<PayRequest>(`/invites/${encodeURIComponent(id)}/requests`, { method: "POST", body: { token, ...r } });
+export const listRequests = (id: string, token: string) =>
+  call<PayRequest[]>(`/invites/${encodeURIComponent(id)}/requests?token=${encodeURIComponent(token)}`);
+export const answerRequest = (id: string, token: string, status: "approved" | "rejected", tx?: string) =>
+  call<PayRequest>(`/requests/${encodeURIComponent(id)}`, { method: "POST", body: { token, status, tx } });
+
+/** The link a manager opens: the app, with the invitation and the manager's token. */
+export const inviteLink = (id: string, managerToken: string) => `${window.location.origin}/app.html#join=${id}.${managerToken}`;
+
+/** The invitation in this page's address, if it is a manager's link. */
+export function joinFromHash(): { id: string; token: string } | null {
+  const m = /join=([\w-]+)\.([\w-]+)/.exec(window.location.hash);
+  return m ? { id: m[1]!, token: m[2]! } : null;
+}

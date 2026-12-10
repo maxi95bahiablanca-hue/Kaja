@@ -3,7 +3,19 @@
 // and the list of operations. Light: no chain code.
 import type { PocketPlan, SafePlan, SettingsDeployment } from "kaja-off-chain";
 
-export type ManagerEntry = { name: string; address: string; pocket: PocketPlan };
+/** The owner's side of an invitation on the shared board. */
+export type InviteRef = { id: string; ownerToken: string };
+
+export type ManagerEntry = { name: string; address: string; pocket: PocketPlan; invite?: InviteRef };
+
+/** An invitation sent and not yet turned into a pocket. */
+export type PendingInvite = InviteRef & {
+  managerToken: string;
+  name: string;
+  cap: bigint;
+  supplier?: { name: string; address: string };
+  createdAt: number;
+};
 
 export type AppShop = {
   version: 3;
@@ -14,9 +26,20 @@ export type AppShop = {
   managers: ManagerEntry[];
   /** People the owner paid and chose to keep, with a name. */
   contacts?: { name: string; address: string }[];
+  invites?: PendingInvite[];
 };
 
-export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet";
+/** What a manager's app keeps: the invitation, and once given, their pocket in the shop. */
+export type ManagerView = {
+  version: 1;
+  shopName: string;
+  safe: SafePlan;
+  pause: SettingsDeployment;
+  manager: ManagerEntry;
+  contacts: { name: string; address: string }[];
+};
+
+export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet" | "request";
 
 /** One operation, one row: its state changes in place. */
 export type Activity = {
@@ -98,3 +121,28 @@ export function loadSession(): Session | null {
   }
 }
 export const saveSession = (s: Session | null) => write(SESSION, s ? JSON.stringify(s) : null);
+
+const JOIN = "kaja.app.join.v1";
+const MANAGER = "kaja.app.manager.v1";
+
+/** The invitation this browser was opened with (kept across reloads). */
+export function loadJoin(): { id: string; token: string } | null {
+  try {
+    return JSON.parse(read(JOIN) ?? "null");
+  } catch {
+    return null;
+  }
+}
+export const saveJoin = (j: { id: string; token: string } | null) => write(JOIN, j ? JSON.stringify(j) : null);
+
+export function loadManagerView(id: string): ManagerView | null {
+  try {
+    const text = read(`${MANAGER}.${id}`);
+    return text ? (JSON.parse(text, reviver) as ManagerView) : null;
+  } catch {
+    return null;
+  }
+}
+export const saveManagerView = (id: string, v: ManagerView) => write(`${MANAGER}.${id}`, JSON.stringify(v, replacer));
+export const managerViewToJson = (v: ManagerView) => JSON.stringify(v, replacer);
+export const managerViewFromJson = (text: string) => JSON.parse(text, reviver) as ManagerView;
