@@ -1,6 +1,5 @@
 import { ExplodedSafe } from "./hero/ExplodedSafe";
 import { type Lang, T, useLang } from "./i18n";
-import { Tour } from "./Tour";
 
 function Logo() {
   return (
@@ -38,7 +37,7 @@ export function Page() {
           <a className="hide-sm" href="#how">{s.nav.how}</a>
           <a className="hide-sm" href="#price">{s.nav.price}</a>
           <LangSwitch lang={lang} setLang={setLang} />
-          <a className="button small primary" href="#try">{s.nav.try}</a>
+          <a className="button small primary" href="/app.html">{s.nav.try}</a>
         </nav>
       </header>
       <main id="top">
@@ -48,7 +47,7 @@ export function Page() {
             <h1>{s.hero.title}</h1>
             <p className="lede">{s.hero.lede}</p>
             <div className="row">
-              <a className="button primary large" href="#try">{s.hero.cta}</a>
+              <a className="button primary large" href="/app.html">{s.hero.cta}</a>
               <a className="button secondary large" href="#how">{s.hero.secondary}</a>
             </div>
             <p className="trust">{s.hero.trust}</p>
@@ -104,7 +103,6 @@ export function Page() {
           </div>
         </section>
 
-        <Tour lang={lang} />
       </main>
       <footer className="footer">
         <p>

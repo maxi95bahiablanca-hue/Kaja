@@ -75,34 +75,36 @@ Hosted frontend: https://kaja.metaboss.com.ar
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
 ```
 
-A one-page site, in Spanish (Argentina) and English, following the browser's
-language with an ES/EN switch (and marked so browsers do not machine-translate
-it). It says first what Kaja is, for whom and what it costs, then shows the
-safe opening as it moves up the screen (the page always scrolls freely), and
-ends with a **guided trial**: a visitor with one browser wallet (Lace or
-Eternl on preprod, test ADA from the
-[faucet](https://docs.cardano.org/cardano-testnets/tools/faucet)) runs a shop
-end to end. Get test tUSD, open the safe, fill the manager's pocket, pay as
-the manager, see the chain refuse an overspend and a payment under the brake,
-and close the pocket. The manager is a key the app makes in the browser, so
-one wallet is enough; a real manager can open the shop file the owner
-downloads. Every transaction is built by the off-chain library, which loads
-only when the wallet connects.
+Two pages, in Spanish (Argentina) and English, marked so browsers do not
+machine-translate them:
 
-**Without a wallet** (phones have none that connects to a website): when the
-site is built with `VITE_FAUCET_URL`, the trial offers "Try without a
-wallet". The page makes a throwaway owner wallet, kept only in that browser,
-and asks the site's own faucet ([`faucet/`](faucet/), a small preprod-only
-service with per-IP and per-address limits, run next to the site) for the
-test ADA the trial needs. The whole trial has been run this way at 390 px in
-headless Chrome with no wallet extension.
+- **The site** (`/`): what Kaja is, for whom and what it costs.
+- **The app** (`/app.html`), mobile first. Enter without an account (a key
+  made and kept in that browser, test network only) or with a browser wallet
+  (Lace, Eternl). A new business names its safe; the app opens it on chain
+  (its brake and the safe, with the subscription's first month free) and, on
+  the test network, funds it: test ADA from the site's faucet
+  ([`faucet/`](faucet/)) and 1,000 test dollars into the safe. Then one panel:
+  the safe's balance; **Load**, **Pay** (to anyone, from the safe or from a
+  manager's pocket, with an optional description that goes into the
+  transaction's metadata, CIP-20), **Team** (give a manager a pocket with a
+  daily budget and approved suppliers, move money into it, edit its
+  suppliers, close it); the managers with what each has left today; every
+  operation as one row that changes state; the brake as one switch; and under
+  **More** the subscription (paid until, loaded this month, next step), the
+  wallet, the safe's file and "How it works inside". Every transaction is
+  built by the off-chain library, which loads only once the visitor enters.
+
+The app has been run end to end on preprod at 390 px in headless Chrome, with
+no wallet extension.
 
 **No provider key is needed, and none is ever built into the site.** The app
 reads the chain through Koios served from its own origin (see
-[Hosting](#hosting)); `just frontend` does the same through Vite's proxy. A
-visitor may still give a Blockfrost or Demeter preprod key under "Chain
-access"; it stays in that browser. [`web/.env.example`](web/.env.example)
-lists the build settings, `VITE_KOIOS_URL` and `VITE_FAUCET_URL`.
+[Hosting](#hosting)); `just frontend` does the same through Vite's proxy.
+[`web/.env.example`](web/.env.example) lists the build settings:
+`VITE_KOIOS_URL`, `VITE_FAUCET_URL` and, when it is set up,
+`VITE_UTXOS_PROJECT_ID` (sign-in with Google through UTXOS; until then the
+button does not show).
 
 **Static build** (any static host):
 

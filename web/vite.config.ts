@@ -15,7 +15,7 @@ const koiosProxy = {
     changeOrigin: true,
     rewrite: (path: string) => path.replace(/^\/koios/, ""),
   },
-  "/grifo": { target: "http://127.0.0.1:3071" },
+  "/grifo": { target: process.env.FAUCET_PROXY_TARGET ?? "http://127.0.0.1:3071" },
 };
 
 export default defineConfig({
@@ -23,5 +23,10 @@ export default defineConfig({
   server: { proxy: koiosProxy },
   preview: { proxy: koiosProxy },
   resolve: { dedupe: ["@meshsdk/core", "@contracts-library/meshjs"] },
-  build: { target: "es2022", chunkSizeWarningLimit: 5000 },
+  // Two pages: the site (index.html) and the app (app.html).
+  build: {
+    target: "es2022",
+    chunkSizeWarningLimit: 5000,
+    rollupOptions: { input: { main: "index.html", app: "app.html" } },
+  },
 });

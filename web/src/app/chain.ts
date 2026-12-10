@@ -1,0 +1,488 @@
+// The app's link to the chain, loaded only after the visitor enters: Mesh, the
+// off-chain library and the deployment. Every transaction is built by the
+// off-chain library's builders; nothing here assembles one by hand.
+import {
+  type BuiltTx,
+  deserializeAddress,
+  KoiosProvider,
+  MeshWallet,
+  output,
+  TxBuilder,
+  type TxWallet,
+  type UTxO,
+} from "@meshsdk/core";
+import {
+  awaitReferenceScripts,
+  awaitTx,
+  closeWallet,
+  createWallet,
+  DAY_UTC_MINUS_3,
+  depositToWallet,
+  findPriceUtxo,
+  findSettingsUtxo,
+  findWalletUtxo,
+  type KajaDeployment,
+  launchSettings,
+  mintTusd,
+  payFromPocket,
+  payFromSafe,
+  paySubscription,
+  periodEndAt,
+  planPocket,
+  planSafe,
+  pocketLinkTo,
+  pocketRuleScripts,
+  pricesOf,
+  ProtocolSettings,
+  publishWalletScripts,
+  readCapState,
+  readSubState,
+  reclaimReferenceScripts,
+  remainingToday,
+  scriptHashOf,
+  scriptStoreAddress,
+  setSuppliers,
+  settingsRefFor,
+  type ShopInput,
+  subscriptionTermsOf,
+  topUpPocket,
+  TUSD_MAX_MINT,
+  tusdAsset,
+  unitOf,
+  walletAddress,
+  type WalletPlan,
+  walletScripts,
+} from "kaja-off-chain";
+
+import deploymentJson from "../../../deployments/preprod.json";
+import type { AppShop, ManagerEntry } from "./store";
+
+export const NETWORK = "preprod" as const;
+export const deployment = deploymentJson as unknown as KajaDeployment;
+export const USD = 1_000_000n;
+const UNIT = unitOf(tusdAsset());
+const OWNER_KEY = "kaja.demo-owner.v1";
+const DRAFT_KEY = "kaja.app.draft.v1";
+
+type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<number> }> };
+
+/** Koios, from the site's own origin when it serves one (no key, no CORS block). */
+function makeProvider() {
+  const configured = (import.meta.env.VITE_KOIOS_URL ?? "").trim() || (import.meta.env.DEV ? "/koios/api/v1" : "");
+  const provider = configured
+    ? new KoiosProvider(configured.startsWith("/") ? `${window.location.origin}${configured}` : configured)
+    : new KoiosProvider(NETWORK);
+  // Without a token Mesh sends "Authorization: Bearer undefined", which Koios refuses.
+  const http = (provider as unknown as { _axiosInstance: { defaults: { headers: Record<string, unknown> & { common?: Record<string, unknown> } } } })._axiosInstance;
+  delete http.defaults.headers.Authorization;
+  delete http.defaults.headers.common?.Authorization;
+  return provider;
+}
+type Provider = ReturnType<typeof makeProvider>;
+
+/** A recovery phrase kept in this browser, made on first use. Test network only. */
+function browserWords(key: string): string[] {
+  try {
+    const kept = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (Array.isArray(kept) && kept.length >= 12) return kept;
+  } catch {
+    // Unreadable storage: make a new one.
+  }
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  try {
+    localStorage.setItem(key, JSON.stringify(words));
+  } catch {
+    // Without storage the wallet lasts for this visit only.
+  }
+  return words;
+}
+
+/**
+ * The address of a test key kept in this browser under `key` (made on first
+ * use): stand-ins for a manager or a supplier while trying the app alone.
+ */
+export async function browserKeyAddress(key: string, accountIndex = 0): Promise<string> {
+  const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: browserWords(key) }, accountIndex });
+  await wallet.init();
+  return wallet.getChangeAddress();
+}
+
+const sum = (utxos: UTxO[], unit: string) =>
+  utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === unit).reduce((t, a) => t + BigInt(a.quantity), 0n);
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** "Now" for a validity range: a little behind the local clock, never ahead of the chain. */
+const now = () => Date.now() - 30_000;
+
+/** Where an operation is: the app shows one row per operation and updates it. */
+export type Step = (phase: "signing" | "waiting" | "done", tx?: string) => void;
+
+export type ManagerStatus = { name: string; open: boolean; balance: bigint; left: bigint; cap: bigint; suppliers: string[] };
+export type AppStatus = {
+  safe: bigint;
+  ada: bigint;
+  walletUsd: bigint;
+  inPockets: bigint;
+  paidUntil: number;
+  loaded: bigint;
+  lotSize: bigint;
+  lotPrice: bigint;
+  base: bigint;
+  brake: "off" | "on" | "starting" | "releasing";
+  managers: ManagerStatus[];
+};
+
+export class KajaApp {
+  readonly address: string;
+  readonly keyHash: string;
+  readonly kind: "wallet" | "browser";
+  private constructor(
+    readonly provider: Provider,
+    private readonly wallet: TxWallet,
+    address: string,
+    kind: "wallet" | "browser",
+  ) {
+    this.address = address;
+    this.keyHash = deserializeAddress(address).pubKeyHash;
+    this.kind = kind;
+  }
+
+  /** A browser wallet extension (Lace, Eternl…) on the test network. */
+  static async connectWallet(cip30: Cip30): Promise<KajaApp> {
+    const wallet = await cip30.enable();
+    if ((await wallet.getNetworkId()) !== 0) throw Object.assign(new Error("Wrong network"), { kajaCode: "wrongNetwork" });
+    const provider = makeProvider();
+    const { changeAddress } = await new TxBuilder({ network: NETWORK, provider }).readPayer(wallet);
+    return new KajaApp(provider, wallet, changeAddress, "wallet");
+  }
+
+  /** A key made and kept in this browser (test network only): no extension needed. */
+  static async connectBrowser(): Promise<KajaApp> {
+    const provider = makeProvider();
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: browserWords(OWNER_KEY) } });
+    await wallet.init();
+    return new KajaApp(provider, wallet, await wallet.getChangeAddress(), "browser");
+  }
+
+  private input(wallet: TxWallet = this.wallet): ShopInput {
+    return { provider: this.provider, network: NETWORK, wallet };
+  }
+
+  async balances(): Promise<{ ada: bigint; usd: bigint }> {
+    const utxos = await this.provider.fetchAddressUTxOs(this.address).catch(() => []);
+    return { ada: sum(utxos, "lovelace"), usd: sum(utxos, UNIT) };
+  }
+
+  /** Test funds from the site's faucet, when the wallet has less than `minAda`; waits until they arrive. */
+  async fundFromFaucet(faucetUrl: string, minAda: bigint, step: Step): Promise<boolean> {
+    const before = (await this.balances()).ada;
+    if (before >= minAda) return false;
+    step("waiting");
+    const response = await fetch(faucetUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ address: this.address }),
+    });
+    const body = (await response.json().catch(() => ({}))) as { txHash?: string; error?: string };
+    if (!response.ok || !body.txHash) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "faucet", status: response.status });
+    for (let i = 0; i < 60 && (await this.balances()).ada <= before; i++) await pause(5_000);
+    step("done", body.txHash);
+    return true;
+  }
+
+  /** Sign, submit, and wait until the chain shows it. A failed submission is checked on chain first. */
+  private async send(built: BuiltTx, step: Step): Promise<string> {
+    step("signing");
+    await built.sign();
+    try {
+      await built.submit();
+    } catch (error) {
+      try {
+        await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: 120_000 });
+      } catch {
+        throw error;
+      }
+    }
+    step("waiting", built.txHash);
+    await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
+    step("done", built.txHash);
+    return built.txHash;
+  }
+
+  /** A build that can meet a provider hiccup: try a few times before giving up. */
+  private async retry<T>(task: () => Promise<T>, tries = 3): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await task();
+      } catch (error) {
+        const text = String((error as Error)?.message ?? error);
+        const transient = /"status":\s*(429|5\d\d)|Network Error|ERR_NETWORK|timeout|not found on chain|could not be read/i.test(text);
+        if (!transient || attempt >= tries) throw error;
+        await pause(4_000 * attempt);
+      }
+    }
+  }
+
+  private async priceUtxo(): Promise<UTxO> {
+    const utxo = await findPriceUtxo(this.provider, deployment.subscription.prices.USD!.settings, NETWORK);
+    if (!utxo) throw new Error("Kaja's prices could not be read from the chain");
+    return utxo;
+  }
+
+  // ------------------------------------------------------------ creating
+
+  private async utxos() {
+    return this.provider.fetchAddressUTxOs(this.address);
+  }
+
+  private async seedLeft(plan: WalletPlan) {
+    return (await this.utxos()).some((u) => u.input.txHash === plan.seedUtxo.txHash && u.input.outputIndex === plan.seedUtxo.outputIndex);
+  }
+
+  /**
+   * A wallet's seed is the smallest ADA-only coin, and the transactions before
+   * its creation cannot spend it: set a small one aside, so the main funds
+   * stay spendable.
+   */
+  private async ensureSeed(step: Step) {
+    const small = (u: UTxO) => u.output.amount.every((a) => a.unit === "lovelace") && BigInt(u.output.amount[0]?.quantity ?? "0") <= 50_000_000n;
+    if ((await this.utxos()).some(small)) return;
+    const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+      [output({ address: this.address, value: { lovelace: 20_000_000n } }), output({ address: this.address, value: { lovelace: 20_000_000n } })],
+      { payer: this.wallet },
+    );
+    await this.send(built, step);
+  }
+
+  private async fresh<P extends WalletPlan>(make: () => Promise<P>, step: Step): Promise<P> {
+    for (let attempt = 1; ; attempt++) {
+      await this.ensureSeed(step);
+      const plan = await make().catch((error: unknown) => {
+        if (/no ADA-only UTxO/.test(String((error as Error)?.message)) && attempt < 6) return null;
+        throw error;
+      });
+      if (plan && (await this.seedLeft(plan))) return plan;
+      if (attempt >= 6) throw new Error("The wallet keeps offering a spent coin");
+      await pause(10_000);
+    }
+  }
+
+  private async build(plan: WalletPlan, step: Step) {
+    if (await findWalletUtxo(this.provider, plan, NETWORK)) return;
+    const input = this.input();
+    for (let built = await publishWalletScripts(input, plan); built; built = await publishWalletScripts(input, plan)) {
+      await this.send(built, step);
+    }
+    await awaitReferenceScripts(this.provider, NETWORK, walletScripts(plan), plan.ownerKeyHash);
+    await this.retry(async () => this.send(await createWallet(input, plan, { now: now() }), step));
+  }
+
+  /**
+   * Open the business's safe: its brake (a pause flag) and the safe, with the
+   * subscription's first month free. Several transactions; an interrupted
+   * opening continues where it stopped.
+   */
+  async openShop(name: string, step: Step): Promise<AppShop> {
+    type Draft = Partial<AppShop>;
+    let draft: Draft = {};
+    try {
+      draft = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "{}", (_k, v) => (v && typeof v === "object" && typeof v.$bigint === "string" ? BigInt(v.$bigint) : v));
+    } catch {
+      draft = {};
+    }
+    const save = () => {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft, (_k, v) => (typeof v === "bigint" ? { $bigint: v.toString() } : v)));
+      } catch {
+        // Without storage an interrupted opening starts again.
+      }
+    };
+    if (draft.safe && draft.safe.ownerKeyHash !== this.keyHash) draft = {};
+    if (draft.safe && !(await findWalletUtxo(this.provider, draft.safe, NETWORK)) && !(await this.seedLeft(draft.safe))) delete draft.safe;
+    if (!draft.pause) {
+      const flag = await launchSettings({ provider: this.provider, network: NETWORK, wallet: this.wallet, applyDelay: 0 });
+      await this.send(flag.built, step);
+      draft.pause = flag.deployment;
+      save();
+    }
+    const prices = pricesOf(await this.priceUtxo());
+    draft.safe ??= await this.fresh(
+      () => planSafe(this.input(), { floorApplyDelay: 60_000, subscription: subscriptionTermsOf(deployment, "USD", prices) }),
+      step,
+    );
+    save();
+    await this.build(draft.safe, step);
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // Nothing to clean.
+    }
+    return { version: 3, network: NETWORK, name, safe: draft.safe, pause: draft.pause, managers: [] };
+  }
+
+  /** Give a manager a pocket: a daily budget and the suppliers they may pay. */
+  async addManager(shop: AppShop, m: { name: string; managerAddress: string; cap: bigint; suppliers: string[] }, step: Step): Promise<ManagerEntry> {
+    const pauseRef = settingsRefFor(shop.pause, 0);
+    const pocket = await this.fresh(
+      () =>
+        planPocket(this.input(), {
+          floorApplyDelay: 60_000,
+          rules: {
+            managerKeyHash: deserializeAddress(m.managerAddress).pubKeyHash,
+            suppliers: m.suppliers,
+            ...pocketLinkTo(shop.safe),
+            cap: m.cap,
+            ...DAY_UTC_MINUS_3,
+            pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
+            pendingPauseTtl: 600_000,
+          },
+        }),
+      step,
+    );
+    await this.build(pocket, step);
+    // The manager pays the network's fees in ADA: give them some to start.
+    const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+      [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
+      { payer: this.wallet },
+    );
+    await this.send(built, step);
+    return { name: m.name, address: m.managerAddress, pocket };
+  }
+
+  // ------------------------------------------------------------ money
+
+  /** Test dollars into the safe: from the wallet, minting test tUSD first if it has too few. */
+  async load(shop: AppShop, amount: bigint, step: Step): Promise<string> {
+    const { usd } = await this.balances();
+    for (let have = usd; have < amount; have += TUSD_MAX_MINT) {
+      await this.send(await mintTusd(this.input(), TUSD_MAX_MINT), step);
+    }
+    return this.send(await this.retry(() => depositToWallet(this.input(), shop.safe, amount)), step);
+  }
+
+  /** Pay anyone from the safe, with an optional note on the payment. */
+  async payFromSafe(shop: AppShop, to: string, amount: bigint, note: string, step: Step): Promise<string> {
+    const priceUtxo = await this.priceUtxo();
+    const { built } = await this.retry(() => payFromSafe(this.input(), shop.safe, { to, amount, now: now(), priceUtxo, note }));
+    return this.send(built, step);
+  }
+
+  /** Move money from the safe into a manager's pocket; pays the subscription if anything is due. */
+  async topUp(shop: AppShop, i: number, amount: bigint, step: Step): Promise<string> {
+    const priceUtxo = await this.priceUtxo();
+    const { built } = await this.retry(() => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: now(), priceUtxo }));
+    return this.send(built, step);
+  }
+
+  /** Pay from a manager's pocket. The owner may pay anyone, beyond the daily budget. */
+  async payFromPocket(shop: AppShop, i: number, to: string, amount: bigint, note: string, step: Step): Promise<string> {
+    const [safeUtxo, pauseSettingsUtxo] = await Promise.all([
+      findWalletUtxo(this.provider, shop.safe, NETWORK),
+      findSettingsUtxo(this.provider, settingsRefFor(shop.pause, 0)),
+    ]);
+    if (!safeUtxo || !pauseSettingsUtxo) throw new Error("The safe or the brake could not be read from the chain");
+    const built = await payFromPocket(this.input(), shop.managers[i].pocket, { to, amount, now: now(), pauseSettingsUtxo, safeUtxo, note });
+    return this.send(built, step);
+  }
+
+  /** Replace a manager's supplier list. */
+  async setSuppliers(shop: AppShop, i: number, suppliers: string[], step: Step): Promise<ManagerEntry> {
+    const { built, plan } = await setSuppliers(this.input(), shop.managers[i].pocket, { suppliers });
+    await this.send(built, step);
+    return { ...shop.managers[i], pocket: plan };
+  }
+
+  /** Pay the subscription months ahead. */
+  async payAhead(shop: AppShop, months: number, step: Step): Promise<string> {
+    const priceUtxo = await this.priceUtxo();
+    const { built } = await this.retry(() => paySubscription(this.input(), shop.safe, { now: now(), priceUtxo, periods: months }));
+    return this.send(built, step);
+  }
+
+  private brakeSettings(shop: AppShop) {
+    return new ProtocolSettings({ provider: this.provider, network: NETWORK, wallet: this.wallet, deployment: shop.pause });
+  }
+
+  /**
+   * Pull or release the brake, as one operation. Pulling binds from the first
+   * transaction; both then apply it, which the brake allows right after.
+   */
+  async setBrake(shop: AppShop, on: boolean, step: Step): Promise<void> {
+    const brake = this.brakeSettings(shop);
+    const proposed = await brake.proposePaused(on, now());
+    await this.send(proposed.built, step);
+    // The proposal can be applied once its notice (none for the brake) has
+    // passed and the indexer shows it: keep trying for a few minutes.
+    const deadline = Date.now() + 6 * 60_000;
+    for (;;) {
+      await pause(10_000);
+      try {
+        await this.send(await brake.apply(now()), step);
+        return;
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+      }
+    }
+  }
+
+  /** Close a manager's pocket: everything in it comes back, and the ADA of its rules. */
+  async closePocket(shop: AppShop, i: number, step: Step): Promise<void> {
+    const pocket = shop.managers[i].pocket;
+    await this.send(await closeWallet(this.input(), pocket), step);
+    for (let n = 0; n < 40 && (await findWalletUtxo(this.provider, pocket, NETWORK)); n++) await pause(3_000);
+    const reclaim = await reclaimReferenceScripts(this.input(), pocket);
+    if (reclaim) await this.send(reclaim, step);
+  }
+
+  // ------------------------------------------------------------ reading
+
+  async status(shop: AppShop): Promise<AppStatus> {
+    const [safeUtxo, brake, priceUtxo, wallet] = await Promise.all([
+      findWalletUtxo(this.provider, shop.safe, NETWORK),
+      this.brakeSettings(shop).read().catch(() => null),
+      this.priceUtxo().catch(() => null),
+      this.balances(),
+    ]);
+    const managers = await Promise.all(
+      shop.managers.map(async (m) => {
+        const utxo = await findWalletUtxo(this.provider, m.pocket, NETWORK).catch(() => undefined);
+        return {
+          name: m.name,
+          open: utxo !== undefined,
+          balance: utxo ? sum([utxo], UNIT) : 0n,
+          left: utxo ? remainingToday(readCapState(utxo, m.pocket), m.pocket, Date.now()) : 0n,
+          cap: m.pocket.pocket.cap,
+          suppliers: m.pocket.pocket.suppliers,
+        };
+      }),
+    );
+    const sub = safeUtxo ? readSubState(safeUtxo, shop.safe) : null;
+    const period = periodEndAt(Date.now(), shop.safe.subscription.periodLength, shop.safe.subscription.periodOffset);
+    const prices = priceUtxo ? pricesOf(priceUtxo) : { base: 0n, lotSize: 1n, lotPrice: 0n };
+    const pending = brake?.pending ?? null;
+    return {
+      safe: safeUtxo ? sum([safeUtxo], UNIT) : 0n,
+      ada: wallet.ada,
+      walletUsd: wallet.usd,
+      inPockets: managers.reduce((t, m) => t + m.balance, 0n),
+      paidUntil: sub?.paidUntil ?? 0,
+      loaded: sub && sub.periodEnd === period ? sub.loaded : 0n,
+      lotSize: prices.lotSize,
+      lotPrice: prices.lotPrice,
+      base: prices.base,
+      brake: brake?.paused ? (pending && !pending.paused ? "releasing" : "on") : pending?.paused ? "on" : "off",
+      managers,
+    };
+  }
+
+  /** The rules of a manager's pocket by script hash, so a refusal can name its rule. */
+  ruleHashes(shop: AppShop): Record<string, string> {
+    return Object.fromEntries(
+      shop.managers.flatMap((m) => Object.entries(pocketRuleScripts(m.pocket)).map(([name, script]) => [scriptHashOf(script), name])),
+    );
+  }
+
+  safeAddress(shop: AppShop): string {
+    return walletAddress(shop.safe, NETWORK);
+  }
+}

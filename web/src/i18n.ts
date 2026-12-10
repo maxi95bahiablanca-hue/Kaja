@@ -44,13 +44,13 @@ const es = {
     description:
       "Tus encargados les pagan a los proveedores sin tu clave del banco: con tope por día, sólo a proveedores habilitados y con un freno que activás desde el celular.",
   },
-  nav: { how: "Cómo funciona", price: "Precio", try: "Probala" },
+  nav: { how: "Cómo funciona", price: "Precio", try: "Entrar" },
   hero: {
     eyebrow: "Para negocios en dólares, con encargados",
     title: "La caja de tu negocio, con reglas que nadie se puede saltear",
     lede:
       "Tus encargados les pagan a los proveedores sin tu clave del banco: con un tope por día, sólo a proveedores habilitados y con un freno que activás vos desde el celular.",
-    cta: "Probala",
+    cta: "Entrar",
     secondary: "Cómo funciona",
     trust: "La plata siempre es del negocio. Kaja no la guarda ni la puede mover.",
     imageAlt: "La caja de Kaja abierta: la caja del dueño, los dólares digitales y un bolsillo por encargado",
@@ -227,13 +227,13 @@ const en: Strings = {
     description:
       "Your managers pay suppliers without your bank login: a daily limit, approved suppliers only, and a brake you pull from your phone.",
   },
-  nav: { how: "How it works", price: "Pricing", try: "Try it" },
+  nav: { how: "How it works", price: "Pricing", try: "Enter" },
   hero: {
     eyebrow: "For businesses that run on dollars, with managers",
     title: "Your shop's safe, with rules nobody can get around",
     lede:
       "Your managers pay suppliers without your bank login: up to a daily limit, only to suppliers you approved, and with a brake you pull from your phone.",
-    cta: "Try it",
+    cta: "Enter",
     secondary: "How it works",
     trust: "The money always belongs to the business. Kaja never holds it and cannot move it.",
     imageAlt: "Kaja's safe, open: the owner's safe, the digital dollars and a pocket for each manager",

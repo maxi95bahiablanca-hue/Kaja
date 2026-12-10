@@ -11,6 +11,7 @@ import {
   getOutputMinLovelace,
   guard,
   type IFetcher,
+  message,
   mConStr,
   output,
   type PartEntry,
@@ -419,6 +420,44 @@ export async function topUpPocket(
   return { built, spend };
 }
 
+/** A CIP-20 message part for an optional note, or nothing. */
+const noteParts = (note?: string): PartEntry => (note && note.trim() ? message({ text: note.trim().slice(0, 256) }) : false);
+
+/**
+ * Pay `amount` of the stablecoin from the safe to any address (the owner
+ * signs), with an optional note in the transaction's metadata (CIP-20). A
+ * payment to a key is not loading: the subscription does not count it, but
+ * the spend still pays the base if the subscription is due.
+ */
+export async function payFromSafe(
+  input: ShopInput,
+  safe: SafePlan,
+  opts: { to: string; amount: bigint; now: number; priceUtxo: UTxO; note?: string; ttlMs?: number },
+): Promise<{ built: BuiltTx; spend: SafeSpend }> {
+  if (opts.amount <= 0n) throw new Error("A payment must be of a positive amount");
+  const builder = new TxBuilder({ network: input.network, provider: input.provider });
+  const { changeAddress } = await builder.readPayer(input.wallet);
+  const safeUtxo = await requireWalletUtxo(input, safe);
+  const spend = planSafeSpend(safeUtxo, safe, opts.priceUtxo, {
+    validFrom: slotStart(builder, opts.now),
+    loaded: 0n,
+    ttlMs: opts.ttlMs,
+  });
+  const parts = await safeSpendParts(input, safe, safeUtxo, opts.priceUtxo, spend, opts.amount, paymentKeyHash(changeAddress));
+  const built = await builder.build(
+    withReferenceScripts(
+      [
+        parts,
+        output({ address: opts.to, value: [{ unit: unitOf(safe.asset), quantity: opts.amount.toString() }] }),
+        noteParts(opts.note),
+      ],
+      await references(input, safe),
+    ),
+    { payer: input.wallet },
+  );
+  return { built, spend };
+}
+
 /**
  * Pay the subscription from the safe (the owner signs): `periods` periods
  * ahead, from "paid until", or from now if it has lapsed.
@@ -500,6 +539,8 @@ export async function payFromPocket(
     checkSupplier?: boolean;
     checkSubscription?: boolean;
     ttlMs?: number;
+    /** Shown with the payment: a CIP-20 message in the transaction's metadata. */
+    note?: string;
   },
 ): Promise<BuiltTx> {
   if (opts.amount <= 0n) throw new Error("A payment must be of a positive amount");
@@ -552,6 +593,7 @@ export async function payFromPocket(
     }),
     referenceInput({ utxo: inlineDatumOnly(opts.pauseSettingsUtxo) }),
     referenceInput({ utxo: inlineDatumOnly(opts.safeUtxo) }),
+    noteParts(opts.note),
   ];
   return builder.build(withReferenceScripts(parts, await references(input, p)), {
     payer: input.wallet,
