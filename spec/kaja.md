@@ -470,6 +470,26 @@ have no tests yet.
 | K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | K1, K3, K8, K9 | | None yet |
 
+### How the tests are checked
+
+A test that cannot fail proves nothing. Each rule's tests are checked by
+mutation: `just -f on-chain/Justfile mutants` breaks one condition of the
+validator at a time and runs the tests against the broken copy. Every mutant
+has to turn red the tests named for it in
+`on-chain/scripts/mutation-check.mjs`. A mutant that no test notices, or that
+the tests named for it do not notice, fails the check.
+
+| Rule | Mutants | Killed by the tests named for them |
+|---|---|---|
+| `brake` | 14 | 14 |
+| `daily_cap_token` | 23 | 23 |
+
+The mutants cover each condition of each handler: the parameter and initial
+state checks, the owner's exemption in both directions, each bound off by one
+(the cap by one unit, the hold deadline by one millisecond, the period edge by
+one instant), and the accounting itself (counting lovelace instead of the
+token, matching the asset by name only, forgetting earlier spends).
+
 ## 10. Threat model
 
 The adversary is a manager, or anyone holding a manager's key, who builds

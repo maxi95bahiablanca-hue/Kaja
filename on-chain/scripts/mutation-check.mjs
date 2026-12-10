@@ -1,0 +1,537 @@
+// Mutation check for the Kaja rules.
+//
+// A test suite that stays green whatever the validator does proves nothing.
+// This script breaks one condition of a rule at a time (a "mutant") and runs
+// the rule's tests against the broken copy. Every mutant must turn red the
+// tests named next to it; a mutant that survives means a condition nobody
+// tests.
+//
+//   node scripts/mutation-check.mjs            # every rule
+//   node scripts/mutation-check.mjs brake      # one rule
+//   MUTATION_JOBS=4 node scripts/mutation-check.mjs   # mutants in parallel (default 2)
+//
+// The sources are never touched: each mutant is applied to a scratch copy of
+// this component. A mutant is a literal text replacement, so it stops
+// applying when the code it targets is edited. That is reported as an error:
+// the list below has to follow the validators.
+//
+// Standalone by design (Node built-ins only), like the devnet test driver.
+import { spawn } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const componentDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// Helpers that some mutants append to the file they break.
+const RULE_ONLY = `
+fn rule_only(
+  self: Transaction,
+  _wallet: Credential,
+  _wallet_token_name: AssetName,
+  _own_hash: ByteArray,
+  _role: withdrawal.ReferenceRole,
+  rule: fn(Transaction) -> Bool,
+) -> Bool {
+  rule(self)
+}
+`;
+
+const APPROVE_ALL = `
+fn approve_all(
+  _certificate: Certificate,
+  _self: Transaction,
+  _wallet: Credential,
+  _wallet_token_name: AssetName,
+  _role: withdrawal.ReferenceRole,
+  _register_check: fn(Data) -> Bool,
+) -> Bool {
+  True
+}
+`;
+
+const NAMED = `
+fn named(value: assets.Assets, name: AssetName) -> Int {
+  assets.reduce(
+    value,
+    0,
+    fn(_policy, asset_name, quantity, total) {
+      if asset_name == name {
+        total + quantity
+      } else {
+        total
+      }
+    },
+  )
+}
+`;
+
+const OWNER_APPROVES =
+  "if authorization.is_authorized(\n      owner,\n      self.extra_signatories,\n      self.withdrawals,\n    ) {";
+
+// Each rule: the validator file, the test module to run, and its mutants.
+// A mutant is { name, find, replace, append?, killedBy }: `find` must occur
+// exactly once in the file and is replaced by `replace`; `append`, if given, is
+// added at the end of the file (a helper the replacement calls); `killedBy`
+// lists tests that must fail under the mutant.
+const RULES = {
+  brake: {
+    file: "validators/kaja/brake.ak",
+    tests: "kaja/brake",
+    mutants: [
+      {
+        name: "registration accepts a zero hold window",
+        find: "pending_pause_ttl > 0 && withdrawal.stateless_data_valid(data)",
+        replace: "withdrawal.stateless_data_valid(data)",
+        killedBy: ["publish_rejects_registration_without_a_hold_window"],
+      },
+      {
+        name: "registration accepts any marker",
+        find: "pending_pause_ttl > 0 && withdrawal.stateless_data_valid(data)",
+        replace: "pending_pause_ttl > 0",
+        killedBy: ["publish_rejects_registration_with_another_marker"],
+      },
+      {
+        name: "the owner's approval does not lift the brake",
+        find: "authorization.is_authorized(owner, tx.extra_signatories, tx.withdrawals) || !paused(",
+        replace: "!paused(",
+        killedBy: [
+          "withdraw_accepts_an_owner_spend_while_paused",
+          "withdraw_accepts_an_owner_spend_without_the_pause_settings",
+          "withdraw_accepts_a_script_owner_that_was_invoked",
+        ],
+      },
+      {
+        name: "anyone's spend passes while paused",
+        find: "authorization.is_authorized(owner, tx.extra_signatories, tx.withdrawals) || !paused(",
+        replace: "True || !paused(",
+        killedBy: [
+          "withdraw_rejects_a_manager_spend_while_paused",
+          "withdraw_rejects_a_stranger_signature_while_paused",
+          "withdraw_rejects_a_script_owner_that_was_not_invoked",
+        ],
+      },
+      {
+        name: "the pause flag is read backwards",
+        find: "tx.withdrawals) || !paused(",
+        replace: "tx.withdrawals) || paused(",
+        killedBy: [
+          "withdraw_accepts_a_manager_spend_while_not_paused",
+          "withdraw_rejects_a_manager_spend_while_paused",
+        ],
+      },
+      {
+        name: "a pause in force does not hold",
+        find: "current.pause_protocol || when settings.next is {",
+        replace: "when settings.next is {",
+        killedBy: [
+          "withdraw_rejects_a_manager_spend_while_paused",
+          "withdraw_rejects_a_manager_spend_while_paused_however_late",
+          "withdraw_rejects_a_manager_spend_while_a_release_is_only_proposed",
+        ],
+      },
+      {
+        name: "a proposed pause does not hold",
+        find: "if next.pause_protocol {",
+        replace: "if False {",
+        killedBy: [
+          "withdraw_rejects_a_manager_spend_once_a_pause_is_proposed",
+          "withdraw_rejects_a_manager_spend_at_the_hold_deadline",
+        ],
+      },
+      {
+        name: "a proposed release counts as a pause",
+        find: "if next.pause_protocol {",
+        replace: "if !next.pause_protocol {",
+        killedBy: ["withdraw_rejects_a_manager_spend_once_a_pause_is_proposed"],
+      },
+      {
+        name: "a proposed pause never lapses",
+        find: "!interval.is_entirely_after(\n          self.validity_range,\n          next_apply + pending_pause_ttl,\n        )",
+        replace: "True",
+        killedBy: ["withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed"],
+      },
+      {
+        name: "the hold ends without the hold window",
+        find: "next_apply + pending_pause_ttl,",
+        replace: "next_apply,",
+        killedBy: ["withdraw_rejects_a_manager_spend_at_the_hold_deadline"],
+      },
+      {
+        name: "the hold ends one millisecond early",
+        find: "next_apply + pending_pause_ttl,",
+        replace: "next_apply + pending_pause_ttl - 1,",
+        killedBy: ["withdraw_rejects_a_manager_spend_at_the_hold_deadline"],
+      },
+      {
+        name: "the hold ends one millisecond late",
+        find: "next_apply + pending_pause_ttl,",
+        replace: "next_apply + pending_pause_ttl + 1,",
+        killedBy: ["withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed"],
+      },
+      {
+        name: "a spend does not check the rule's marker",
+        find: "withdrawal.reference_withdraw(",
+        replace: "rule_only(",
+        append: RULE_ONLY,
+        killedBy: [
+          "withdraw_rejects_a_rewritten_marker",
+          "withdraw_rejects_a_rewritten_marker_even_when_the_owner_signs",
+          "withdraw_ignores_a_decoy_pocket_output",
+          "withdraw_rejects_a_transaction_that_does_not_spend_the_pocket",
+        ],
+      },
+      {
+        name: "publish approves every certificate",
+        find: "withdrawal.reference_publish(",
+        replace: "approve_all(",
+        append: APPROVE_ALL,
+        killedBy: [
+          "publish_rejects_registration_with_another_marker",
+          "publish_rejects_unregistration_while_still_listed",
+          "publish_rejects_out_of_band_unregistration",
+          "publish_rejects_unregistration_justified_by_a_decoy",
+          "publish_rejects_any_other_certificate",
+        ],
+      },
+    ],
+  },
+
+  daily_cap_token: {
+    file: "validators/kaja/daily_cap_token.ak",
+    tests: "kaja/daily_cap_token",
+    mutants: [
+      {
+        name: "registration accepts a negative cap",
+        find: "(cap >= 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_negative_cap"],
+      },
+      {
+        name: "registration accepts a negative period offset",
+        find: "(period_offset >= 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_negative_period_offset"],
+      },
+      {
+        name: "registration accepts an offset outside the period",
+        find: "(period_offset < period_length)?,",
+        replace: "True,",
+        killedBy: [
+          "publish_rejects_a_period_offset_as_long_as_the_period",
+          "publish_rejects_a_period_without_length",
+        ],
+      },
+      {
+        name: "registration accepts any initial state",
+        find: "(state == CapState { period_end: 0, spent: 0 })?,",
+        replace: "True,",
+        killedBy: [
+          "publish_rejects_registration_with_a_count",
+          "publish_rejects_registration_with_a_negative_count",
+          "publish_rejects_registration_with_a_period",
+        ],
+      },
+      {
+        name: "publish approves every certificate",
+        find: "withdrawal.reference_publish(",
+        replace: "approve_all(",
+        append: APPROVE_ALL,
+        killedBy: [
+          "publish_rejects_registration_with_a_count",
+          "publish_rejects_unregistration_while_still_listed",
+          "publish_rejects_out_of_band_unregistration",
+        ],
+      },
+      {
+        name: "the owner's approval does not lift the cap",
+        find: OWNER_APPROVES,
+        replace: "if False {",
+        killedBy: [
+          "withdraw_accepts_an_owner_spend_above_the_cap",
+          "withdraw_needs_no_validity_bounds_when_the_owner_approves",
+          "withdraw_accepts_a_script_owner_that_was_invoked",
+        ],
+      },
+      {
+        name: "every spend is treated as approved by the owner",
+        find: OWNER_APPROVES,
+        replace: "if True {",
+        killedBy: [
+          "withdraw_accepts_a_first_spend_within_the_cap",
+          "withdraw_rejects_a_script_owner_that_was_not_invoked",
+        ],
+      },
+      {
+        name: "an approved spend may rewrite the state",
+        find: "(next == current)?",
+        replace: "True",
+        killedBy: [
+          "withdraw_rejects_an_approved_spend_that_resets_the_count",
+          "withdraw_rejects_an_approved_spend_that_advances_the_count",
+        ],
+      },
+      {
+        name: "the stored period may move back",
+        find: "(period_end >= current.period_end)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_spend_charged_to_an_earlier_period"],
+      },
+      {
+        name: "adding the asset lowers the count",
+        find: "(leaving >= 0)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_transaction_that_adds_the_asset"],
+      },
+      {
+        name: "the cap is not enforced",
+        find: "(spent <= cap)?,",
+        replace: "True,",
+        killedBy: [
+          "withdraw_rejects_a_spend_one_unit_above_the_cap",
+          "withdraw_rejects_spends_that_together_exceed_the_cap_by_one_unit",
+          "withdraw_rejects_two_payments_in_one_transaction_that_together_exceed_the_cap",
+          "withdraw_rejects_a_burn_above_the_cap",
+          "withdraw_counts_tokens_parked_without_the_nft_as_leaving",
+          "withdraw_counts_a_transfer_to_another_pocket_as_leaving",
+        ],
+      },
+      {
+        name: "the cap is one unit too tight",
+        find: "(spent <= cap)?,",
+        replace: "(spent < cap)?,",
+        killedBy: ["withdraw_accepts_spends_that_add_up_to_exactly_the_cap"],
+      },
+      {
+        name: "the cap is one unit too loose",
+        find: "(spent <= cap)?,",
+        replace: "(spent <= cap + 1)?,",
+        killedBy: [
+          "withdraw_rejects_a_spend_one_unit_above_the_cap",
+          "withdraw_rejects_spends_that_together_exceed_the_cap_by_one_unit",
+          "withdraw_rejects_two_payments_in_one_transaction_that_together_exceed_the_cap",
+        ],
+      },
+      {
+        name: "the new state is not checked",
+        find: "(next == CapState { period_end, spent })?,",
+        replace: "True,",
+        killedBy: [
+          "withdraw_rejects_an_understated_count",
+          "withdraw_rejects_keeping_the_old_state",
+          "withdraw_rejects_a_count_filed_under_another_period",
+          "withdraw_rejects_a_burn_that_is_not_counted",
+          "withdraw_ignores_a_decoy_pocket_output",
+        ],
+      },
+      {
+        name: "earlier spends of the day are forgotten",
+        find: "current.spent + leaving",
+        replace: "leaving",
+        killedBy: [
+          "withdraw_rejects_a_count_that_forgets_earlier_spends",
+          "withdraw_accepts_spends_that_add_up_to_exactly_the_cap",
+          "prop_spends_approved_in_one_day_never_exceed_the_cap",
+        ],
+      },
+      {
+        name: "the count never restarts on a new day",
+        find: "if period_end == current.period_end {",
+        replace: "if True {",
+        killedBy: [
+          "withdraw_starts_a_new_count_the_next_day",
+          "withdraw_starts_a_new_count_at_the_first_instant_of_the_next_day",
+        ],
+      },
+      {
+        name: "the period ignores the shop's offset",
+        find: "( ( time - period_offset ) / period_length + 1 ) * period_length + period_offset",
+        replace: "( time / period_length + 1 ) * period_length",
+        killedBy: ["period_is_cut_at_the_shops_midnight"],
+      },
+      {
+        name: "an exclusive lower bound is read as inclusive",
+        find: "lower + 1",
+        replace: "lower",
+        killedBy: ["withdraw_reads_an_exclusive_lower_bound_as_the_next_instant"],
+      },
+      {
+        name: "an exclusive upper bound is read as inclusive",
+        find: "upper - 1",
+        replace: "upper",
+        killedBy: ["withdraw_accepts_a_range_that_ends_with_the_day"],
+      },
+      {
+        name: "the range may reach the first instant of the next day",
+        find: "expect last < period_end",
+        replace: "expect last <= period_end",
+        killedBy: ["withdraw_rejects_an_inclusive_upper_bound_at_midnight"],
+      },
+      {
+        name: "the range may cross midnight",
+        find: "expect last < period_end",
+        replace: "expect last < period_end + period_length",
+        killedBy: [
+          "withdraw_rejects_a_range_that_crosses_midnight",
+          "withdraw_rejects_a_backdated_lower_bound",
+        ],
+      },
+      {
+        name: "the cap counts lovelace instead of the token",
+        find: "assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(\n    after,\n    asset_policy,\n    asset_name,\n  )",
+        replace: "assets.lovelace_of(before) - assets.lovelace_of(after)",
+        killedBy: [
+          "cap_counts_the_token_not_only_ada",
+          "cap_does_not_count_ada_or_other_tokens",
+        ],
+      },
+      {
+        name: "the asset is identified by name only",
+        find: "assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(\n    after,\n    asset_policy,\n    asset_name,\n  )",
+        replace: "named(before, asset_name) - named(after, asset_name)",
+        append: NAMED,
+        killedBy: [
+          "cap_is_not_offset_by_a_look_alike_token_coming_in",
+          "cap_does_not_count_a_look_alike_token_going_out",
+        ],
+      },
+    ],
+  },
+};
+
+const jobs = Math.max(1, Number(process.env.MUTATION_JOBS ?? "2") || 2);
+
+/** Run `aiken check` on one module in `dir`; resolve to the names of the failing tests. */
+function failingTests(dir, module) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("aiken", ["check", "--seed", "42", "-m", module], {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", () => {
+      const start = stdout.indexOf("{");
+      const end = stdout.lastIndexOf("}");
+      if (start === -1 || end === -1) {
+        // No test report at all: the code did not compile.
+        resolvePromise({ compiled: false, output: stderr.trim() || stdout.trim() });
+        return;
+      }
+      const report = JSON.parse(stdout.slice(start, end + 1));
+      const tests = report.modules.flatMap((m) => m.tests);
+      resolvePromise({
+        compiled: true,
+        total: tests.length,
+        failing: tests.filter((t) => t.status !== "pass").map((t) => t.title),
+      });
+    });
+  });
+}
+
+/** A scratch copy of this component, including the dependencies already fetched. */
+function scratchCopy() {
+  const dir = mkdtempSync(join(tmpdir(), "kaja-mutants-"));
+  cpSync(componentDir, dir, { recursive: true });
+  return dir;
+}
+
+async function checkRule(ruleName, rule, dirs) {
+  const original = readFileSync(join(componentDir, rule.file), "utf-8");
+  const results = [];
+
+  const baseline = await failingTests(dirs[0], rule.tests);
+  if (!baseline.compiled || baseline.failing.length > 0) {
+    throw new Error(
+      `${ruleName}: the unmodified tests must pass before mutating.\n` +
+        (baseline.compiled ? baseline.failing.join("\n") : baseline.output),
+    );
+  }
+
+  const queue = rule.mutants.map((mutant, index) => ({ mutant, index }));
+  await Promise.all(
+    dirs.map(async (dir) => {
+      const target = join(dir, rule.file);
+      for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+        const { mutant, index } = next;
+        const occurrences = original.split(mutant.find).length - 1;
+        if (occurrences !== 1) {
+          results[index] = {
+            mutant,
+            error: `its text occurs ${occurrences} times in ${rule.file}; update the mutant`,
+          };
+          continue;
+        }
+        writeFileSync(
+          target,
+          original.replace(mutant.find, mutant.replace) + (mutant.append ?? ""),
+        );
+        const outcome = await failingTests(dir, rule.tests);
+        writeFileSync(target, original);
+        if (!outcome.compiled) {
+          results[index] = { mutant, error: `does not compile:\n${outcome.output}` };
+          continue;
+        }
+        const missed = mutant.killedBy.filter((test) => !outcome.failing.includes(test));
+        results[index] = { mutant, failing: outcome.failing, missed };
+      }
+    }),
+  );
+  return { total: baseline.total, results };
+}
+
+async function main() {
+  const selected = process.argv.slice(2);
+  const unknown = selected.filter((name) => !(name in RULES));
+  if (unknown.length > 0) {
+    console.error(`Unknown rule(s): ${unknown.join(", ")}. Known: ${Object.keys(RULES).join(", ")}`);
+    process.exit(2);
+  }
+  const names = selected.length > 0 ? selected : Object.keys(RULES);
+
+  const dirs = Array.from({ length: jobs }, scratchCopy);
+  let bad = 0;
+  try {
+    for (const name of names) {
+      const rule = RULES[name];
+      const { total, results } = await checkRule(name, rule, dirs);
+      console.log(`\n${name}: ${rule.mutants.length} mutants against ${total} tests (${rule.file})`);
+      for (const { mutant, error, failing, missed } of results) {
+        if (error !== undefined) {
+          bad++;
+          console.log(`  ✗ INVALID   ${mutant.name}: ${error}`);
+        } else if (failing.length === 0) {
+          bad++;
+          console.log(`  ✗ SURVIVED  ${mutant.name}: no test noticed`);
+        } else if (missed.length > 0) {
+          bad++;
+          console.log(`  ✗ MISSED    ${mutant.name}: expected to fail but passed: ${missed.join(", ")}`);
+        } else {
+          const others = failing.length - mutant.killedBy.length;
+          console.log(
+            `  ✓ killed    ${mutant.name}\n` +
+              `              by ${mutant.killedBy.join(", ")}` +
+              (others > 0 ? ` (and ${others} more)` : ""),
+          );
+        }
+      }
+    }
+  } finally {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  }
+
+  if (bad > 0) {
+    console.error(`\n${bad} mutant(s) not killed as declared.`);
+    process.exit(1);
+  }
+  console.log("\nEvery mutant was killed by the tests named for it.");
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

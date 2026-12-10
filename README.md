@@ -53,6 +53,13 @@ fail instead:
 CARDANO_INIT_REQUIRE_DEVNET=1 just test
 ```
 
+The rules' tests are themselves checked by mutation: each condition of a rule
+is broken in turn, and the tests named for it must fail.
+
+```bash
+just -f on-chain/Justfile mutants
+```
+
 Each component has its own `Justfile` (`on-chain/`, `off-chain/`, `devnet/`);
 `just -f <dir>/Justfile --list` shows its targets. [`AGENTS.md`](AGENTS.md)
 describes how the components fit together.
@@ -64,7 +71,7 @@ plug into, and the cardano-init template provides the project around them.
 
 | What | Where | Origin |
 |---|---|---|
-| The spending rules, their tests and fixtures | `on-chain/validators/kaja/`, `on-chain/lib/kaja/` | Written for this project |
+| The spending rules, their tests and fixtures, and the mutation check | `on-chain/validators/kaja/`, `on-chain/lib/kaja/`, `on-chain/scripts/` | Written for this project |
 | The Kaja specification | `spec/kaja.md` | Written for this project |
 | The delegated-script framework, authorization and Settings helpers the rules are built on | Aiken dependency `input-output-hk/contracts-library-aiken` v0.2.0 | [ContractsLibrary](https://github.com/input-output-hk/contracts-library), unmodified. In use and tested. |
 | Settings, holding the pause flag the `brake` rule reads | npm dependency `@contracts-library/meshjs` 0.2.0 (precompiled validators) | ContractsLibrary, unmodified. In use: the devnet end-to-end test launches it and flips the flag. |

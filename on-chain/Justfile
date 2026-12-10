@@ -15,6 +15,12 @@ build:
 test:
     @aiken check
 
+# Mutation check: break one condition of a rule at a time and require that the
+# tests named for it fail. Slower than `test`, so it is a target of its own.
+# Pass a rule to check only that one: `just mutants brake`.
+mutants *rules:
+    @node scripts/mutation-check.mjs {{rules}}
+
 clean:
     @rm -rf build/
     @rm -f plutus.json
