@@ -28,7 +28,7 @@ Only what is built and tested is listed as done.
 | Test stablecoin `tUSD` for devnet and preprod (a faucet, no value) | Minting policy done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak) |
 | Transactions: create the safe and a pocket with all its rules, deposit, top up a pocket from the safe, pay a supplier (settling the protocol's fee when due), pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
 | Other transactions (scheduled payments, changing a manager or a rule) | Planned |
-| Web app | Planned |
+| Web app: a guided tour with one browser wallet (test tUSD, create a shop, fill the pocket, pay as the manager, the chain refusing an overspend and a payment under the brake, close the pocket) | Built: [`web/`](web/), `just frontend`; the whole tour run on preprod in a headless browser (see [Web app](#web-app)) |
 | Preprod deployment | Deployed: see [Preprod deployment](#preprod-deployment) |
 
 ## Team
@@ -44,8 +44,8 @@ v1.1.24, Node.js 22 or later and, for the devnet end-to-end test,
 `cardano-init doctor` reports what is missing.
 
 ```bash
-just build    # Aiken validators, then the off-chain library
-just test     # Aiken tests, off-chain unit tests, devnet end-to-end test
+just build    # Aiken validators, the off-chain library, the web app
+just test     # Aiken tests, off-chain and web unit tests, devnet end-to-end test
 ```
 
 Without Yaci DevKit the devnet part of `just test` is skipped. To make a skip
@@ -62,9 +62,65 @@ is broken in turn, and the tests named for it must fail.
 just -f on-chain/Justfile mutants
 ```
 
-Each component has its own `Justfile` (`on-chain/`, `off-chain/`, `devnet/`);
+Each component has its own `Justfile` (`on-chain/`, `off-chain/`, `web/`, `devnet/`);
 `just -f <dir>/Justfile --list` shows its targets. [`AGENTS.md`](AGENTS.md)
 describes how the components fit together.
+
+## Web app
+
+```bash
+just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
+```
+
+A one-page app for preprod: what Kaja is, a scroll-driven view of the safe
+opening, and a **guided tour** in which a visitor with one browser wallet
+(Lace or Eternl on preprod, tADA from the
+[faucet](https://docs.cardano.org/cardano-testnets/tools/faucet)) runs a shop
+end to end: get test tUSD, create the shop, fill the manager's pocket, pay as
+the manager, see the chain refuse an overspend and a payment under the brake,
+and close the pocket. The manager is a key the app makes in the browser, so
+one wallet is enough; a real manager can open the shop file the owner
+downloads. Every transaction is built by the off-chain library, which loads
+only when the wallet connects.
+
+**Provider keys are never built into the site.** Without one the app uses
+Koios. At the time of writing Koios' preprod endpoint does not send CORS
+headers to browsers, so the tour asks for a free Blockfrost or Demeter preprod
+key ("Chain access"); it stays in that browser.
+[`web/.env.example`](web/.env.example) lists the only build setting (another
+Koios instance).
+
+**Static build** (any static host):
+
+```bash
+just build          # or the app alone: just -f web/Justfile build
+# output: web/dist/  (index.html, assets/, hero/; no server code, no secrets)
+```
+
+**Measured** with Lighthouse 12 (mobile preset, headless Chrome, `vite preview`
+of the static build): Performance 100, Accessibility 100, Best practices 100,
+SEO 100; first contentful paint 1.2 s, largest contentful paint 1.4 s, total
+blocking time 0 ms, 101 KiB transferred. The initial JavaScript is 54 KB
+gzipped; Mesh and the off-chain library (about 1.8 MB gzipped) load when a
+wallet connects, and the hero's 73 frames (712 KB) load when the visitor
+starts scrolling.
+
+Hero animation generated with Grok (xAI) by the team.
+
+Screens at 360, 390 and 1280 pixels wide (static build, headless Chrome; no
+horizontal scrolling at any of them). The tour screens are from the run on
+preprod.
+
+<p>
+<img src="docs/screenshots/w360-top.webp" width="180" alt="The page at 360 px: headline and the two calls to action" />
+<img src="docs/screenshots/w390-safe-50.webp" width="180" alt="At 390 px, halfway down: the safe opening, with a caption" />
+<img src="docs/screenshots/w390-tour-refused.webp" width="180" alt="The tour at 390 px: the chain refuses the manager's overspend" />
+<img src="docs/screenshots/w390-tour-done.webp" width="180" alt="The tour at 390 px, finished" />
+</p>
+<p>
+<img src="docs/screenshots/w1280-safe-100.webp" width="420" alt="At 1280 px: the safe opened in layers, with captions" />
+<img src="docs/screenshots/w1280-tour.webp" width="420" alt="At 1280 px: the guided tour before connecting a wallet" />
+</p>
 
 ## Preprod deployment
 
@@ -153,6 +209,7 @@ plug into, and the cardano-init template provides the project around them.
 | The spending rules, the reference-script store, the test token, their tests and fixtures, and the mutation check | `on-chain/validators/kaja/`, `on-chain/lib/kaja/`, `on-chain/scripts/` | Written for this project |
 | Kaja's transaction builders and their tests | `off-chain/src/kaja/` | Written for this project |
 | The preprod deployment tool and the deployment records | `off-chain/src/kaja-cli.ts`, `deployments/` | Written for this project |
+| The web app | `web/` | Written for this project (Vite, React and MeshJS as dependencies) |
 | The Kaja specification | `spec/kaja.md` | Written for this project |
 | The delegated-script framework, authorization and Settings helpers the rules are built on | Aiken dependency `input-output-hk/contracts-library-aiken` v0.2.0 | [ContractsLibrary](https://github.com/input-output-hk/contracts-library), unmodified. In use and tested. |
 | Settings, holding the pause flag the `brake` rule reads | npm dependency `@contracts-library/meshjs` 0.2.0 (precompiled validators) | ContractsLibrary, unmodified. In use: the devnet end-to-end test launches it and flips the flag. |

@@ -42,7 +42,7 @@ import {
   rateSettingsNft,
   TESTNET_EXAMPLE_TERMS,
 } from "./kaja/protocol.js";
-import { findReferenceScripts, scriptStoreAddress, scriptStoreScript } from "./kaja/references.js";
+import { awaitReferenceScripts, scriptStoreAddress, scriptStoreScript } from "./kaja/references.js";
 import { DAY_UTC_MINUS_3, scriptHashOf, TUSD_MAX_MINT, tusdAsset, unitOf } from "./kaja/scripts.js";
 import {
   createWallet,
@@ -344,13 +344,9 @@ async function demo(): Promise<void> {
     }
     // A public indexer can list an address's new outputs a little later than
     // it confirms the transaction: wait until every script is there.
-    const all = walletScripts(plan);
-    for (let tries = 0; ; tries++) {
-      const found = await findReferenceScripts(provider, network, all, plan.ownerKeyHash).catch(() => new Map());
-      if (found.size === all.length) break;
-      if (tries >= 30) throw new Stop(`Only ${found.size} of the ${name}'s ${all.length} reference scripts are visible on chain.`);
-      await new Promise((r) => setTimeout(r, 5_000));
-    }
+    await awaitReferenceScripts(provider, network, walletScripts(plan), plan.ownerKeyHash).catch((error) => {
+      throw new Stop(messageOf(error));
+    });
     await run(`Owner creates the ${name} (smart wallet, signer Settings, rules registered)`, await createWallet(asOwner, plan));
   };
   await ensureSeed();

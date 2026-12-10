@@ -76,7 +76,8 @@ Kaja adds three rules and reuses everything else:
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | **Off-chain: launch the fee rate; create the safe and a pocket with all its rules; deposit; top up a pocket from the safe; pay from a pocket (settling the fee); pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
 | **Preprod deployment** (`deployments/preprod.json`: the fee rate Settings, tUSD, the script store; `just deploy-preprod`, `just verify-preprod`) and a whole shop run once on preprod (`deployments/preprod-demo.json`, `just demo-preprod`) | Kaja, `off-chain/src/kaja-cli.ts` | **Deployed; the demo's transactions are listed in the README** |
-| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the fee rate), web app | Kaja | Not built |
+| **Web app** (`web/`, `just frontend`): a guided tour with one browser wallet: test tUSD, create a shop, fill the pocket, pay as the manager, refusals by the cap and the brake, close | Kaja | **Built; the whole tour run on preprod in a headless browser with a CIP-30 wallet** |
+| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the fee rate) | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
 ## 3. Who uses this, and who pays
@@ -842,6 +843,8 @@ the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
 - Compiled validators: `blueprint/plutus.json` (CIP-57).
 - Transactions: `off-chain/src/kaja/` (MeshJS, browser-safe: nothing in it
   imports Node-only modules, which a unit test checks).
+- Web app: `web/` (Vite, React). It imports the off-chain library and builds
+  no transaction itself; provider keys are given at run time only.
 - Deployment: `off-chain/src/kaja-cli.ts` (Node), behind `just deploy-preprod`,
   `just verify-preprod` and `just demo-preprod` in `off-chain/`. What a
   deployment consists of is `deployments/<network>.json`; every shop's safe

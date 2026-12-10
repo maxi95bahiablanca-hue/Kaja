@@ -144,6 +144,45 @@ async function listStore(fetcher: IFetcher, address: string): Promise<Listed[]> 
 }
 
 /**
+ * One output of a transaction. A cache in front of a public indexer can answer
+ * 404 for a few seconds after the transaction is indexed: try a few times.
+ */
+async function readOutput(fetcher: IFetcher, txHash: string, outputIndex: number): Promise<UTxO | undefined> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const found = (await fetcher.fetchUTxOs(txHash, outputIndex)).find((u) => u.input.outputIndex === outputIndex);
+      if (found !== undefined || attempt >= 5) return found;
+    } catch (error) {
+      if (attempt >= 5) throw error;
+    }
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
+}
+
+/**
+ * Wait until every one of `scripts` is published by `ownerKeyHash` and
+ * visible to the indexer, which can list an address's new outputs a little
+ * after it confirms the transaction.
+ */
+export async function awaitReferenceScripts(
+  fetcher: IFetcher,
+  network: NetworkInput,
+  scripts: PlutusScript[],
+  ownerKeyHash: string,
+  timeoutMs = 300_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const found = await findReferenceScripts(fetcher, network, scripts, ownerKeyHash).catch(() => new Map());
+    if (found.size === scripts.length) return;
+    if (Date.now() > deadline) {
+      throw new Error(`Only ${found.size} of ${scripts.length} reference scripts are visible on chain yet; try again shortly`);
+    }
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+}
+
+/**
  * The store's outputs, owned by `ownerKeyHash`, holding each of `scripts` as a
  * reference script, by script hash. Copies that someone else owns are ignored:
  * their owner could spend them at any moment.
@@ -164,8 +203,7 @@ export async function findReferenceScripts(
   }
   const found = new Map<string, UTxO>();
   for (const [hash, out] of chosen) {
-    const utxo =
-      out.utxo ?? (await fetcher.fetchUTxOs(out.txHash, out.outputIndex)).find((u) => u.input.outputIndex === out.outputIndex);
+    const utxo = out.utxo ?? (await readOutput(fetcher, out.txHash, out.outputIndex));
     if (utxo === undefined) throw new Error(`The reference output ${out.txHash}#${out.outputIndex} could not be read`);
     found.set(hash, inlineDatumOnly(utxo));
   }

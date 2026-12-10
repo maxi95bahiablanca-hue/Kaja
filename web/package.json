@@ -1,0 +1,29 @@
+{
+  "name": "kaja-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Kaja's web app: the shop owner's and the manager's screens, on preprod",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@contracts-library/meshjs": "0.2.0",
+    "@meshsdk/core": "2.0.1",
+    "kaja-off-chain": "file:../off-chain",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "4.3.4",
+    "typescript": "^5.0.0",
+    "vite": "6.4.6",
+    "vite-plugin-node-polyfills": "0.24.0",
+    "vitest": "^2.0.0"
+  }
+}
