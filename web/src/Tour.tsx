@@ -279,7 +279,8 @@ export function Tour({ lang }: { lang: Lang }) {
                   <dd>{tusdText(status.leftToday, lang)} <small>{s.shopCard.of(tusdText(status.cap, lang))}</small></dd>
                   <div className="meter" aria-hidden="true"><span style={{ transform: `scaleX(${Number(status.leftToday) / Number(status.cap || 1n)})` }} /></div>
                 </div>
-                <div><dt>{s.shopCard.fee}</dt><dd>{tusdText(status.feeOwed, lang)}</dd></div>
+                <div><dt>{s.shopCard.paidUntil}</dt><dd>{new Date(status.paidUntil).toLocaleDateString(lang === "es" ? "es-AR" : "en-US", { day: "numeric", month: "short", year: "numeric" })}</dd></div>
+                <div><dt>{s.shopCard.loaded}</dt><dd>{tusdText(status.loaded, lang)}</dd></div>
                 <div><dt>{s.shopCard.brake}</dt><dd className={status.brake === "running" ? "go" : "stop"}>{s.shopCard.brakeStates[status.brake]}</dd></div>
               </dl>
             ) : (

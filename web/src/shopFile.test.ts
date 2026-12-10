@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { fromJson, loadShop, saveShop, type ShopFile, toJson } from "./shopFile";
 
 const shop = {
-  version: 1,
+  version: 2,
   network: "preprod",
   safe: { walletTokenName: "6b616a61", ownerKeyHash: "a0".repeat(28) },
   pocket: { walletTokenName: "706f636b6574", pocket: { cap: 50_000_000n, fee: { maxRate: 20_000n, threshold: 400_000n } } },

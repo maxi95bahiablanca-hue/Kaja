@@ -61,7 +61,7 @@ clean:
 
 # --- Kaja on preprod (keys in .env.local; see .env.example) ---
 
-# Launch Kaja's fee rate on preprod and write ../deployments/preprod.json.
+# Launch Kaja's dollar price Settings on preprod and write ../deployments/preprod.json.
 # Needs DEMETER_API_KEY (or BLOCKFROST_PROJECT_ID) and MNEMONIC (the operator's
 # test wallet, about 10 tADA). Refuses to run twice; pass --again to redeploy.
 deploy-preprod *flags: _install
@@ -74,7 +74,7 @@ verify-preprod: _install
     @KAJA_NETWORK=preprod npx tsx src/kaja-cli.ts verify
 
 # Run a whole shop once on preprod (safe, pocket, payments, refusals, brake,
-# fee, close) and write ../deployments/preprod-demo.json. Needs OWNER_MNEMONIC
+# subscription, close) and write ../deployments/preprod-demo.json. Needs OWNER_MNEMONIC
 # (or MNEMONIC) with about 400 tADA; takes about half an hour.
 demo-preprod: _install
     @npm run --silent bundle-blueprint

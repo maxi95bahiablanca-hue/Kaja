@@ -6,7 +6,8 @@ that can spend only inside rules the chain enforces: a daily cap per token
 (counted on the stablecoin itself, not only on ADA), payments to listed
 suppliers only, and a panic brake the owner pulls with one transaction.
 
-It is for the owner of a shop, a restaurant or a small farm whose employees pay
+It is for the owner of a business that runs on dollars (an importer, a
+distributor paying suppliers in dollars, a remote team) whose employees pay
 suppliers. Today that owner either makes every payment personally or hands
 someone the bank login; Kaja lets a manager pay without the owner, and without
 being able to do anything else with the money.
@@ -24,9 +25,9 @@ Only what is built and tested is listed as done.
 | Rule R3 `brake`, the panic brake | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); installed in every pocket |
-| Rule R5 `payment_fee`, the protocol's fee on pocket payments: 1 % (its maximum, the notice before a change and the settlement threshold are not decided yet) | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); installed in every pocket |
-| Test stablecoin `tUSD` for devnet and preprod (a faucet, no value) | Minting policy done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak) |
-| Transactions: create the safe and a pocket with all its rules, deposit, top up a pocket from the safe, pay a supplier (settling the protocol's fee when due), pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
+| The subscription: 10 USD a month per safe, the first month free, +5 USD for every 6,000 USD the safe loads into pockets in the month, collected by the top-up that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, `subscription_gate` and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
+| Test tokens `tUSD` (dollar) and `tARS` (peso) for devnet and preprod (faucets, no value); a safe's currency is a parameter | Minting policies done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak), [`tars.ak`](on-chain/validators/kaja/tars.ak) |
+| Transactions: create the safe (with its subscription) and a pocket with all its rules, deposit, top up a pocket from the safe (paying the subscription when due), pay months ahead, pay a supplier, pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
 | Other transactions (scheduled payments, changing a manager or a rule) | Planned |
 | Web app: a guided tour with one browser wallet (test tUSD, create a shop, fill the pocket, pay as the manager, the chain refusing an overspend and a payment under the brake, close the pocket) | Built: [`web/`](web/), `just frontend`; the whole tour run on preprod in a headless browser (see [Web app](#web-app)) |
 | Preprod deployment | Deployed: see [Preprod deployment](#preprod-deployment) |
@@ -153,7 +154,7 @@ from a run on preprod with no provider key.
 <p>
 <img src="docs/screenshots/es-w360-hero.webp" width="180" alt="La portada a 360 px: qué es Kaja y para quién" />
 <img src="docs/screenshots/es-w390-how-open.webp" width="180" alt="A 390 px: la caja abierta, con sus leyendas" />
-<img src="docs/screenshots/es-w390-price.webp" width="180" alt="A 390 px: el precio, 1 % por pago" />
+<img src="docs/screenshots/es-w390-price.webp" width="180" alt="A 390 px: el precio, 10 USD por mes" />
 <img src="docs/screenshots/es-w390-trial-refused.webp" width="180" alt="La prueba a 390 px: la cadena rechaza el gasto de más" />
 </p>
 <p>
@@ -165,11 +166,11 @@ from a run on preprod with no provider key.
 
 Kaja is deployed on the **preprod** test network. What a deployment consists
 of is [`deployments/preprod.json`](deployments/preprod.json): the protocol's
-fee rate (a ContractsLibrary Settings instance), the tUSD test stablecoin and
-the reference-script store. Each shop's safe and pockets are created by the
-shop itself, from these. The fee rate is Kaja's, **1 %**; the maximum a pocket
-accepts (2 %), the settlement threshold (0.4 tUSD) and the notice before a
-rate change (1 hour) are **test-network example values**, not decided yet.
+dollar prices (a ContractsLibrary Settings instance: 10 tUSD a month, 5 tUSD
+per 6,000 tUSD loaded, 30 days' notice before a change), the tUSD and tARS test
+tokens and the reference-script store. Each shop's safe and pockets are
+created by the shop itself, from these. Prices in pesos are not deployed: they
+wait for a peso stablecoin on Cardano and for the owner's numbers.
 
 To deploy your own instance, or check this one (Node 22, `just`, a preprod
 provider key and a test wallet with tADA from the
@@ -180,14 +181,16 @@ just build
 cp off-chain/.env.example off-chain/.env.local   # fill in the key and the test wallets
 cd off-chain
 just verify-preprod          # deployments/preprod.json against the validators and the chain
-just deploy-preprod --again  # your own fee rate instance (rewrites deployments/preprod.json)
+just deploy-preprod --again  # your own price Settings (rewrites deployments/preprod.json)
 just demo-preprod            # a whole shop once, about half an hour (writes deployments/preprod-demo.json)
 ```
 
 The demo shop below ran once on preprod with `just demo-preprod`: a safe, a
-manager's pocket with all five rules, a top-up, payments within the rules,
-the chain's refusals, the brake, the fee settling itself, the owner editing
-the suppliers, closing the pocket and taking back its scripts' ADA. A refusal
+manager's pocket with all five rules, a top-up in the free first month, a
+month paid ahead, payments within the rules, the chain's refusals (including
+a deposit into the pocket from outside the safe), the brake, a top-up that
+crosses 6,000 tUSD and pays the 5 tUSD step in the same transaction, the owner
+editing the suppliers, closing the pocket and taking back its scripts' ADA. A refusal
 has no transaction: the rule's script fails when the transaction is
 evaluated, so no valid transaction can be signed. The full record is
 [`deployments/preprod-demo.json`](deployments/preprod-demo.json).

@@ -1,11 +1,11 @@
 // Kaja on a public test network (preprod by default):
 //
-//   npx tsx src/kaja-cli.ts deploy [--again]   launch the protocol's fee rate and
-//                                              write ../deployments/<network>.json
+//   npx tsx src/kaja-cli.ts deploy [--again]   launch the protocol's price Settings
+//                                              (dollars) and write ../deployments/<network>.json
 //   npx tsx src/kaja-cli.ts verify             check that file against the bundled
 //                                              validators and the chain
 //   npx tsx src/kaja-cli.ts demo               run a whole shop once (safe, pocket,
-//                                              payments, refusals, brake, fee, close)
+//                                              payments, refusals, brake, subscription, close)
 //                                              and write ../deployments/<network>-demo.json
 //
 // Secrets come only from the environment (off-chain/.env.local, see
@@ -21,7 +21,12 @@ import { type BuiltTx, deserializeAddress, MeshWallet, output, TxBuilder, type U
 import { findSettingsUtxo, hasBundledBlueprint } from "./contract.js";
 import { type ChainProvider, createProvider, type Network, publicProviderConfig, waitForTx } from "./node.js";
 import { chainTime, launchSettings, ProtocolSettings, settingsRefFor } from "./settings.js";
-import { deploymentMismatches, feeTermsOf, type KajaDeployment } from "./kaja/deployment.js";
+import {
+  deploymentMismatches,
+  type KajaDeployment,
+  pricesFromRecord,
+  subscriptionTermsOf,
+} from "./kaja/deployment.js";
 import {
   CapExceededError,
   closeWallet,
@@ -29,30 +34,43 @@ import {
   findWalletUtxo,
   NotASupplierError,
   payFromPocket,
-  readFeeState,
+  paySubscription,
+  readSubState,
   reclaimReferenceScripts,
   setSuppliers,
   topUpPocket,
 } from "./kaja/pocket.js";
 import {
-  findRateUtxo,
-  KAJA_FEE_RATE,
-  launchFeeRate,
-  rateOf,
-  rateSettingsNft,
-  TESTNET_EXAMPLE_TERMS,
+  findPriceUtxo,
+  GRACE_MS,
+  KAJA_USD_PRICES,
+  launchPrices,
+  MONTH_MS,
+  PRICE_NOTICE_MS,
+  priceSettingsNft,
+  pricesOf,
 } from "./kaja/protocol.js";
 import { awaitReferenceScripts, scriptStoreAddress, scriptStoreScript } from "./kaja/references.js";
-import { DAY_UTC_MINUS_3, scriptHashOf, TUSD_MAX_MINT, tusdAsset, unitOf } from "./kaja/scripts.js";
+import {
+  DAY_UTC_MINUS_3,
+  scriptHashOf,
+  tarsAsset,
+  TUSD_MAX_MINT,
+  tusdAsset,
+  unitOf,
+} from "./kaja/scripts.js";
 import {
   createWallet,
+  depositFromSafe,
   mintTusd,
   type PocketPlan,
+  pocketLinkTo,
   planPocket,
   planSafe,
   pocketRuleScripts,
   publishWalletScripts,
   type ShopInput,
+  subscriptionOf,
   type WalletPlan,
   walletAddress,
   walletScripts,
@@ -209,7 +227,7 @@ async function deploy(again: boolean): Promise<void> {
   if (existsSync(deploymentFile) && !again) {
     throw new Stop(
       `${network} is already deployed (deployments/${network}.json). Run \`just verify-${network}\`, ` +
-        "or pass --again to launch a new fee rate instance.",
+        "or pass --again to launch a new price Settings instance.",
     );
   }
   const provider = await connect();
@@ -218,31 +236,38 @@ async function deploy(again: boolean): Promise<void> {
   await requireAda(provider, "operator", operatorAddress, 10n);
 
   const input: ShopInput = { provider, network, wallet: operator };
-  console.log(`Launching the fee rate Settings on ${network} (rate ${KAJA_FEE_RATE} ppm) ...`);
-  const launched = await launchFeeRate(input, { rate: KAJA_FEE_RATE, applyDelay: TESTNET_EXAMPLE_TERMS.noticeMs });
+  console.log(`Launching the dollar price Settings on ${network} (10 tUSD a month, 5 tUSD per 6,000 tUSD loaded) ...`);
+  const launched = await launchPrices(input, { prices: KAJA_USD_PRICES, applyDelay: PRICE_NOTICE_MS });
   const launchTx = await send(provider, launched.built, operatorAddress);
-  const nft = rateSettingsNft(launched.deployment);
-  const rateUtxo = await findRateUtxo(provider, launched.deployment, network);
-  if (rateUtxo === undefined) throw new Stop("The fee rate Settings UTxO did not appear on chain.");
+  const nft = priceSettingsNft(launched.deployment);
+  const priceUtxo = await findPriceUtxo(provider, launched.deployment, network);
+  if (priceUtxo === undefined) throw new Stop("The price Settings UTxO did not appear on chain.");
 
   const deployment: KajaDeployment = {
     network,
     blueprintHash: hash,
     deployedAt: new Date().toISOString(),
     operatorAddress,
-    feeRate: {
-      settings: launched.deployment,
-      policyId: nft.policyId,
-      address: rateUtxo.output.address,
-      rate: KAJA_FEE_RATE.toString(),
-      noticeMs: TESTNET_EXAMPLE_TERMS.noticeMs,
-      launchTx,
+    subscription: {
+      periodMs: MONTH_MS,
+      periodOffset: DAY_UTC_MINUS_3.periodOffset,
+      graceMs: GRACE_MS,
+      prices: {
+        USD: {
+          settings: launched.deployment,
+          policyId: nft.policyId,
+          address: priceUtxo.output.address,
+          prices: {
+            base: KAJA_USD_PRICES.base.toString(),
+            lotSize: KAJA_USD_PRICES.lotSize.toString(),
+            lotPrice: KAJA_USD_PRICES.lotPrice.toString(),
+          },
+          noticeMs: PRICE_NOTICE_MS,
+          launchTx,
+        },
+      },
     },
-    pocketFeeTerms: {
-      maxRate: TESTNET_EXAMPLE_TERMS.maxRate.toString(),
-      threshold: TESTNET_EXAMPLE_TERMS.threshold.toString(),
-    },
-    tusd: tusdAsset(),
+    testTokens: { USD: tusdAsset(), ARS: tarsAsset() },
     scriptStore: { address: scriptStoreAddress(network), scriptHash: scriptHashOf(scriptStoreScript()) },
   };
   write(deploymentFile, deployment);
@@ -258,10 +283,17 @@ async function verify(): Promise<void> {
     problems.push("the validators were rebuilt since the deployment (blueprint/plutus.json changed)");
   }
   const provider = await connect();
-  const rateUtxo = await findRateUtxo(provider, d.feeRate.settings, network);
-  if (rateUtxo === undefined) problems.push("the fee rate Settings UTxO is not on chain");
-  else if (rateOf(rateUtxo).toString() !== d.feeRate.rate) {
-    problems.push(`the rate in force is ${rateOf(rateUtxo)} ppm, the file says ${d.feeRate.rate}`);
+  for (const [currency, record] of Object.entries(d.subscription.prices)) {
+    const priceUtxo = await findPriceUtxo(provider, record.settings, network);
+    if (priceUtxo === undefined) {
+      problems.push(`the ${currency} price Settings UTxO is not on chain`);
+      continue;
+    }
+    const inForce = pricesOf(priceUtxo);
+    const recorded = pricesFromRecord(record.prices);
+    if (JSON.stringify(inForce, (_k, v) => String(v)) !== JSON.stringify(recorded, (_k, v) => String(v))) {
+      problems.push(`the ${currency} prices in force differ from the file's`);
+    }
   }
   if (problems.length > 0) throw new Stop(`deployments/${network}.json does not match:\n- ${problems.join("\n- ")}`);
   console.log(`deployments/${network}.json matches the bundled validators and the chain.`);
@@ -331,14 +363,18 @@ async function demo(): Promise<void> {
     );
   };
 
-  // tUSD from the faucet, the shop's pause flag, the safe.
-  await run("Owner mints 1,000 tUSD from the test faucet", await mintTusd(asOwner, TUSD_MAX_MINT));
+  // tUSD from the faucet (enough to cross a 6,000 tUSD lot), the shop's
+  // pause flag, the safe.
+  for (let minted = 0; minted < 7; minted++) {
+    await run(`Owner mints 1,000 tUSD from the test faucet (${minted + 1} of 7)`, await mintTusd(asOwner, TUSD_MAX_MINT));
+  }
   const pause = await launchSettings({ provider, network, wallet: owner, applyDelay: 0 });
   await run("Owner launches the shop's pause flag (library Settings)", pause.built);
   const pauseRef = settingsRefFor(pause.deployment, 0);
   const brake = new ProtocolSettings({ provider, network, wallet: owner, deployment: pause.deployment });
+  const priceUtxo = async () => (await findPriceUtxo(provider, d.subscription.prices.USD!.settings, network))!;
 
-  const create = async (name: string, plan: WalletPlan) => {
+  const create = async (name: string, plan: WalletPlan, step: string) => {
     for (let built = await publishWalletScripts(asOwner, plan); built; built = await publishWalletScripts(asOwner, plan)) {
       await run(`Owner publishes the ${name}'s scripts as reference scripts`, built);
     }
@@ -347,12 +383,15 @@ async function demo(): Promise<void> {
     await awaitReferenceScripts(provider, network, walletScripts(plan), plan.ownerKeyHash).catch((error) => {
       throw new Stop(messageOf(error));
     });
-    await run(`Owner creates the ${name} (smart wallet, signer Settings, rules registered)`, await createWallet(asOwner, plan));
+    await run(step, await createWallet(asOwner, plan, { now: await chainTime(provider) }));
   };
   await ensureSeed();
-  const safe = await planSafe(asOwner, { floorApplyDelay: 60_000 });
-  await create("safe", safe);
-  await run("Owner deposits 500 tUSD into the safe", await depositToWallet(asOwner, safe, 500n * TUSD));
+  const safe = await planSafe(asOwner, {
+    floorApplyDelay: 60_000,
+    subscription: subscriptionTermsOf(d, "USD", pricesOf(await priceUtxo())),
+  });
+  await create("safe", safe, "Owner creates the safe (smart wallet, signer Settings, subscription: first month free)");
+  await run("Owner deposits 6,900 tUSD into the safe", await depositToWallet(asOwner, safe, 6_900n * TUSD));
 
   await ensureSeed();
   let pocket: PocketPlan = await planPocket(asOwner, {
@@ -360,20 +399,21 @@ async function demo(): Promise<void> {
     rules: {
       managerKeyHash: deserializeAddress(managerAddress).pubKeyHash,
       suppliers: [supplier],
-      fee: feeTermsOf(d),
+      ...pocketLinkTo(safe),
       cap: 50n * TUSD,
       ...DAY_UTC_MINUS_3,
       pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
       pendingPauseTtl: 600_000,
     },
   });
-  await create("pocket", pocket);
+  await create("pocket", pocket, "Owner creates the manager's pocket (smart wallet, signer Settings, rules registered)");
   record.shop = {
     ownerAddress,
     managerAddress,
     supplierAddress: supplier,
     safeAddress: walletAddress(safe, network),
     pocketAddress: walletAddress(pocket, network),
+    safeRules: { subscription: scriptHashOf(subscriptionOf(safe)) },
     pocketRules: Object.fromEntries(
       Object.entries(pocketRuleScripts(pocket)).map(([name, script]) => [name, scriptHashOf(script)]),
     ),
@@ -382,7 +422,11 @@ async function demo(): Promise<void> {
     pocketPlan: pocket,
   };
   save();
-  await run("Owner tops up the pocket with 100 tUSD from the safe, in one transaction", await topUpPocket(asOwner, safe, pocket, 100n * TUSD));
+  const topUp = async (amount: bigint) =>
+    (await topUpPocket(asOwner, safe, pocket, amount, { now: await chainTime(provider), priceUtxo: await priceUtxo() })).built;
+  await run("Owner tops up the pocket with 100 tUSD from the safe (first month: nothing to pay)", await topUp(100n * TUSD));
+  const ahead = await paySubscription(asOwner, safe, { now: await chainTime(provider), priceUtxo: await priceUtxo(), periods: 1 });
+  await run("Owner pays one month ahead: 10 tUSD to the protocol", ahead.built);
 
   // The manager needs ADA for network fees and collateral.
   if ((await lovelaceAt(provider, managerAddress)) < 15_000_000n) {
@@ -400,21 +444,27 @@ async function demo(): Promise<void> {
   }
 
   const rules = pocketRuleScripts(pocket);
-  const rateSettingsUtxo = async () => (await findRateUtxo(provider, d.feeRate.settings, network))!;
   const pauseSettingsUtxo = async () => (await findSettingsUtxo(provider, pauseRef))!;
+  const safeUtxo = async () => (await findWalletUtxo(provider, safe, network))!;
   const pay = async (as: ShopInput, to: string, amount: bigint, extra: object = {}) =>
     payFromPocket(as, pocket, {
       to,
       amount,
       now: await chainTime(provider),
       pauseSettingsUtxo: await pauseSettingsUtxo(),
-      rateSettingsUtxo: await rateSettingsUtxo(),
+      safeUtxo: await safeUtxo(),
       ...extra,
     });
 
-  await run("Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap; 1 % fee accrues)", await pay(asManager, supplier, 30n * TUSD), managerAddress);
+  await run("Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap)", await pay(asManager, supplier, 30n * TUSD), managerAddress);
   await refused("Manager tries 30 tUSD more the same day", pay(asManager, supplier, 30n * TUSD, { checkCap: false }), scriptHashOf(rules.dailyCap), "daily_cap_token");
   await refused("Manager tries to pay 5 tUSD to an unlisted address", pay(asManager, stranger, 5n * TUSD, { checkSupplier: false }), scriptHashOf(rules.suppliers), "suppliers_only");
+  await refused(
+    "Owner tries to put 10 tUSD into the pocket from outside the safe (it would not be counted)",
+    depositToWallet(asOwner, pocket, 10n * TUSD, { allowPocket: true }),
+    scriptHashOf(depositFromSafe(pocket)),
+    "deposit_from_safe",
+  );
 
   const paused = await brake.proposePaused(true);
   await run("Owner pulls the brake (pause proposed: binds at once)", paused.built);
@@ -426,15 +476,18 @@ async function demo(): Promise<void> {
   await refused("Manager tries to pay 19 tUSD while only the release is proposed", pay(asManager, supplier, 19n * TUSD), scriptHashOf(rules.brake), "brake");
   await untilChain(provider, released.applyAfter);
   await run("Owner applies the release", await brake.apply());
+  await run("Manager pays the supplier 19 tUSD", await pay(asManager, supplier, 19n * TUSD), managerAddress);
 
-  await run("Manager pays the supplier 19 tUSD; the fee owed reaches the threshold and is settled to the protocol", await pay(asManager, supplier, 19n * TUSD), managerAddress);
-  const afterFee = (await findWalletUtxo(provider, pocket, network))!;
-  record.feeOwedAfterSettlement = readFeeState(afterFee, pocket).owed.toString();
+  await run(
+    "Owner tops up the pocket with 5,950 tUSD: the month's loading crosses 6,000 tUSD and the same transaction pays 5 tUSD",
+    await topUp(5_950n * TUSD),
+  );
+  record.subscriptionAfterCrossing = readSubState(await safeUtxo(), safe);
 
-  const edited = await setSuppliers(asOwner, pocket, { suppliers: [supplier, stranger], rateSettingsUtxo: await rateSettingsUtxo() });
+  const edited = await setSuppliers(asOwner, pocket, { suppliers: [supplier, stranger] });
   await run("Owner adds a supplier to the pocket's list", edited.built);
   pocket = edited.plan;
-  await run("Owner pays the new supplier 10 tUSD past the day's cap (the fee still accrues)", await pay(asOwner, stranger, 10n * TUSD));
+  await run("Owner pays the new supplier 10 tUSD past the day's cap", await pay(asOwner, stranger, 10n * TUSD));
   await run("Owner closes the pocket and takes what is left", await closeWallet(asOwner, pocket));
   for (let tries = 0; (await findWalletUtxo(provider, pocket, network)) !== undefined; tries++) {
     if (tries >= 60) throw new Stop("The indexer still lists the closed pocket; run again later.");
@@ -474,15 +527,24 @@ function table(): void {
   const out: string[] = [
     "| What | Address or policy id |",
     "|---|---|",
-    `| tUSD test stablecoin (minting policy) | \`${d.tusd.policyId}\` |`,
+    `| tUSD test dollar (minting policy) | \`${d.testTokens.USD?.policyId}\` |`,
+    `| tARS test peso (minting policy) | \`${d.testTokens.ARS?.policyId}\` |`,
     `| Reference-script store (\`script_store\`) | ${addr(d.scriptStore.address)} |`,
-    `| Fee rate Settings (library \`settings\`), NFT policy | \`${d.feeRate.policyId}\` |`,
-    `| Fee rate Settings UTxO | ${addr(d.feeRate.address)} (launched in ${tx(d.feeRate.launchTx)}) |`,
-    `| Protocol fee address (operator) | ${addr(d.operatorAddress)} |`,
+    ...Object.entries(d.subscription.prices).flatMap(([currency, p]) => [
+      `| ${currency} price Settings (library \`settings\`), NFT policy | \`${p.policyId}\` |`,
+      `| ${currency} price Settings UTxO | ${addr(p.address)} (launched in ${tx(p.launchTx)}) |`,
+    ]),
+    `| Subscription address (operator) | ${addr(d.operatorAddress)} |`,
   ];
   if (existsSync(demoFile)) {
     const demo = JSON.parse(readFileSync(demoFile, "utf-8")) as {
-      shop?: { safeAddress: string; pocketAddress: string; pocketRules: Record<string, string>; pauseSettingsPolicyId: string };
+      shop?: {
+        safeAddress: string;
+        pocketAddress: string;
+        safeRules: Record<string, string>;
+        pocketRules: Record<string, string>;
+        pauseSettingsPolicyId: string;
+      };
       steps: Step[];
     };
     if (demo.shop) {
@@ -490,6 +552,7 @@ function table(): void {
         `| Demo shop: safe (library \`smart_wallet\`) | ${addr(demo.shop.safeAddress)} |`,
         `| Demo shop: pocket (library \`smart_wallet\`, closed at the end of the demo) | ${addr(demo.shop.pocketAddress)} |`,
         `| Demo shop: pause flag (library \`settings_typed\`), NFT policy | \`${demo.shop.pauseSettingsPolicyId}\` |`,
+        ...Object.entries(demo.shop.safeRules).map(([rule, hash]) => `| Demo safe rule \`${rule}\` (stake script hash) | \`${hash}\` |`),
         ...Object.entries(demo.shop.pocketRules).map(([rule, hash]) => `| Demo pocket rule \`${rule}\` (stake script hash) | \`${hash}\` |`),
       );
     }

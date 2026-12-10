@@ -1,9 +1,11 @@
-// Kaja on a Yaci devnet, end to end: the protocol's fee rate, the shop's
-// safe and a manager's pocket with all its rules, a top-up from the safe, the
-// manager paying within the rules and being refused outside them (by the
-// library first, then by the chain), the brake, the fee settling itself, the
-// owner editing the suppliers, closing the pocket and taking back the ADA of
-// its reference scripts. Runs only when a devnet is up (INDEXER_URL) and the
+// Kaja on a Yaci devnet, end to end. First a shop: the protocol's prices, the
+// shop's safe and a manager's pocket with all its rules, a top-up from the
+// safe, the manager paying within the rules and being refused outside them (by
+// the library first, then by the chain), the brake, the owner editing the
+// suppliers, closing the pocket and taking back the ADA of its reference
+// scripts. Then the subscription, with a "month" of a few minutes: a top-up
+// that crosses a lot pays it, a pocket cannot be loaded from outside the safe,
+// the manager is stopped after the grace period, and a top-up reactivates it. Runs only when a devnet is up (INDEXER_URL) and the
 // blueprint was built, like the gift-card test next to it;
 // CARDANO_INIT_REQUIRE_DEVNET turns that skip into a failure.
 import { existsSync } from "node:fs";
@@ -22,24 +24,46 @@ import {
   findWalletUtxo,
   NotASupplierError,
   payFromPocket,
+  paySubscription,
   readCapState,
-  readFeeState,
+  readSubState,
   readSupplierCount,
   reclaimReferenceScripts,
   setSuppliers,
+  SubscriptionLapsedError,
   topUpPocket,
 } from "./pocket.js";
-import { findRateUtxo, KAJA_FEE_RATE, launchFeeRate, rateSettingsNft } from "./protocol.js";
+import {
+  findPriceUtxo,
+  GRACE_MS,
+  KAJA_USD_CEILINGS,
+  KAJA_USD_PRICES,
+  launchPrices,
+  MONTH_MS,
+  priceSettingsNft,
+} from "./protocol.js";
 import { findReferenceScripts } from "./references.js";
-import { DAY_UTC_MINUS_3, periodEndAt, scriptHashOf, TUSD_MAX_MINT, tusdAsset, unitOf } from "./scripts.js";
+import {
+  DAY_UTC_MINUS_3,
+  periodEndAt,
+  type Prices,
+  scriptHashOf,
+  type SubscriptionTerms,
+  TUSD_MAX_MINT,
+  tusdAsset,
+  unitOf,
+} from "./scripts.js";
 import {
   createWallet,
+  depositFromSafe,
   mintTusd,
   type PocketPlan,
+  pocketLinkTo,
   planPocket,
   planSafe,
   pocketRuleScripts,
   publishWalletScripts,
+  type SafePlan,
   type ShopInput,
   type WalletPlan,
   walletScripts,
@@ -55,12 +79,8 @@ const canRun = indexerUrl !== "" && hasBundledBlueprint();
 
 const TUSD = 1_000_000n;
 
-/** Kaja's rate (1 %), and example values for the terms not decided yet: a 2 % maximum, settled from 0.4 tUSD. */
-const TEST_RATE = KAJA_FEE_RATE;
-const EXAMPLE_MAX_RATE = 20_000n;
-const EXAMPLE_THRESHOLD = (TUSD * 4n) / 10n;
-/** Example notice before a rate change. */
-const EXAMPLE_NOTICE_MS = 60_000;
+/** Notice before a price change, on the devnet. */
+const DEVNET_NOTICE_MS = 60_000;
 
 /** Validity window of payments on the devnet, whose short epochs limit how far ahead it looks. */
 const DEVNET_TTL_MS = 120_000;
@@ -128,7 +148,8 @@ async function fundedWallet(
 
 /** Wait until the chain's time (its latest block) is past `time`. */
 async function untilChainTime(provider: YaciProvider, time: number): Promise<void> {
-  await poll(() => chainTime(provider), (now) => now > time, 120);
+  const ahead = Math.max(0, time - (await chainTime(provider)));
+  await poll(() => chainTime(provider), (now) => now > time, Math.ceil(ahead / 1000) + 120);
 }
 
 async function submit(provider: YaciProvider, built: BuiltTx): Promise<string> {
@@ -148,7 +169,24 @@ async function create(input: ShopInput, plan: WalletPlan): Promise<void> {
     await submit(provider, built);
     built = await publishWalletScripts(input, plan);
   }
-  await submit(provider, await createWallet(input, plan));
+  const now = await chainTime(provider);
+  await submit(provider, await createWallet(input, plan, { now, ttlMs: DEVNET_TTL_MS }));
+}
+
+/** Subscription terms on the devnet, from a launched price Settings. */
+function termsFor(
+  launched: Awaited<ReturnType<typeof launchPrices>>,
+  protocolAddress: string,
+  t: { periodLength: number; periodOffset: number; grace: number; ceilings: typeof KAJA_USD_CEILINGS },
+): SubscriptionTerms {
+  return {
+    priceSettings: priceSettingsNft(launched.deployment),
+    ...t.ceilings,
+    periodLength: t.periodLength,
+    periodOffset: t.periodOffset,
+    grace: t.grace,
+    protocolAddress,
+  };
 }
 
 const holdings = async (provider: YaciProvider, address: string, unit: string) =>
@@ -158,10 +196,14 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     .reduce((sum, a) => sum + BigInt(a.quantity), 0n);
 
 (canRun ? describe : describe.skip)("Kaja shop on a Yaci devnet", () => {
-  it("runs a shop: top-up, payments within the rules, the brake, the fee, close", async () => {
+  it("runs a shop: top-up, payments within the rules, the brake, close", async () => {
     const provider = new YaciProvider(indexerUrl, adminUrl);
     const operator = await fundedWallet(provider, "20");
     const owner = await fundedWallet(provider, "400");
+    // Two more ADA-only UTxOs: the seeds of the safe and the pocket.
+    await topup(provider, owner.address, "20");
+    await topup(provider, owner.address, "20");
+    await poll(() => provider.fetchAddressUTxOs(owner.address), (utxos) => utxos.length >= 4);
     const manager = await fundedWallet(provider, "50");
     const supplier = brewWallet(provider);
     await supplier.init();
@@ -183,11 +225,11 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     expect(await holdings(provider, owner.address, tusd)).toBe(TUSD_MAX_MINT);
     await expect(mintTusd(asOwner, TUSD_MAX_MINT + 1n)).rejects.toThrow();
 
-    // The protocol's fee rate, in a Settings instance its operator administers.
-    const rate = await launchFeeRate(asOperator, { rate: TEST_RATE, applyDelay: EXAMPLE_NOTICE_MS });
-    await submit(provider, rate.built);
-    const rateSettingsUtxo = (await findRateUtxo(provider, rate.deployment, network))!;
-    expect(rateSettingsUtxo, "the rate is on chain").toBeDefined();
+    // The protocol's prices, in a Settings instance its operator administers.
+    const prices = await launchPrices(asOperator, { prices: KAJA_USD_PRICES, applyDelay: DEVNET_NOTICE_MS });
+    await submit(provider, prices.built);
+    const priceUtxo = (await findPriceUtxo(provider, prices.deployment, network))!;
+    expect(priceUtxo, "the prices are on chain").toBeDefined();
 
     // The shop's pause flag, then the safe.
     const pause = await launchSettings({ provider, network, wallet: owner.wallet, applyDelay: 0 });
@@ -195,22 +237,26 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     const pauseRef = settingsRefFor(pause.deployment, 0);
     const brake = new ProtocolSettings({ provider, network, wallet: owner.wallet, deployment: pause.deployment });
 
-    const safe = await planSafe(asOwner, { floorApplyDelay: 60_000 });
+    const safe = await planSafe(asOwner, {
+      floorApplyDelay: 60_000,
+      subscription: termsFor(prices, operator.address, {
+        periodLength: MONTH_MS,
+        periodOffset: DAY_UTC_MINUS_3.periodOffset,
+        grace: GRACE_MS,
+        ceilings: KAJA_USD_CEILINGS,
+      }),
+    });
     await create(asOwner, safe);
     await submit(provider, await depositToWallet(asOwner, safe, 500n * TUSD));
 
-    // A pocket for the manager: 50 tUSD a day, one supplier, the brake and the fee.
+    // A pocket for the manager: 50 tUSD a day, one supplier, the brake, and
+    // the subscription's gate.
     let pocket: PocketPlan = await planPocket(asOwner, {
       floorApplyDelay: 60_000,
       rules: {
         managerKeyHash: manager.keyHash,
         suppliers: [supplierAddress],
-        fee: {
-          rateSettings: rateSettingsNft(rate.deployment),
-          maxRate: EXAMPLE_MAX_RATE,
-          threshold: EXAMPLE_THRESHOLD,
-          protocolAddress: operator.address,
-        },
+        ...pocketLinkTo(safe),
         cap: 50n * TUSD,
         ...DAY_UTC_MINUS_3,
         pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
@@ -232,14 +278,24 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
       refs.size,
     );
 
-    // The owner tops the pocket up from the safe, in one transaction.
-    await submit(provider, await topUpPocket(asOwner, safe, pocket, 100n * TUSD));
+    // The owner tops the pocket up from the safe, in one transaction. The
+    // first month is free: nothing goes to the protocol.
+    const topUp = await topUpPocket(asOwner, safe, pocket, 100n * TUSD, {
+      now: await chainTime(provider),
+      priceUtxo,
+      ttlMs: DEVNET_TTL_MS,
+    });
+    expect(topUp.spend.due).toBe(0n);
+    await submit(provider, topUp.built);
     expect(await holdings(provider, (await findWalletUtxo(provider, pocket, network))!.output.address, tusd)).toBe(
       100n * TUSD,
     );
     expect(await holdings(provider, (await findWalletUtxo(provider, safe, network))!.output.address, tusd)).toBe(
       400n * TUSD,
     );
+
+    expect(readSubState((await findWalletUtxo(provider, safe, network))!, safe).loaded).toBe(100n * TUSD);
+    expect(await holdings(provider, operator.address, tusd)).toBe(0n);
 
     const pauseSettingsUtxo = async () => (await findSettingsUtxo(provider, pauseRef))!;
     const pay = async (as: ShopInput, to: string, amount: bigint, extra: object = {}) =>
@@ -248,13 +304,13 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
         amount,
         now: await chainTime(provider),
         pauseSettingsUtxo: await pauseSettingsUtxo(),
-        rateSettingsUtxo,
+        safeUtxo: (await findWalletUtxo(provider, safe, network))!,
         ttlMs: DEVNET_TTL_MS,
         ...extra,
       });
     const rules = pocketRuleScripts(pocket);
 
-    // The manager pays the supplier 30 tUSD, alone: accepted, counted, and 1 % owed.
+    // The manager pays the supplier 30 tUSD, alone: accepted and counted.
     const pay30 = await pay(asManager, supplierAddress, 30n * TUSD);
     console.log(
       "manager payment: %d bytes, fee %s lovelace, %s mem / %s steps",
@@ -270,7 +326,6 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
       periodEnd: periodEndAt(pay30.validity!.from!, DAY_UTC_MINUS_3.periodLength, DAY_UTC_MINUS_3.periodOffset),
       spent: 30n * TUSD,
     });
-    expect(readFeeState(pocketUtxo, pocket)).toEqual({ owed: 30n * TUSD * TEST_RATE });
 
     // 30 more the same day would make 60 of a 50 cap: refused by the library,
     // and by the cap's script when that check is skipped.
@@ -300,42 +355,159 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     await untilChainTime(provider, released.applyAfter);
     await submit(provider, await brake.apply());
 
-    // 19 tUSD more. The fee owed reaches 0.49 tUSD, past the threshold, so
-    // this payment also settles it to the protocol; the cap counts it too
-    // (30 + 19 + 0.49 of 50).
-    const settled = 490_000n;
+    // 19 tUSD more: 49 of the day's 50.
     await submit(provider, await pay(asManager, supplierAddress, 19n * TUSD));
     expect(await holdings(provider, supplierAddress, tusd)).toBe(49n * TUSD);
-    expect(await holdings(provider, operator.address, tusd)).toBe(settled);
     pocketUtxo = (await findWalletUtxo(provider, pocket, network))!;
-    expect(readFeeState(pocketUtxo, pocket)).toEqual({ owed: 0n });
-    expect(readCapState(pocketUtxo, pocket).spent).toBe(49n * TUSD + settled);
+    expect(readCapState(pocketUtxo, pocket).spent).toBe(49n * TUSD);
 
     // The owner lists the stranger as a supplier, and pays them past the cap:
-    // the owner is not bound by the cap, but pays the fee like anyone.
-    const edited = await setSuppliers(asOwner, pocket, {
-      suppliers: [supplierAddress, strangerAddress],
-      rateSettingsUtxo,
-    });
+    // the owner is not bound by the cap.
+    const edited = await setSuppliers(asOwner, pocket, { suppliers: [supplierAddress, strangerAddress] });
     await submit(provider, edited.built);
     pocket = edited.plan;
     pocketUtxo = (await findWalletUtxo(provider, pocket, network))!;
-    expect(readSupplierCount(pocketUtxo, pocket)).toBe(3);
+    expect(readSupplierCount(pocketUtxo, pocket)).toBe(2);
     await submit(provider, await pay(asOwner, strangerAddress, 10n * TUSD));
     expect(await holdings(provider, strangerAddress, tusd)).toBe(10n * TUSD);
     pocketUtxo = (await findWalletUtxo(provider, pocket, network))!;
-    expect(readCapState(pocketUtxo, pocket).spent).toBe(49n * TUSD + settled);
-    expect(readFeeState(pocketUtxo, pocket)).toEqual({ owed: 10n * TUSD * TEST_RATE });
+    expect(readCapState(pocketUtxo, pocket).spent).toBe(49n * TUSD);
 
     // The owner closes the pocket and takes what is left, then the ADA of its
     // reference scripts.
     const ownerTusd = await holdings(provider, owner.address, tusd);
     await submit(provider, await closeWallet(asOwner, pocket));
     expect(await findWalletUtxo(provider, pocket, network)).toBeUndefined();
-    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n) * TUSD - settled);
+    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n) * TUSD);
     const beforeReclaim = await ownerAda();
     await submit(provider, (await reclaimReferenceScripts(asOwner, pocket))!);
     console.log("reference scripts reclaimed: owner got back %s lovelace", (await ownerAda()) - beforeReclaim);
     expect(await findReferenceScripts(provider, network, walletScripts(pocket), pocket.ownerKeyHash)).toEqual(new Map());
+  }, 900_000);
+
+  it("charges the subscription: a crossed lot, loading from outside, lapse and reactivation", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const operator = await fundedWallet(provider, "20");
+    const owner = await fundedWallet(provider, "300");
+    // Two more ADA-only UTxOs: the seeds of the safe and the pocket.
+    await topup(provider, owner.address, "20");
+    await topup(provider, owner.address, "20");
+    await poll(() => provider.fetchAddressUTxOs(owner.address), (utxos) => utxos.length >= 4);
+    const manager = await fundedWallet(provider, "30");
+    const supplier = brewWallet(provider);
+    await supplier.init();
+    const supplierAddress = await supplier.getChangeAddress();
+    const network = await resolveNetwork(
+      { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
+      provider,
+    );
+    const asOperator: ShopInput = { provider, network, wallet: operator.wallet };
+    const asOwner: ShopInput = { provider, network, wallet: owner.wallet };
+    const asManager: ShopInput = { provider, network, wallet: manager.wallet };
+    const tusd = unitOf(tusdAsset());
+
+    // A devnet "month" of four minutes and one minute of grace, and a lot of
+    // 100 tUSD so a crossing fits the test: base 10, 5 per lot.
+    const month = 240_000;
+    const grace = 60_000;
+    const devnetPrices: Prices = { base: 10n * TUSD, lotSize: 100n * TUSD, lotPrice: 5n * TUSD };
+    const launched = await launchPrices(asOperator, { prices: devnetPrices, applyDelay: DEVNET_NOTICE_MS });
+    await submit(provider, launched.built);
+    const priceUtxo = (await findPriceUtxo(provider, launched.deployment, network))!;
+    await submit(provider, await mintTusd(asOwner, TUSD_MAX_MINT));
+    const pause = await launchSettings({ provider, network, wallet: owner.wallet, applyDelay: 0 });
+    await submit(provider, pause.built);
+    const pauseRef = settingsRefFor(pause.deployment, 0);
+
+    const safe: SafePlan = await planSafe(asOwner, {
+      floorApplyDelay: 60_000,
+      subscription: termsFor(launched, operator.address, {
+        periodLength: month,
+        periodOffset: 0,
+        grace,
+        ceilings: { maxBase: 10n * TUSD, maxLotPrice: 5n * TUSD, minLotSize: 100n * TUSD },
+      }),
+    });
+    await create(asOwner, safe);
+    await submit(provider, await depositToWallet(asOwner, safe, 500n * TUSD));
+    const pocket: PocketPlan = await planPocket(asOwner, {
+      floorApplyDelay: 60_000,
+      rules: {
+        managerKeyHash: manager.keyHash,
+        suppliers: [supplierAddress],
+        ...pocketLinkTo(safe),
+        cap: 200n * TUSD,
+        ...DAY_UTC_MINUS_3,
+        pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
+        pendingPauseTtl: 600_000,
+      },
+    });
+    await create(asOwner, pocket);
+    const safeUtxo = async () => (await findWalletUtxo(provider, safe, network))!;
+    const free = readSubState(await safeUtxo(), safe).paidUntil;
+
+    // Both top-ups below must fall in one volume period: start a fresh one if
+    // less than 100 s are left of this one.
+    const fresh = periodEndAt(await chainTime(provider), month, 0);
+    if (fresh - (await chainTime(provider)) < 100_000) await untilChainTime(provider, fresh);
+    const topUp = async (amount: bigint) =>
+      topUpPocket(asOwner, safe, pocket, amount, { now: await chainTime(provider), priceUtxo, ttlMs: 60_000 });
+    const first = await topUp(60n * TUSD);
+    expect(first.spend.due, "60 of a 100 lot, in the free month").toBe(0n);
+    await submit(provider, first.built);
+    const crossing = await topUp(50n * TUSD);
+    expect(crossing.spend.due, "110 crosses the 100 lot").toBe(5n * TUSD);
+    await submit(provider, crossing.built);
+    expect(await holdings(provider, operator.address, tusd)).toBe(5n * TUSD);
+    expect(readSubState(await safeUtxo(), safe)).toMatchObject({ loaded: 110n * TUSD, lotsPaid: 1n });
+
+    // Nobody can fill the pocket from outside the safe: it would not be counted.
+    await expect(depositToWallet(asOwner, pocket, 10n * TUSD, { allowPocket: true })).rejects.toThrow(
+      scriptHashOf(depositFromSafe(pocket)),
+    );
+
+    const pay = async (amount: bigint, extra: object = {}) =>
+      payFromPocket(asManager, pocket, {
+        to: supplierAddress,
+        amount,
+        now: await chainTime(provider),
+        pauseSettingsUtxo: (await findSettingsUtxo(provider, pauseRef))!,
+        safeUtxo: await safeUtxo(),
+        ttlMs: 20_000,
+        ...extra,
+      });
+    await submit(provider, await pay(10n * TUSD));
+
+    // Past "paid until" and the grace period, the manager is stopped: by the
+    // library, and by the gate's script when that check is skipped.
+    await untilChainTime(provider, free + grace);
+    await expect(pay(10n * TUSD)).rejects.toBeInstanceOf(SubscriptionLapsedError);
+    await expect(pay(10n * TUSD, { checkSubscription: false })).rejects.toThrow(
+      scriptHashOf(pocketRuleScripts(pocket).gate),
+    );
+
+    // The owner's next operation pays the base and reactivates the shop for a
+    // month from now.
+    const before = await holdings(provider, operator.address, tusd);
+    const again = await topUp(10n * TUSD);
+    expect(again.spend.periods).toBe(1);
+    await submit(provider, again.built);
+    expect((await holdings(provider, operator.address, tusd)) - before).toBe(again.spend.due);
+    expect(again.spend.due % (10n * TUSD)).toBe(0n);
+    expect(readSubState(await safeUtxo(), safe).paidUntil).toBe(again.spend.validFrom + month);
+    await submit(provider, await pay(10n * TUSD));
+    expect(await holdings(provider, supplierAddress, tusd)).toBe(20n * TUSD);
+
+    // And months can be paid ahead: two more, from "paid until".
+    const paidUntil = readSubState(await safeUtxo(), safe).paidUntil;
+    const ahead = await paySubscription(asOwner, safe, {
+      now: await chainTime(provider),
+      priceUtxo,
+      periods: 2,
+      ttlMs: 20_000,
+    });
+    expect(ahead.spend.due).toBe(20n * TUSD);
+    await submit(provider, ahead.built);
+    expect(readSubState(await safeUtxo(), safe).paidUntil).toBe(paidUntil + 2 * month);
   }, 900_000);
 });

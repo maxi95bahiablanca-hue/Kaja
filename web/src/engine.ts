@@ -11,8 +11,7 @@ import {
   createWallet,
   DAY_UTC_MINUS_3,
   depositToWallet,
-  feeTermsOf,
-  findRateUtxo,
+  findPriceUtxo,
   findSettingsUtxo,
   findWalletUtxo,
   type KajaDeployment,
@@ -22,17 +21,21 @@ import {
   type PocketPlan,
   planPocket,
   planSafe,
+  pocketLinkTo,
+  periodEndAt,
   pocketRuleScripts,
+  pricesOf,
   ProtocolSettings,
   publishWalletScripts,
   readCapState,
-  readFeeState,
+  readSubState,
   reclaimReferenceScripts,
   remainingToday,
   scriptHashOf,
   scriptStoreAddress,
   settingsRefFor,
   type ShopInput,
+  subscriptionTermsOf,
   topUpPocket,
   TUSD_MAX_MINT,
   tusdAsset,
@@ -101,7 +104,9 @@ export type ShopStatus = {
   pocketOpen: boolean;
   leftToday: bigint;
   cap: bigint;
-  feeOwed: bigint;
+  /** The subscription: paid until (POSIX ms), and what the safe loaded into pockets this month. */
+  paidUntil: number;
+  loaded: bigint;
   brake: "running" | "proposed" | "paused" | "release proposed";
   applyAfter?: number;
   safeAddress: string;
@@ -239,7 +244,7 @@ export class Kaja {
         await this.send(`Publish the ${name}'s rules`, built, progress);
       }
       await awaitReferenceScripts(this.provider, NETWORK, walletScripts(plan), plan.ownerKeyHash);
-      await this.send(`Create the ${name}`, await createWallet(input, plan), progress);
+      await this.send(`Create the ${name}`, await createWallet(input, plan, { now: now() }), progress);
     };
 
     const draft: Partial<ShopFile> = loadDraft() ?? {};
@@ -254,7 +259,10 @@ export class Kaja {
       saveDraft(draft);
     }
     const pauseRef = settingsRefFor(draft.pause, 0);
-    draft.safe ??= await fresh(() => planSafe(input, { floorApplyDelay: 60_000 }));
+    const prices = await this.priceUtxo();
+    draft.safe ??= await fresh(() =>
+      planSafe(input, { floorApplyDelay: 60_000, subscription: subscriptionTermsOf(deployment, "USD", pricesOf(prices)) }),
+    );
     saveDraft(draft);
     await build("safe", draft.safe);
     draft.pocket ??= await fresh(() =>
@@ -263,7 +271,7 @@ export class Kaja {
         rules: {
           managerKeyHash: deserializeAddress(managerAddress).pubKeyHash,
           suppliers: [supplier],
-          fee: feeTermsOf(deployment),
+          ...pocketLinkTo(draft.safe!),
           cap: opts.cap,
           ...DAY_UTC_MINUS_3,
           pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
@@ -278,14 +286,25 @@ export class Kaja {
       draft.deposited = true;
       saveDraft(draft);
     }
-    const shop: ShopFile = { version: 1, network: NETWORK, safe: draft.safe, pocket: draft.pocket, pause: draft.pause };
+    const shop: ShopFile = { version: 2, network: NETWORK, safe: draft.safe, pocket: draft.pocket, pause: draft.pause };
     saveDraft(null);
     return shop;
   }
 
-  /** Move tUSD from the safe into the pocket (one transaction), and give the demo manager tADA for fees. */
+  /** The protocol's dollar prices, which every spend of the safe reads. */
+  private async priceUtxo(): Promise<UTxO> {
+    const utxo = await findPriceUtxo(this.provider, deployment.subscription.prices.USD!.settings, NETWORK);
+    if (!utxo) throw new Error("Kaja's prices could not be read from the chain. Try again.");
+    return utxo;
+  }
+
+  /**
+   * Move tUSD from the safe into the pocket (one transaction; it also pays
+   * the subscription if anything is due), and give the demo manager tADA for fees.
+   */
   async fundPocket(shop: ShopFile, amount: bigint, progress: Progress): Promise<void> {
-    await this.send("Top up the pocket from the safe", await topUpPocket(this.input(), shop.safe, shop.pocket, amount), progress);
+    const { built } = await topUpPocket(this.input(), shop.safe, shop.pocket, amount, { now: now(), priceUtxo: await this.priceUtxo() });
+    await this.send("Top up the pocket from the safe", built, progress);
     const { address } = await this.demoManager();
     if ((await this.balances(address)).ada < 8_000_000n) {
       const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
@@ -305,19 +324,20 @@ export class Kaja {
   async pay(shop: ShopFile, as: "manager" | "owner", amount: bigint, progress: Progress, to?: string): Promise<void> {
     const signer =
       as === "owner" || this.keyHash === shop.pocket.pocket.managerKeyHash ? this.wallet : (await this.demoManager()).wallet;
-    const [rateSettingsUtxo, pauseSettingsUtxo] = await Promise.all([
-      findRateUtxo(this.provider, deployment.feeRate.settings, NETWORK),
+    const [safeUtxo, pauseSettingsUtxo] = await Promise.all([
+      findWalletUtxo(this.provider, shop.safe, NETWORK),
       findSettingsUtxo(this.provider, settingsRefFor(shop.pause, 0)),
     ]);
-    if (!rateSettingsUtxo || !pauseSettingsUtxo) throw new Error("The fee rate or the brake could not be read from the chain. Try again.");
+    if (!safeUtxo || !pauseSettingsUtxo) throw new Error("The safe or the brake could not be read from the chain. Try again.");
     const built = await payFromPocket(this.input(signer), shop.pocket, {
       to: to ?? shop.pocket.pocket.suppliers[0],
       amount,
       now: now(),
       pauseSettingsUtxo,
-      rateSettingsUtxo,
+      safeUtxo,
       checkCap: false,
       checkSupplier: false,
+      checkSubscription: false,
     });
     await this.send(as === "owner" ? "Owner pays" : "Manager pays", built, progress);
   }
@@ -358,7 +378,7 @@ export class Kaja {
       pocketOpen: pocketUtxo !== undefined,
       leftToday: pocketUtxo ? remainingToday(readCapState(pocketUtxo, shop.pocket), shop.pocket, Date.now()) : 0n,
       cap: shop.pocket.pocket.cap,
-      feeOwed: pocketUtxo ? readFeeState(pocketUtxo, shop.pocket).owed / 1_000_000n : 0n,
+      ...(safeUtxo ? subscriptionStatus(readSubState(safeUtxo, shop.safe), shop) : { paidUntil: 0, loaded: 0n }),
       brake: brake?.paused
         ? pending && !pending.paused ? "release proposed" : "paused"
         : pending?.paused ? "proposed" : "running",
@@ -369,9 +389,16 @@ export class Kaja {
   }
 
   /** The pocket's rules by script hash, so a refusal can name the rule. */
+  // (`gate` is the subscription's rule on the pocket.)
   ruleHashes(pocket: PocketPlan): Record<string, string> {
     return Object.fromEntries(Object.entries(pocketRuleScripts(pocket)).map(([name, script]) => [name, scriptHashOf(script)]));
   }
+}
+
+/** What the shop card shows of the subscription: the month's count resets with a new volume period. */
+function subscriptionStatus(state: ReturnType<typeof readSubState>, shop: ShopFile) {
+  const current = periodEndAt(Date.now(), shop.safe.subscription.periodLength, shop.safe.subscription.periodOffset);
+  return { paidUntil: state.paidUntil, loaded: state.periodEnd === current ? state.loaded : 0n };
 }
 
 export { TUSD };

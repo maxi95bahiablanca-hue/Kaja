@@ -1,30 +1,43 @@
 {
   "network": "preprod",
-  "blueprintHash": "87b87f83a25a7277c6dd8c0db3d989b2962b8b304e0ef1722e169785fa5ea3d4",
-  "deployedAt": "2026-12-10T15:30:52.516Z",
+  "blueprintHash": "c19fa18107385b192feb681001800e41a11ecd0cec3bdb0857d8925b16860ede",
+  "deployedAt": "2026-12-10T20:53:11.144Z",
   "operatorAddress": "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs",
-  "feeRate": {
-    "settings": {
-      "seedUtxo": {
-        "txHash": "364ea82c96939f776292b4ea9931fa4cd2a843599f2b8987c3d31c2c63b12478",
-        "outputIndex": 0
-      },
-      "authKeyHash": "2223e354d8f51752359e9dda62fee342f65b36967c03a7ba8d7f93de",
-      "applyDelay": 3600000
+  "subscription": {
+    "periodMs": 2592000000,
+    "periodOffset": 10800000,
+    "graceMs": 604800000,
+    "prices": {
+      "USD": {
+        "settings": {
+          "seedUtxo": {
+            "txHash": "a9fa10bfd75b144d0d34bd0b50e68d226e21e10df108b530e4d16812ae391763",
+            "outputIndex": 2
+          },
+          "authKeyHash": "2223e354d8f51752359e9dda62fee342f65b36967c03a7ba8d7f93de",
+          "applyDelay": 2592000000
+        },
+        "policyId": "db35d7e40279767b878106bca0f55b4adb090900105fb077148a501d",
+        "address": "addr_test1wrdnt4lyqfuhv7u8syrteg84td9dkzgfqqg9lvrhzj99q8g9whaet",
+        "prices": {
+          "base": "10000000",
+          "lotSize": "6000000000",
+          "lotPrice": "5000000"
+        },
+        "noticeMs": 2592000000,
+        "launchTx": "ae0181cb9c532b4d8721fb2880f33de81ba93660a701c105aa95f74c92693e3e"
+      }
+    }
+  },
+  "testTokens": {
+    "USD": {
+      "policyId": "0db30015a6ae2e0e98e7e972d820ae1332ac83a431f4299307489599",
+      "assetName": "74555344"
     },
-    "policyId": "128657ee199011b469283c9f82c82e2cddf1b0d62d04a9891bdb37f5",
-    "address": "addr_test1wqfgv4lwrxgprdrf9q7flqkg9ckdmuds6cksf2vfr0dn0aggzluwh",
-    "rate": "10000",
-    "noticeMs": 3600000,
-    "launchTx": "92b9da96e5f94bb057a7872d06ccd1043fbc3a4ca5000903a4f201c777f7b1a3"
-  },
-  "pocketFeeTerms": {
-    "maxRate": "20000",
-    "threshold": "400000"
-  },
-  "tusd": {
-    "policyId": "0db30015a6ae2e0e98e7e972d820ae1332ac83a431f4299307489599",
-    "assetName": "74555344"
+    "ARS": {
+      "policyId": "8441921dac01773f753edbb14d2cae48eb0bf763f7aec04ce557a729",
+      "assetName": "74415253"
+    }
   },
   "scriptStore": {
     "address": "addr_test1wznuzpm03xfnkcgplqxznh29ma55dsa4awd0zajspmgye7cq76hf3",

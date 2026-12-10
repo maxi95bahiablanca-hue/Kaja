@@ -3,40 +3,64 @@
 // everything else (each shop's safe and pockets) is derived from it.
 // Browser-safe: the web app reads the same file.
 import type { SettingsDeployment } from "../settings.js";
-import { rateSettingsNft } from "./protocol.js";
+import { ceilingsFor, priceSettingsNft } from "./protocol.js";
 import { scriptStoreAddress, scriptStoreScript } from "./references.js";
-import { type FeeTerms, scriptHashOf, tusdAsset } from "./scripts.js";
+import { type Currency, type Prices, scriptHashOf, type SubscriptionTerms, testToken } from "./scripts.js";
+
+/** One currency's price Settings, as launched. */
+export type PriceDeployment = {
+  /** Re-derives the price Settings script. */
+  settings: SettingsDeployment;
+  policyId: string;
+  address: string;
+  /** The prices at launch, in the currency's smallest unit (decimal strings). */
+  prices: { base: string; lotSize: string; lotPrice: string };
+  /** The price Settings' apply delay: the notice before a change (ms). */
+  noticeMs: number;
+  launchTx: string;
+  /** Set while the owner has not fixed the prices in this currency. */
+  provisional?: boolean;
+};
 
 export type KajaDeployment = {
   network: "preview" | "preprod" | "mainnet";
   /** Hash of the compiled validators this deployment was made from (blueprint/plutus.json). */
   blueprintHash: string;
   deployedAt: string;
-  /** The protocol operator: administers the fee rate and receives the fee. */
+  /** The protocol operator: administers the prices and receives the subscription. */
   operatorAddress: string;
-  feeRate: {
-    /** Re-derives the rate Settings script. */
-    settings: SettingsDeployment;
-    policyId: string;
-    address: string;
-    /** Parts per million. */
-    rate: string;
-    /** The rate Settings' apply delay: the notice before a change (ms). */
-    noticeMs: number;
-    launchTx: string;
+  subscription: {
+    /** A paid period and a volume period (ms), where volume periods start, the grace period. */
+    periodMs: number;
+    periodOffset: number;
+    graceMs: number;
+    /** The price Settings of each currency a safe can be created in. */
+    prices: Partial<Record<Currency, PriceDeployment>>;
   };
-  /** The terms every pocket installs (R5), besides the rate. */
-  pocketFeeTerms: { maxRate: string; threshold: string };
-  tusd: { policyId: string; assetName: string };
+  /** The test tokens' policies (open faucets, no value). */
+  testTokens: Partial<Record<Currency, { policyId: string; assetName: string }>>;
   scriptStore: { address: string; scriptHash: string };
 };
 
-/** The fee terms a pocket installs, from the deployment. */
-export function feeTermsOf(d: KajaDeployment): FeeTerms {
+export const pricesFromRecord = (p: PriceDeployment["prices"]): Prices => ({
+  base: BigInt(p.base),
+  lotSize: BigInt(p.lotSize),
+  lotPrice: BigInt(p.lotPrice),
+});
+
+/**
+ * The subscription terms a new safe in `currency` is created with. For pesos
+ * the ceilings follow the prices in force (`inForce`, read from the chain).
+ */
+export function subscriptionTermsOf(d: KajaDeployment, currency: Currency, inForce?: Prices): SubscriptionTerms {
+  const record = d.subscription.prices[currency];
+  if (record === undefined) throw new Error(`This deployment has no prices in ${currency}`);
   return {
-    rateSettings: { policyId: d.feeRate.policyId, tokenName: rateSettingsNft(d.feeRate.settings).tokenName },
-    maxRate: BigInt(d.pocketFeeTerms.maxRate),
-    threshold: BigInt(d.pocketFeeTerms.threshold),
+    priceSettings: { policyId: record.policyId, tokenName: priceSettingsNft(record.settings).tokenName },
+    ...ceilingsFor(currency, inForce ?? pricesFromRecord(record.prices)),
+    periodLength: d.subscription.periodMs,
+    periodOffset: d.subscription.periodOffset,
+    grace: d.subscription.graceMs,
     protocolAddress: d.operatorAddress,
   };
 }
@@ -51,10 +75,17 @@ export function deploymentMismatches(d: KajaDeployment): string[] {
   const expect = (what: string, recorded: string, derived: string) => {
     if (recorded !== derived) problems.push(`${what}: recorded ${recorded}, derived ${derived}`);
   };
-  const tusd = tusdAsset();
-  expect("tUSD policy id", d.tusd.policyId, tusd.policyId);
+  for (const currency of ["USD", "ARS"] as const) {
+    const token = d.testTokens[currency];
+    if (token) expect(`t${currency} policy id`, token.policyId, testToken(currency).asset.policyId);
+  }
   expect("script store address", d.scriptStore.address, scriptStoreAddress(d.network));
   expect("script store hash", d.scriptStore.scriptHash, scriptHashOf(scriptStoreScript()));
-  expect("fee rate Settings policy id", d.feeRate.policyId, rateSettingsNft(d.feeRate.settings).policyId);
+  for (const currency of ["USD", "ARS"] as const) {
+    const record = d.subscription.prices[currency];
+    if (record) {
+      expect(`${currency} price Settings policy id`, record.policyId, priceSettingsNft(record.settings).policyId);
+    }
+  }
   return problems;
 }

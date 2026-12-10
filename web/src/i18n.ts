@@ -46,7 +46,7 @@ const es = {
   },
   nav: { how: "Cómo funciona", price: "Precio", try: "Probala" },
   hero: {
-    eyebrow: "Para negocios con encargados",
+    eyebrow: "Para negocios en dólares, con encargados",
     title: "La caja de tu negocio, con reglas que nadie se puede saltear",
     lede:
       "Tus encargados les pagan a los proveedores sin tu clave del banco: con un tope por día, sólo a proveedores habilitados y con un freno que activás vos desde el celular.",
@@ -58,7 +58,7 @@ const es = {
   benefits: {
     title: "Pagás sin estar, sin entregar las llaves",
     items: [
-      { title: "Vos ponés las reglas", text: "Cuánto puede pagar cada encargado por día y a quién. Ni un peso más, ni a nadie más." },
+      { title: "Vos ponés las reglas", text: "Cuánto puede pagar cada encargado por día y a quién. Ni un dólar más, ni a nadie más." },
       { title: "Un freno en tu bolsillo", text: "Si algo no te cierra, frenás todos los pagos con un toque. Y recuperás todo cuando quieras." },
       { title: "La plata es tuya", text: "Queda en la caja de tu negocio. Ni Kaja ni nadie la puede mover saltándose tus reglas." },
     ],
@@ -76,9 +76,16 @@ const es = {
   },
   price: {
     title: "Cuánto cuesta",
-    big: "1 %",
-    lede: "de cada pago que sale de un bolsillo. Nada más.",
-    items: ["Sin abono ni costo fijo", "Pagás sólo cuando se paga", "Un máximo escrito en el contrato, que no puede subir", "Cualquier cambio de tarifa se avisa antes"],
+    big: "10 USD",
+    lede: "por mes, el primero gratis. +5 USD por cada 6.000 USD que muevan tus encargados en el mes, se cobra solo.",
+    items: [
+      "Primer mes gratis",
+      "Si querés, pagás meses por adelantado",
+      "Si te atrasás, tus encargados siguen pagando 7 días más",
+      "Techos escritos en el contrato: 10 por mes y 5 por escalón, no pueden subir",
+      "Cualquier cambio de precio se avisa con 30 días",
+    ],
+    pesos: "Hoy Kaja trabaja en dólares digitales. En pesos, cuando exista un peso digital en Cardano.",
   },
   tour: {
     eyebrow: "Probala ahora · unos 15 minutos",
@@ -103,7 +110,7 @@ const es = {
         resume: "Seguir abriendo la caja",
       },
       fund: { title: "Llená el bolsillo", text: "Pasás 100 de tu caja al bolsillo del encargado, en una sola operación.", button: "Pasar 100" },
-      pay: { title: "El encargado paga", text: "Le paga 30 al proveedor, solo, sin vos. Se cuenta la comisión del 1 %.", button: "Pagar 30 como encargado" },
+      pay: { title: "El encargado paga", text: "Le paga 30 al proveedor, solo, sin vos. Tu primer mes es gratis: no se cobra nada.", button: "Pagar 30 como encargado" },
       overspend: {
         title: "El encargado quiere gastar de más",
         text: "Intenta pagar 30 más hoy y se pasaría del tope de 50. No lo frena la app: lo frena la cadena.",
@@ -122,7 +129,7 @@ const es = {
     working: "Trabajando",
     details: "Detalles técnicos",
     detailsText:
-      "Red: Cardano preprod. La caja y el bolsillo son billeteras inteligentes de ContractsLibrary; el tope, los proveedores, el freno y la comisión son reglas de Kaja que la cadena ejecuta en cada pago. El encargado es una clave creada en este navegador.",
+      "Red: Cardano preprod. La caja y el bolsillo son billeteras inteligentes de ContractsLibrary; el tope, los proveedores y el freno son reglas de Kaja que la cadena ejecuta en cada pago, y la suscripción se cuenta en la caja. El encargado es una clave creada en este navegador.",
   },
   shopCard: {
     title: "Tu caja",
@@ -133,7 +140,8 @@ const es = {
     closed: "cerrado",
     left: "Le queda hoy",
     of: (cap: string) => `de ${cap}`,
-    fee: "Comisión acumulada",
+    paidUntil: "Suscripción paga hasta",
+    loaded: "Cargado a bolsillos en el mes",
     brake: "Freno",
     brakeStates: { running: "suelto", proposed: "activado", paused: "activado", "release proposed": "soltándose" } as Record<string, string>,
   },
@@ -188,7 +196,7 @@ const es = {
       dailyCap: "el encargado ya usó el tope de hoy",
       suppliers: "esa dirección no es un proveedor habilitado",
       brake: "el dueño activó el freno",
-      paymentFee: "no respeta la comisión",
+      gate: "la suscripción venció y pasaron los 7 días de gracia",
     } as Record<string, string>,
     provider: "El servicio de la red contestó con un error. Esperá un momento y probá de nuevo; si estabas abriendo la caja, sigue donde quedó.",
     unknown: "No pudimos confirmar la operación y no apareció en la red. Probá de nuevo; si estabas abriendo la caja, sigue donde quedó.",
@@ -213,7 +221,7 @@ const en: Strings = {
   },
   nav: { how: "How it works", price: "Pricing", try: "Try it" },
   hero: {
-    eyebrow: "For businesses with managers",
+    eyebrow: "For businesses that run on dollars, with managers",
     title: "Your shop's safe, with rules nobody can get around",
     lede:
       "Your managers pay suppliers without your bank login: up to a daily limit, only to suppliers you approved, and with a brake you pull from your phone.",
@@ -243,9 +251,16 @@ const en: Strings = {
   },
   price: {
     title: "Pricing",
-    big: "1 %",
-    lede: "of each payment out of a pocket. Nothing else.",
-    items: ["No subscription, no fixed fee", "You pay only when a payment is made", "A maximum written into the contract, which can never go up", "Any change to the rate is announced in advance"],
+    big: "10 USD",
+    lede: "a month, the first one free. +5 USD for every 6,000 USD your managers move in the month, charged automatically.",
+    items: [
+      "First month free",
+      "Pay months ahead if you like",
+      "If you fall behind, your managers keep paying for 7 more days",
+      "Ceilings written into the contract: 10 a month and 5 per step, which can never go up",
+      "Any price change is announced 30 days ahead",
+    ],
+    pesos: "Kaja works in digital dollars today. In pesos, once a digital peso exists on Cardano.",
   },
   tour: {
     eyebrow: "Try it now · about 15 minutes",
@@ -269,7 +284,7 @@ const en: Strings = {
         resume: "Continue opening the safe",
       },
       fund: { title: "Fill the pocket", text: "Move 100 from your safe into the manager's pocket, in a single operation.", button: "Move 100" },
-      pay: { title: "The manager pays", text: "They pay the supplier 30, on their own, without you. The 1 % fee is counted.", button: "Pay 30 as the manager" },
+      pay: { title: "The manager pays", text: "They pay the supplier 30, on their own, without you. Your first month is free: nothing is charged.", button: "Pay 30 as the manager" },
       overspend: {
         title: "The manager tries to overspend",
         text: "Paying 30 more today would go over the limit of 50. The app does not stop it: the chain does.",
@@ -288,7 +303,7 @@ const en: Strings = {
     working: "Working",
     details: "Technical details",
     detailsText:
-      "Network: Cardano preprod. The safe and the pocket are ContractsLibrary smart wallets; the limit, the supplier list, the brake and the fee are Kaja's rules, which the chain runs on every payment. The manager is a key made in this browser.",
+      "Network: Cardano preprod. The safe and the pocket are ContractsLibrary smart wallets; the limit, the supplier list and the brake are Kaja's rules, which the chain runs on every payment, and the subscription is counted in the safe. The manager is a key made in this browser.",
   },
   shopCard: {
     title: "Your shop",
@@ -299,7 +314,8 @@ const en: Strings = {
     closed: "closed",
     left: "Left today",
     of: (cap: string) => `of ${cap}`,
-    fee: "Fee owed",
+    paidUntil: "Subscription paid until",
+    loaded: "Loaded into pockets this month",
     brake: "Brake",
     brakeStates: { running: "off", proposed: "on", paused: "on", "release proposed": "releasing" },
   },
@@ -353,7 +369,7 @@ const en: Strings = {
       dailyCap: "the manager has used today's limit",
       suppliers: "that address is not an approved supplier",
       brake: "the owner pulled the brake",
-      paymentFee: "it does not respect the fee",
+      gate: "the subscription lapsed and the 7 days of grace are over",
     },
     provider: "The network service answered with an error. Wait a moment and try again; if you were opening the safe, it continues where it stopped.",
     unknown: "We could not confirm the operation and it did not show up on the network. Try again; if you were opening the safe, it continues where it stopped.",

@@ -69,6 +69,36 @@ export function tusdAsset(): AssetId {
   return { policyId: scriptHashOf(tusdScript()), assetName: TUSD_ASSET_NAME };
 }
 
+// ----------------------------------------------------------------- tARS (R4)
+
+/**
+ * The test peso token, hex asset name. Same open faucet as tUSD: a safe's
+ * currency is a parameter, and a peso stablecoin does not exist on Cardano yet.
+ */
+export const TARS_ASSET_NAME = stringToHex("tARS");
+
+/** The most of it one transaction may mint (6 decimals: 20,000,000 tARS). */
+export const TARS_MAX_MINT = 20_000_000_000_000n;
+
+export function tarsScript(): PlutusScript {
+  return {
+    code: applyParamsToScript(findValidator(blueprint(), "kaja/tars.tars.mint"), []),
+    version: LANGUAGE_VERSION,
+  };
+}
+
+export function tarsAsset(): AssetId {
+  return { policyId: scriptHashOf(tarsScript()), assetName: TARS_ASSET_NAME };
+}
+
+/** The test currencies a safe can be created in. */
+export type Currency = "USD" | "ARS";
+
+export const testToken = (currency: Currency) =>
+  currency === "USD"
+    ? { asset: tusdAsset(), script: tusdScript(), maxMint: TUSD_MAX_MINT, ticker: "tUSD" }
+    : { asset: tarsAsset(), script: tarsScript(), maxMint: TARS_MAX_MINT, ticker: "tARS" };
+
 // ---------------------------------------------------------------- brake (R3)
 
 export type BrakeParams = {
@@ -157,60 +187,127 @@ export function suppliersToData(addresses: string[]): Data {
   return addresses.map(addressToData);
 }
 
-// --------------------------------------------------------- payment_fee (R5)
-
-/** The rate's unit: parts per million. */
-export const PER_MILLION = 1_000_000n;
+// ------------------------------------------------- the subscription (K12)
 
 /**
- * The protocol's fee terms a pocket installs. The values are set when the
- * protocol is deployed; nothing here chooses them.
+ * The protocol's prices, the value of its price Settings, in the asset's
+ * smallest unit: `base` per period, and `lotPrice` for every `lotSize` the
+ * safe loads into pockets in a period.
  */
-export type FeeTerms = {
-  /** The Settings instance whose value is the rate, in parts per million. */
-  rateSettings: SettingsNft;
-  /** The highest rate the pocket's rule accepts. */
-  maxRate: bigint;
-  /** How much a pocket may owe, in the asset's smallest unit, before a payment settles it. */
-  threshold: bigint;
-  /** Where the fee is paid (bech32). */
+export type Prices = { base: bigint; lotSize: bigint; lotPrice: bigint };
+
+export const pricesToData = (p: Prices): Data => mConStr0([p.base, p.lotSize, p.lotPrice]);
+
+/**
+ * What a safe's `subscription` rule is fixed to when the safe is created. The
+ * values come from the deployment; nothing here chooses them.
+ */
+export type SubscriptionTerms = {
+  /** The Settings instance whose value is `Prices`. */
+  priceSettings: SettingsNft;
+  /** The highest base and lot price the rule accepts, and the smallest lot. */
+  maxBase: bigint;
+  maxLotPrice: bigint;
+  minLotSize: bigint;
+  /** A paid period and a volume period (ms), and where volume periods start. */
+  periodLength: number;
+  periodOffset: number;
+  /** How long (ms) managers can still pay from pockets after "paid until". */
+  grace: number;
+  /** Where the subscription is paid (bech32). */
   protocolAddress: string;
 };
 
-export type PaymentFeeParams = { wallet: WalletRef; asset: AssetId; terms: FeeTerms };
+export type SubscriptionParams = { wallet: WalletRef; asset: AssetId; terms: SubscriptionTerms };
 
-export function paymentFeeScript(p: PaymentFeeParams): PlutusScript {
-  return parameterised("kaja/payment_fee.payment_fee.withdraw", [
+export function subscriptionScript(p: SubscriptionParams): PlutusScript {
+  return parameterised("kaja/subscription.subscription.withdraw", [
     ...walletParams(p.wallet),
     p.asset.policyId,
     p.asset.assetName,
-    p.terms.rateSettings.policyId,
-    p.terms.rateSettings.tokenName,
-    p.terms.maxRate,
-    p.terms.threshold,
+    p.terms.priceSettings.policyId,
+    p.terms.priceSettings.tokenName,
+    p.terms.maxBase,
+    p.terms.maxLotPrice,
+    p.terms.minLotSize,
+    p.terms.periodLength,
+    p.terms.periodOffset,
     addressToData(p.terms.protocolAddress),
   ]);
 }
 
-/** What a pocket owes the protocol, in millionths of the asset's smallest unit. */
-export type FeeState = { owed: bigint };
+export type GateParams = {
+  /** The pocket. */
+  wallet: WalletRef;
+  safe: WalletRef;
+  /** The safe's `subscription` rule. */
+  subscriptionHash: string;
+  grace: number;
+  owner: Credential;
+};
 
-export const feeStateToData = (s: FeeState): Data => mConStr0([s.owed]);
+export function subscriptionGateScript(p: GateParams): PlutusScript {
+  return parameterised("kaja/subscription_gate.subscription_gate.withdraw", [
+    ...walletParams(p.wallet),
+    p.safe.walletHash,
+    p.safe.walletTokenName,
+    p.subscriptionHash,
+    p.grace,
+    credentialToData(p.owner),
+  ]);
+}
 
-export const INITIAL_FEE_STATE: FeeState = { owed: 0n };
+export type DepositFromSafeParams = { wallet: WalletRef; safe: WalletRef; asset: AssetId };
+
+export function depositFromSafeScript(p: DepositFromSafeParams): PlutusScript {
+  return parameterised("kaja/deposit_from_safe.deposit_from_safe.withdraw", [
+    ...walletParams(p.wallet),
+    p.safe.walletHash,
+    p.safe.walletTokenName,
+    p.asset.policyId,
+    p.asset.assetName,
+  ]);
+}
+
+/** The safe's subscription, as its `subscription` entry holds it. */
+export type SubState = { paidUntil: number; periodEnd: number; loaded: bigint; lotsPaid: bigint };
+
+export const subStateToData = (s: SubState): Data =>
+  mConStr0([s.paidUntil, s.periodEnd, s.loaded, s.lotsPaid]);
+
+/** A new safe's subscription: free until `paidUntil`, nothing counted. */
+export const initialSubState = (paidUntil: number): SubState => ({
+  paidUntil,
+  periodEnd: 0,
+  loaded: 0n,
+  lotsPaid: 0n,
+});
 
 /**
- * The fee side of a payment of `amount` at `rate`: what it settles (whole
- * units, everything owed once the threshold is reached) and the debt left.
+ * One spend of the safe, as the rule computes it: the transaction is valid
+ * from `validFrom`, loads `loaded` into pockets, and extends "paid until" by
+ * `periods` (0 or more). Returns the next state and what the spend pays the
+ * protocol.
  */
-export function feeFor(
-  state: FeeState,
-  amount: bigint,
-  rate: bigint,
-  threshold: bigint,
-): { settle: bigint; owed: bigint } {
-  const accrued = state.owed + amount * rate;
-  if (accrued < threshold * PER_MILLION) return { settle: 0n, owed: accrued };
-  const settle = accrued / PER_MILLION;
-  return { settle, owed: accrued - settle * PER_MILLION };
+export function subscriptionStep(
+  current: SubState,
+  prices: Prices,
+  terms: Pick<SubscriptionTerms, "periodLength" | "periodOffset">,
+  opts: { validFrom: number; loaded: bigint; periods: number },
+): { next: SubState; due: bigint; newLots: bigint } {
+  if (opts.periods < 0 || !Number.isInteger(opts.periods)) throw new Error("Periods are whole and not negative");
+  if (opts.loaded < 0n) throw new Error("A load cannot be negative");
+  const periodEnd = periodEndAt(opts.validFrom, terms.periodLength, terms.periodOffset);
+  const same = periodEnd === current.periodEnd;
+  const loaded = (same ? current.loaded : 0n) + opts.loaded;
+  const lotsPaid = same ? current.lotsPaid : 0n;
+  const lots = loaded / prices.lotSize;
+  const newLots = lots > lotsPaid ? lots - lotsPaid : 0n;
+  const start = Math.max(current.paidUntil, opts.validFrom);
+  const paidUntil = opts.periods === 0 ? current.paidUntil : start + opts.periods * terms.periodLength;
+  return {
+    next: { paidUntil, periodEnd, loaded, lotsPaid: lotsPaid + newLots },
+    due: BigInt(opts.periods) * prices.base + newLots * prices.lotPrice,
+    newLots,
+  };
 }

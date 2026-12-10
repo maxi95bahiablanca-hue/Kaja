@@ -1,6 +1,6 @@
-// Moving money in and out of the shop's wallets: deposit, top up a pocket from
-// the safe, pay from a pocket, edit its suppliers, close it, and take back the
-// reference scripts' ADA. Each builder returns the built, UNSIGNED
+// Moving money in and out of the shop's wallets: deposit into the safe, top
+// up a pocket from the safe, pay the subscription, pay from a pocket, edit its
+// suppliers, close a wallet, and take back the reference scripts' ADA. Each builder returns the built, UNSIGNED
 // transaction. Browser-safe: no Node-only imports.
 import {
   type Asset,
@@ -14,6 +14,8 @@ import {
   mConStr,
   output,
   type PartEntry,
+  pubKeyAddress,
+  serializeAddressObj,
   referenceInput,
   type TxPart,
   spend,
@@ -32,7 +34,7 @@ import {
 } from "@contracts-library/meshjs";
 
 import { findSettingsUtxo } from "../contract.js";
-import { rateOf } from "./protocol.js";
+import { pricesOf } from "./protocol.js";
 import {
   findReferenceScripts,
   flatten,
@@ -44,25 +46,28 @@ import {
 import {
   type CapState,
   capStateToData,
-  type FeeState,
-  feeFor,
-  feeStateToData,
   MAX_SUPPLIERS,
   periodEndAt,
   scriptHashOf,
+  type SubState,
+  subscriptionStep,
+  subStateToData,
   suppliersToData,
   unitOf,
 } from "./scripts.js";
 import {
   delegatedScripts,
-  depositScript,
+  depositorScripts,
   floorScript,
+  isSafe,
   networkIdOf,
   paymentKeyHash,
   type PocketPlan,
   pocketRuleScripts,
   pocketSupplierList,
+  type SafePlan,
   type ShopInput,
+  subscriptionOf,
   spenderScripts,
   walletAddress,
   type WalletPlan,
@@ -163,11 +168,25 @@ export function readCapState(pocketUtxo: UTxO, p: PocketPlan): CapState {
   return { periodEnd: Number(periodEnd.int), spent: BigInt(spent.int) };
 }
 
-/** What the pocket owes the protocol, as recorded in its datum. */
-export function readFeeState(pocketUtxo: UTxO, p: PocketPlan): FeeState {
-  const owed = spenderJson(pocketUtxo, scriptHashOf(pocketRuleScripts(p).paymentFee))?.fields?.[0]?.int;
-  if (owed === undefined) throw new Error("The pocket's datum carries no fee state");
-  return { owed: BigInt(owed) };
+/** The safe's subscription, as recorded in its datum. */
+export function readSubState(safeUtxo: UTxO, safe: SafePlan): SubState {
+  const f = spenderJson(safeUtxo, scriptHashOf(subscriptionOf(safe)))?.fields ?? [];
+  if (f.length !== 4 || f.some((x) => x.int === undefined)) {
+    throw new Error("The safe's datum carries no subscription state");
+  }
+  return {
+    paidUntil: Number(f[0]!.int),
+    periodEnd: Number(f[1]!.int),
+    loaded: BigInt(f[2]!.int!),
+    lotsPaid: BigInt(f[3]!.int!),
+  };
+}
+
+/** "Paid until", read from a pocket's view: the safe's UTxO and the safe's rule hash. */
+export function paidUntilOf(safeUtxo: UTxO, p: PocketPlan): number {
+  const f = spenderJson(safeUtxo, p.pocket.subscriptionHash)?.fields;
+  if (f?.[0]?.int === undefined) throw new Error("The safe's datum carries no subscription state");
+  return Number(f[0].int);
 }
 
 /** The addresses the pocket's supplier rule lists, as Plutus JSON (one per supplier). */
@@ -204,29 +223,33 @@ async function references(input: ShopInput, w: WalletPlan) {
   return findReferenceScripts(input.provider, input.network, walletScripts(w), w.ownerKeyHash);
 }
 
+/** A base address with a stake key, as long as a supplier's address can be. */
+const LONGEST_ADDRESS = serializeAddressObj(pubKeyAddress("00".repeat(28), "00".repeat(28)), 0);
+
 /**
- * The largest datum a pocket can come to hold: the cap's and the fee's
- * largest states, and a full supplier list of the longest addresses. A spend
- * cannot add value to a wallet, so its UTxO carries enough ADA for this from
- * the first deposit on, whatever the owner later writes in the list.
+ * The largest datum a wallet can come to hold. A pocket: the cap's largest
+ * state, and a full supplier list of the longest addresses. The safe: its
+ * subscription's largest state. A spend cannot add value to a wallet, so its
+ * UTxO carries enough ADA for this from the first deposit on.
  */
-function largestPocketDatum(p: PocketPlan, current: WalletDatum): WalletDatum {
-  const { dailyCap, suppliers, paymentFee } = pocketRuleScripts(p);
-  const longest = p.pocket.fee.protocolAddress;
-  const base = deserializeAddress(longest).stakeCredentialHash
-    ? longest
-    : p.pocket.suppliers.find((a) => deserializeAddress(a).stakeCredentialHash) ?? longest;
-  let datum = withSpenderData(
+function largestDatum(w: WalletPlan, current: WalletDatum): WalletDatum {
+  const far = 2 ** 53 - 1;
+  if (isSafe(w)) {
+    return withSpenderData(
+      current,
+      scriptHashOf(subscriptionOf(w)),
+      subStateToData({ paidUntil: far, periodEnd: far, loaded: 2n ** 64n, lotsPaid: 2n ** 32n }),
+    );
+  }
+  if (!isPocket(w)) return current;
+  const { dailyCap, suppliers } = pocketRuleScripts(w);
+  const longest = w.pocket.suppliers.find((a) => deserializeAddress(a).stakeCredentialHash) ?? LONGEST_ADDRESS;
+  const datum = withSpenderData(
     current,
     scriptHashOf(dailyCap),
-    capStateToData({ periodEnd: 2 ** 53 - 1, spent: p.pocket.cap }),
+    capStateToData({ periodEnd: far, spent: w.pocket.cap }),
   );
-  datum = withSpenderData(datum, scriptHashOf(suppliers), suppliersToData(Array(MAX_SUPPLIERS).fill(base)));
-  return withSpenderData(
-    datum,
-    scriptHashOf(paymentFee),
-    feeStateToData({ owed: p.pocket.fee.threshold * 1_000_000n }),
-  );
+  return withSpenderData(datum, scriptHashOf(suppliers), suppliersToData(Array(MAX_SUPPLIERS).fill(longest)));
 }
 
 const isPocket = (w: WalletPlan): w is PocketPlan => w.pocket !== undefined;
@@ -242,7 +265,7 @@ function depositParts(walletUtxo: UTxO, w: WalletPlan, deposit: Asset[]): PartEn
       type: "Inline",
       data: {
         type: "Mesh",
-        content: walletDatumToData(isPocket(w) ? largestPocketDatum(w, datum) : datum),
+        content: walletDatumToData(largestDatum(w, datum)),
       },
     },
   });
@@ -253,63 +276,173 @@ function depositParts(walletUtxo: UTxO, w: WalletPlan, deposit: Asset[]): PartEn
     walletUtxo,
     datum,
     deposit: addAssets([], total),
-    depositorScripts: [depositScript(w)],
+    depositorScripts: depositorScripts(w),
   });
 }
 
 // ------------------------------------------------------------ deposits
 
-/** Deposit `amount` of the stablecoin into a wallet (the safe or a pocket). Anyone may. */
-export async function depositToWallet(input: ShopInput, w: WalletPlan, amount: bigint): Promise<BuiltTx> {
+/**
+ * Deposit `amount` of the stablecoin into the safe. Anyone may. (A pocket
+ * takes the stablecoin only out of the safe: `topUpPocket`.)
+ */
+export async function depositToWallet(
+  input: ShopInput,
+  w: WalletPlan,
+  amount: bigint,
+  opts: { allowPocket?: boolean } = {},
+): Promise<BuiltTx> {
   if (amount <= 0n) throw new Error("A deposit must be of a positive amount");
+  // `allowPocket` builds it anyway, so that a test sees the chain refuse it.
+  if (isPocket(w) && !opts.allowPocket) throw new Error("A pocket is loaded from the safe: use topUpPocket");
   const walletUtxo = await requireWalletUtxo(input, w);
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const parts = depositParts(walletUtxo, w, [{ unit: unitOf(w.asset), quantity: amount.toString() }]);
   return builder.build(withReferenceScripts(parts, await references(input, w)), { payer: input.wallet });
 }
 
-/** Kept for callers of H4: a deposit into a pocket. */
-export const depositToPocket = depositToWallet;
+/** How long a spend of the safe stays valid by default; never past a volume period's end. */
+export const SAFE_TTL_MS = 10 * 60_000;
+
+/** A spend of the safe, on its subscription: the window, the next state and what it pays. */
+export type SafeSpend = {
+  validFrom: number;
+  validUntil: number;
+  current: SubState;
+  next: SubState;
+  /** What the spend pays the protocol: the base for `periods`, and any lots the load completes. */
+  due: bigint;
+  newLots: bigint;
+  periods: number;
+};
 
 /**
- * Top up a pocket from the safe in one transaction: the safe pays (the owner
- * signs) and the pocket takes the same amount as a deposit.
+ * What a spend of the safe at `now` that loads `loaded` into pockets owes,
+ * paying `periods` ahead. The base is due on the first operation after "paid
+ * until" (at least one period then), and whenever asked for ahead.
+ */
+export function planSafeSpend(
+  safeUtxo: UTxO,
+  safe: SafePlan,
+  priceUtxo: UTxO,
+  opts: { validFrom: number; loaded: bigint; periods?: number; ttlMs?: number },
+): SafeSpend {
+  const current = readSubState(safeUtxo, safe);
+  const { periodLength, periodOffset } = safe.subscription;
+  const lapsed = current.paidUntil <= opts.validFrom;
+  const periods = Math.max(opts.periods ?? 0, lapsed ? 1 : 0);
+  const { next, due, newLots } = subscriptionStep(current, pricesOf(priceUtxo), safe.subscription, {
+    validFrom: opts.validFrom,
+    loaded: opts.loaded,
+    periods,
+  });
+  const periodEnd = periodEndAt(opts.validFrom, periodLength, periodOffset);
+  const validUntil = Math.min(opts.validFrom + (opts.ttlMs ?? SAFE_TTL_MS), periodEnd);
+  return { validFrom: opts.validFrom, validUntil, current, next, due, newLots, periods };
+}
+
+/** The safe's spend parts: what leaves, the subscription's next state, the protocol's payment. */
+async function safeSpendParts(
+  input: ShopInput,
+  safe: SafePlan,
+  safeUtxo: UTxO,
+  priceUtxo: UTxO,
+  spend: SafeSpend,
+  leaving: bigint,
+  signer: string,
+): Promise<PartEntry[]> {
+  const unit = unitOf(safe.asset);
+  const held = amountOf(safeUtxo, unit);
+  if (leaving + spend.due > held) {
+    throw new Error(`The safe holds ${held}, and ${leaving} plus ${spend.due} for the subscription would leave it`);
+  }
+  const datum = withSpenderData(
+    walletDatumOf(safeUtxo),
+    scriptHashOf(subscriptionOf(safe)),
+    subStateToData(spend.next),
+  );
+  return [
+    flatten(
+      walletSpendParts({
+        script: walletScript(safe),
+        walletUtxo: safeUtxo,
+        settingsUtxo: await requireFloorUtxo(input, safe),
+        datum,
+        payoutAddress: safe.subscription.protocolAddress,
+        payoutAmount: [],
+        changeAmount: withAsset(safeUtxo.output.amount, unit, held - leaving - spend.due),
+        signers: [signer],
+        spenderScripts: spenderScripts(safe),
+        validFrom: spend.validFrom,
+        validUntil: spend.validUntil,
+      }),
+    )
+      .filter((part) => !(part.kind === "output" && part.label === undefined))
+      // A pocket's deposit redeemer points at the output labelled "wallet":
+      // the safe's continuation needs a label of its own.
+      .map((part) => (part.kind === "output" ? ({ ...part, label: "safe" } as TxPart) : part)),
+    spend.due > 0n &&
+      output({ address: safe.subscription.protocolAddress, value: [{ unit, quantity: spend.due.toString() }] }),
+    referenceInput({ utxo: inlineDatumOnly(priceUtxo) }),
+  ];
+}
+
+/**
+ * Top up a pocket from the safe in one transaction (the owner signs): the
+ * safe pays, the pocket takes the amount as a deposit, and the safe's
+ * subscription counts it. The same transaction pays the protocol any lot the
+ * load completes, and the base if the subscription is due. `now` is the
+ * chain's time (POSIX ms).
  */
 export async function topUpPocket(
   input: ShopInput,
-  safe: WalletPlan,
+  safe: SafePlan,
   p: PocketPlan,
   amount: bigint,
-): Promise<BuiltTx> {
+  opts: { now: number; priceUtxo: UTxO; periods?: number; ttlMs?: number },
+): Promise<{ built: BuiltTx; spend: SafeSpend }> {
   if (amount <= 0n) throw new Error("A top-up must be of a positive amount");
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
   const safeUtxo = await requireWalletUtxo(input, safe);
   const pocketUtxo = await requireWalletUtxo(input, p);
-  const unit = unitOf(safe.asset);
-  const held = amountOf(safeUtxo, unit);
-  if (amount > held) throw new Error(`The safe holds ${held} and the top-up is ${amount}`);
-
-  const fromSafe = flatten(
-    walletSpendParts({
-      script: walletScript(safe),
-      walletUtxo: safeUtxo,
-      settingsUtxo: await requireFloorUtxo(input, safe),
-      datum: walletDatumOf(safeUtxo),
-      payoutAddress: walletAddress(p, input.network),
-      payoutAmount: [],
-      changeAmount: withAsset(safeUtxo.output.amount, unit, held - amount),
-      signers: [paymentKeyHash(changeAddress)],
-      spenderScripts: spenderScripts(safe),
-    }),
-  )
-    .filter((part) => !(part.kind === "output" && part.label === undefined))
-    // The pocket's deposit redeemer points at the output labelled "wallet":
-    // the safe's continuation needs a label of its own.
-    .map((part) => (part.kind === "output" ? ({ ...part, label: "safe" } as TxPart) : part));
-  const intoPocket = depositParts(pocketUtxo, p, [{ unit, quantity: amount.toString() }]);
+  const spend = planSafeSpend(safeUtxo, safe, opts.priceUtxo, {
+    validFrom: slotStart(builder, opts.now),
+    loaded: amount,
+    periods: opts.periods,
+    ttlMs: opts.ttlMs,
+  });
+  const fromSafe = await safeSpendParts(input, safe, safeUtxo, opts.priceUtxo, spend, amount, paymentKeyHash(changeAddress));
+  const intoPocket = depositParts(pocketUtxo, p, [{ unit: unitOf(safe.asset), quantity: amount.toString() }]);
   const refs = new Map([...(await references(input, safe)), ...(await references(input, p))]);
-  return builder.build(withReferenceScripts([fromSafe, intoPocket], refs), { payer: input.wallet });
+  const built = await builder.build(withReferenceScripts([fromSafe, intoPocket], refs), { payer: input.wallet });
+  return { built, spend };
+}
+
+/**
+ * Pay the subscription from the safe (the owner signs): `periods` periods
+ * ahead, from "paid until", or from now if it has lapsed.
+ */
+export async function paySubscription(
+  input: ShopInput,
+  safe: SafePlan,
+  opts: { now: number; priceUtxo: UTxO; periods: number; ttlMs?: number },
+): Promise<{ built: BuiltTx; spend: SafeSpend }> {
+  if (opts.periods < 1) throw new Error("Pay at least one period");
+  const builder = new TxBuilder({ network: input.network, provider: input.provider });
+  const { changeAddress } = await builder.readPayer(input.wallet);
+  const safeUtxo = await requireWalletUtxo(input, safe);
+  const spend = planSafeSpend(safeUtxo, safe, opts.priceUtxo, {
+    validFrom: slotStart(builder, opts.now),
+    loaded: 0n,
+    periods: opts.periods,
+    ttlMs: opts.ttlMs,
+  });
+  const parts = await safeSpendParts(input, safe, safeUtxo, opts.priceUtxo, spend, 0n, paymentKeyHash(changeAddress));
+  const built = await builder.build(withReferenceScripts(parts, await references(input, safe)), {
+    payer: input.wallet,
+  });
+  return { built, spend };
 }
 
 // ------------------------------------------------------------ paying
@@ -321,6 +454,13 @@ export class CapExceededError extends Error {
     readonly amount: bigint,
   ) {
     super(`Over today's cap: ${left} left, ${amount} would leave the pocket`);
+  }
+}
+
+/** A manager's payment after the subscription's grace period. */
+export class SubscriptionLapsedError extends Error {
+  constructor(readonly paidUntil: number, readonly grace: number) {
+    super(`The shop's subscription lapsed (paid until ${new Date(paidUntil).toISOString()}, plus the grace period): the owner pays it from the safe`);
   }
 }
 
@@ -338,12 +478,13 @@ export class NotASupplierError extends Error {
  *
  * The payment is valid from `now` (the chain's time, POSIX ms) until
  * `PAYMENT_TTL_MS` later or the end of the shop's day, whichever comes first,
- * and is charged to that day. The protocol's fee accrues on it; when the debt
- * reaches the threshold, the payment also settles it to the protocol's
- * address, and what it settles counts against the daily cap too. A payment above what is left today, or to an address that is not a
- * supplier, is refused here (`CapExceededError`, `NotASupplierError`);
- * `checkCap: false` and `checkSupplier: false` skip those checks and leave
- * the refusal to the chain. Neither applies when the owner pays.
+ * and is charged to that day. The shop's safe goes in as a reference input:
+ * the pocket's gate reads "paid until" from it, and a manager can pay only
+ * until then plus the grace period. A payment above what is left today, to an
+ * address that is not a supplier, or after the grace period is refused here
+ * (`CapExceededError`, `NotASupplierError`, `SubscriptionLapsedError`);
+ * `checkCap`, `checkSupplier` and `checkSubscription: false` skip those
+ * checks and leave the refusal to the chain. None applies when the owner pays.
  */
 export async function payFromPocket(
   input: ShopInput,
@@ -353,9 +494,11 @@ export async function payFromPocket(
     amount: bigint;
     now: number;
     pauseSettingsUtxo: UTxO;
-    rateSettingsUtxo: UTxO;
+    /** The shop's safe, as it is on chain. */
+    safeUtxo: UTxO;
     checkCap?: boolean;
     checkSupplier?: boolean;
+    checkSubscription?: boolean;
     ttlMs?: number;
   },
 ): Promise<BuiltTx> {
@@ -368,19 +511,20 @@ export async function payFromPocket(
   const walletUtxo = await requireWalletUtxo(input, p);
   const unit = unitOf(p.asset);
   const held = amountOf(walletUtxo, unit);
-  const fee = feeFor(readFeeState(walletUtxo, p), opts.amount, rateOf(opts.rateSettingsUtxo), p.pocket.fee.threshold);
-  if (opts.amount + fee.settle > held) {
-    throw new Error(`The pocket holds ${held} and the payment is ${opts.amount} plus a fee of ${fee.settle}`);
-  }
+  if (opts.amount > held) throw new Error(`The pocket holds ${held} and the payment is ${opts.amount}`);
 
   const validFrom = slotStart(builder, opts.now);
   const periodEnd = periodEndAt(validFrom, p.pocket.periodLength, p.pocket.periodOffset);
   const validUntil = Math.min(validFrom + (opts.ttlMs ?? PAYMENT_TTL_MS), periodEnd);
   const current = readCapState(walletUtxo, p);
   const left = remainingToday(current, p, validFrom);
-  // The daily cap counts everything that leaves the pocket, the fee included.
-  const leaving = opts.amount + fee.settle;
+  const leaving = opts.amount;
   if (!byOwner && (opts.checkCap ?? true) && leaving > left) throw new CapExceededError(left, leaving);
+  const paidUntil = paidUntilOf(opts.safeUtxo, p);
+  // The gate compares the window's last instant with "paid until" plus grace.
+  if (!byOwner && (opts.checkSubscription ?? true) && validUntil - 1 > paidUntil + p.pocket.grace) {
+    throw new SubscriptionLapsedError(paidUntil, p.pocket.grace);
+  }
   if (!byOwner && (opts.checkSupplier ?? true) && !p.pocket.suppliers.includes(opts.to)) {
     throw new NotASupplierError(opts.to);
   }
@@ -389,10 +533,8 @@ export async function payFromPocket(
     ? current
     : { periodEnd, spent: (periodEnd === current.periodEnd ? current.spent : 0n) + leaving };
 
-  const { dailyCap, paymentFee } = pocketRuleScripts(p);
-  let datum = walletDatumOf(walletUtxo);
-  datum = withSpenderData(datum, scriptHashOf(dailyCap), capStateToData(cap));
-  datum = withSpenderData(datum, scriptHashOf(paymentFee), feeStateToData({ owed: fee.owed }));
+  const { dailyCap } = pocketRuleScripts(p);
+  const datum = withSpenderData(walletDatumOf(walletUtxo), scriptHashOf(dailyCap), capStateToData(cap));
 
   const parts = [
     walletSpendParts({
@@ -402,16 +544,14 @@ export async function payFromPocket(
       datum,
       payoutAddress: opts.to,
       payoutAmount: [{ unit, quantity: opts.amount.toString() }],
-      changeAmount: withAsset(walletUtxo.output.amount, unit, held - opts.amount - fee.settle),
+      changeAmount: withAsset(walletUtxo.output.amount, unit, held - opts.amount),
       signers: [signer],
       spenderScripts: spenderScripts(p),
       validFrom,
       validUntil,
     }),
-    fee.settle > 0n &&
-      output({ address: p.pocket.fee.protocolAddress, value: [{ unit, quantity: fee.settle.toString() }] }),
     referenceInput({ utxo: inlineDatumOnly(opts.pauseSettingsUtxo) }),
-    referenceInput({ utxo: inlineDatumOnly(opts.rateSettingsUtxo) }),
+    referenceInput({ utxo: inlineDatumOnly(opts.safeUtxo) }),
   ];
   return builder.build(withReferenceScripts(parts, await references(input, p)), {
     payer: input.wallet,
@@ -420,18 +560,15 @@ export async function payFromPocket(
 
 // ------------------------------------------------------------ the owner
 
-/**
- * Replace the pocket's suppliers (the owner signs). The protocol's address
- * stays first in the list the rule stores.
- */
+/** Replace the pocket's suppliers (the owner signs). */
 export async function setSuppliers(
   input: ShopInput,
   p: PocketPlan,
-  opts: { suppliers: string[]; rateSettingsUtxo: UTxO },
+  opts: { suppliers: string[] },
 ): Promise<{ built: BuiltTx; plan: PocketPlan }> {
   const plan: PocketPlan = { ...p, pocket: { ...p.pocket, suppliers: opts.suppliers } };
   const list = pocketSupplierList(plan);
-  if (list.length > MAX_SUPPLIERS) throw new Error(`A pocket lists at most ${MAX_SUPPLIERS - 1} suppliers`);
+  if (list.length > MAX_SUPPLIERS) throw new Error(`A pocket lists at most ${MAX_SUPPLIERS} suppliers`);
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
   const signer = paymentKeyHash(changeAddress);
@@ -456,7 +593,7 @@ export async function setSuppliers(
     }),
   ).filter((part) => !(part.kind === "output" && part.label === undefined));
   const built = await builder.build(
-    withReferenceScripts([parts, referenceInput({ utxo: inlineDatumOnly(opts.rateSettingsUtxo) })], await references(input, p)),
+    withReferenceScripts(parts, await references(input, p)),
     { payer: input.wallet },
   );
   return { built, plan };
@@ -464,8 +601,7 @@ export async function setSuppliers(
 
 /**
  * Close a wallet (the owner signs): burn its NFT, unregister every rule (the
- * stake deposits come back) and take everything it holds. A fee owed below
- * the threshold is not settled.
+ * stake deposits come back) and take everything it holds.
  */
 export async function closeWallet(input: ShopInput, w: WalletPlan): Promise<BuiltTx> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });

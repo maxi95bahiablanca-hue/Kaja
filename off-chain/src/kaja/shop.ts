@@ -16,6 +16,9 @@
 //      transaction otherwise). It never spends the seed.
 //   3. `createWallet` launches the wallet's floor Settings and mints the
 //      wallet, spending the seed and registering every rule.
+// The safe is created first: every pocket names it. The safe carries the
+// subscription (`subscription`); every pocket checks it (`subscription_gate`)
+// and takes the stablecoin only out of the safe (`deposit_from_safe`).
 // The plan names only public chain data; keep it, it re-derives everything.
 import {
   type BuiltTx,
@@ -32,6 +35,7 @@ import {
   toMeshUtxo,
   TxBuilder,
   type TxWallet,
+  validity,
 } from "@meshsdk/core";
 import {
   assetDepositAllowListScript,
@@ -41,6 +45,7 @@ import {
   launchParts,
   SETTINGS_TOKEN_NAME,
   settingsScript,
+  slotStart,
   smartWalletScript,
   smartWalletScriptAddress,
   walletConfigToData,
@@ -63,20 +68,21 @@ import {
   BRAKE_DATA,
   brakeScript,
   capStateToData,
+  type Currency,
   dailyCapScript,
-  type FeeTerms,
-  feeStateToData,
+  depositFromSafeScript,
   INITIAL_CAP_STATE,
-  INITIAL_FEE_STATE,
-  paymentFeeScript,
+  initialSubState,
   scriptHashOf,
   type SettingsNft,
+  subscriptionGateScript,
+  subscriptionScript,
+  type SubscriptionTerms,
+  subStateToData,
   suppliersScript,
   suppliersToData,
-  TUSD_ASSET_NAME,
-  TUSD_MAX_MINT,
+  testToken,
   tusdAsset,
-  tusdScript,
   unitOf,
   type WalletRef,
 } from "./scripts.js";
@@ -99,25 +105,37 @@ export function paymentKeyHash(address: string): string {
   return pubKeyHash;
 }
 
-/** The test token: anyone may mint up to `TUSD_MAX_MINT` per transaction, to themselves. */
-export async function mintTusd(input: ShopInput, amount: bigint): Promise<BuiltTx> {
-  if (amount <= 0n || amount > TUSD_MAX_MINT) {
-    throw new Error(`tUSD is minted 1 to ${TUSD_MAX_MINT} units at a time (6 decimals)`);
+/**
+ * A test token (tUSD, or tARS with `currency: "ARS"`): anyone may mint up to
+ * its maximum per transaction, to themselves.
+ */
+export async function mintTestToken(
+  input: ShopInput,
+  amount: bigint,
+  currency: Currency = "USD",
+): Promise<BuiltTx> {
+  const token = testToken(currency);
+  if (amount <= 0n || amount > token.maxMint) {
+    throw new Error(`${token.ticker} is minted 1 to ${token.maxMint} units at a time (6 decimals)`);
   }
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
   return builder.build(
     [
       mint.plutus({
-        script: tusdScript(),
+        script: token.script,
         redeemer: { data: mConStr0([]) },
-        assets: { [TUSD_ASSET_NAME]: amount },
+        assets: { [token.asset.assetName]: amount },
       }),
-      output({ address: changeAddress, value: { [unitOf(tusdAsset())]: amount } }),
+      output({ address: changeAddress, value: { [unitOf(token.asset)]: amount } }),
     ],
     { payer: input.wallet },
   );
 }
+
+/** tUSD from the faucet. */
+export const mintTusd = (input: ShopInput, amount: bigint): Promise<BuiltTx> =>
+  mintTestToken(input, amount, "USD");
 
 /** A smart wallet of the shop: the safe, or a pocket when `pocket` is set. */
 export type WalletPlan = {
@@ -131,6 +149,8 @@ export type WalletPlan = {
   floor: SettingsDeployment;
   /** The stablecoin: the only token the wallet accepts in deposits. */
   asset: AssetId;
+  /** For the safe: the subscription terms it is created with. */
+  subscription?: SubscriptionTerms;
   pocket?: PocketRules;
 };
 
@@ -143,13 +163,14 @@ export const MAX_TX_FEE = 5_000_000;
 /** A pocket's manager and rules. */
 export type PocketRules = {
   managerKeyHash: string;
-  /**
-   * The suppliers the manager may pay (bech32). The pocket's list also starts
-   * with the protocol's address, so that payments can settle the fee.
-   */
+  /** The suppliers the manager may pay (bech32). */
   suppliers: string[];
-  /** The protocol's fee terms (R5). */
-  fee: FeeTerms;
+  /** The shop's safe, which carries the subscription. */
+  safe: WalletRef;
+  /** The safe's `subscription` rule. */
+  subscriptionHash: string;
+  /** How long (ms) the manager can still pay after the subscription lapses. */
+  grace: number;
   /** The most of the asset a manager may take out per period, in its smallest unit. */
   cap: bigint;
   periodLength: number;
@@ -161,6 +182,7 @@ export type PocketRules = {
 };
 
 export type PocketPlan = WalletPlan & { pocket: PocketRules };
+export type SafePlan = WalletPlan & { subscription: SubscriptionTerms };
 
 const ownerOf = (w: WalletPlan): Credential => ({ kind: "key", hash: w.ownerKeyHash });
 
@@ -206,10 +228,9 @@ export function feeCap(w: WalletPlan): PlutusScript {
   });
 }
 
-/** The pocket's supplier list as the rule stores it: the protocol first. */
+/** The pocket's supplier list as the rule stores it. */
 export const pocketSupplierList = (p: PocketPlan, suppliers = p.pocket.suppliers): string[] => [
-  p.pocket.fee.protocolAddress,
-  ...suppliers.filter((a) => a !== p.pocket.fee.protocolAddress),
+  ...new Set(suppliers),
 ];
 
 export type PocketRuleScripts = {
@@ -217,8 +238,19 @@ export type PocketRuleScripts = {
   dailyCap: PlutusScript;
   suppliers: PlutusScript;
   brake: PlutusScript;
-  paymentFee: PlutusScript;
+  gate: PlutusScript;
 };
+
+/** The safe's `subscription` rule. */
+export const subscriptionOf = (safe: SafePlan): PlutusScript =>
+  subscriptionScript({ wallet: walletRef(safe), asset: safe.asset, terms: safe.subscription });
+
+/** A pocket's rules that name the safe, from the safe's plan. */
+export const pocketLinkTo = (safe: SafePlan): Pick<PocketRules, "safe" | "subscriptionHash" | "grace"> => ({
+  safe: walletRef(safe),
+  subscriptionHash: scriptHashOf(subscriptionOf(safe)),
+  grace: safe.subscription.grace,
+});
 
 /** A pocket's rules, in the order they sit in its `spenders` map. */
 export function pocketRuleScripts(p: PocketPlan): PocketRuleScripts {
@@ -240,19 +272,35 @@ export function pocketRuleScripts(p: PocketPlan): PocketRuleScripts {
       pendingPauseTtl: p.pocket.pendingPauseTtl,
       owner: ownerOf(p),
     }),
-    paymentFee: paymentFeeScript({ wallet, asset: p.asset, terms: p.pocket.fee }),
+    gate: subscriptionGateScript({
+      wallet,
+      safe: p.pocket.safe,
+      subscriptionHash: p.pocket.subscriptionHash,
+      grace: p.pocket.grace,
+      owner: ownerOf(p),
+    }),
   };
 }
 
+/** The pocket's second depositor: the stablecoin enters only out of the safe. */
+export const depositFromSafe = (p: PocketPlan): PlutusScript =>
+  depositFromSafeScript({ wallet: walletRef(p), safe: p.pocket.safe, asset: p.asset });
+
 const isPocket = (w: WalletPlan): w is PocketPlan => w.pocket !== undefined;
+export const isSafe = (w: WalletPlan): w is SafePlan => w.subscription !== undefined;
 
 /** The delegated scripts the wallet's datum lists. */
 export function spenderScripts(w: WalletPlan): PlutusScript[] {
-  return isPocket(w) ? Object.values(pocketRuleScripts(w)) : [feeCap(w)];
+  if (isPocket(w)) return Object.values(pocketRuleScripts(w));
+  return isSafe(w) ? [feeCap(w), subscriptionOf(w)] : [feeCap(w)];
+}
+
+export function depositorScripts(w: WalletPlan): PlutusScript[] {
+  return isPocket(w) ? [depositScript(w), depositFromSafe(w)] : [depositScript(w)];
 }
 
 export function delegatedScripts(w: WalletPlan): PlutusScript[] {
-  return [...spenderScripts(w), depositScript(w)];
+  return [...spenderScripts(w), ...depositorScripts(w)];
 }
 
 /** Every script a transaction of this wallet may run: the wallet, its floor and its delegated scripts. */
@@ -267,18 +315,23 @@ const entry = (script: PlutusScript, data: DelegatedScript["data"]): DelegatedSc
   data,
 });
 
-/** The wallet's datum when it is created. */
-export function initialDatum(w: WalletPlan): WalletDatum {
+/**
+ * The wallet's datum when it is created. A safe's subscription is free until
+ * `paidUntil` (at most one period after the creating transaction).
+ */
+export function initialDatum(w: WalletPlan, paidUntil = 0): WalletDatum {
   const spenders = isPocket(w)
-    ? (({ feeCap, dailyCap, suppliers, brake, paymentFee }) => [
+    ? (({ feeCap, dailyCap, suppliers, brake, gate }) => [
         entry(feeCap, 0),
         entry(dailyCap, capStateToData(INITIAL_CAP_STATE)),
         entry(suppliers, suppliersToData(pocketSupplierList(w))),
         entry(brake, BRAKE_DATA),
-        entry(paymentFee, feeStateToData(INITIAL_FEE_STATE)),
+        entry(gate, 0),
       ])(pocketRuleScripts(w))
-    : [entry(feeCap(w), 0)];
-  return { spenders, depositors: [entry(depositScript(w), 0)] };
+    : isSafe(w)
+      ? [entry(feeCap(w), 0), entry(subscriptionOf(w), subStateToData(initialSubState(paidUntil)))]
+      : [entry(feeCap(w), 0)];
+  return { spenders, depositors: depositorScripts(w).map((d) => entry(d, 0)) };
 }
 
 const members = (w: WalletPlan): string[] =>
@@ -310,12 +363,15 @@ async function plan(
   };
 }
 
-/** Plan the safe: a smart wallet only the owner signs for. */
-export function planSafe(
+/**
+ * Plan the safe: a smart wallet only the owner signs for, which carries the
+ * shop's subscription on the given terms.
+ */
+export async function planSafe(
   input: ShopInput,
-  opts: { asset?: AssetId; floorApplyDelay: number },
-): Promise<WalletPlan> {
-  return plan(input, "kaja-safe", opts);
+  opts: { asset?: AssetId; floorApplyDelay: number; subscription: SubscriptionTerms },
+): Promise<SafePlan> {
+  return { ...(await plan(input, "kaja-safe", opts)), subscription: opts.subscription };
 }
 
 /**
@@ -344,11 +400,21 @@ export async function publishWalletScripts(input: ShopInput, w: WalletPlan): Pro
   });
 }
 
+/** How long the transaction that creates a safe stays valid. */
+export const CREATE_TTL_MS = 10 * 60_000;
+
 /**
  * Launch the wallet's floor Settings and mint the wallet, registering every
  * delegated script, in one transaction. The scripts must be published first.
+ *
+ * A safe's creation needs `now` (the chain's time, POSIX ms): it is valid
+ * from then for `ttlMs`, and the first period is free from then on.
  */
-export async function createWallet(input: ShopInput, w: WalletPlan): Promise<BuiltTx> {
+export async function createWallet(
+  input: ShopInput,
+  w: WalletPlan,
+  opts: { now?: number; ttlMs?: number } = {},
+): Promise<BuiltTx> {
   const refs = await findReferenceScripts(input.provider, input.network, walletScripts(w), w.ownerKeyHash);
   if (refs.size < walletScripts(w).length) {
     throw new Error("Publish the wallet's scripts first (publishWalletScripts)");
@@ -362,7 +428,15 @@ export async function createWallet(input: ShopInput, w: WalletPlan): Promise<Bui
   const seed = toMeshUtxo(found);
 
   const networkId = networkIdOf(input.network);
-  const datum = initialDatum(w);
+  let window: { from: number; until: number } | undefined;
+  if (isSafe(w)) {
+    if (opts.now === undefined) throw new Error("Creating a safe needs the chain's time (now)");
+    const from = slotStart(builder, opts.now);
+    window = { from, until: from + (opts.ttlMs ?? CREATE_TTL_MS) };
+  }
+  // The free first period counts from the start of the transaction's window,
+  // which is before its last instant: always within what the rule allows.
+  const datum = initialDatum(w, window ? window.from + w.subscription!.periodLength : 0);
   const { walletHash, walletTokenName } = walletRef(w);
   const parts = [
     launchParts({
@@ -402,6 +476,7 @@ export async function createWallet(input: ShopInput, w: WalletPlan): Promise<Bui
             })
           : part,
       ),
+    window && validity(window),
   ];
   return builder.build(withReferenceScripts(parts, refs), { payer: input.wallet });
 }

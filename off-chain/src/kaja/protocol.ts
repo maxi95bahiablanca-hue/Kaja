@@ -1,7 +1,8 @@
 // The protocol operator's side of Kaja: the Settings instance that holds the
-// fee rate every pocket reads (R5). Changing the rate goes through the
-// library's propose and apply, so every shop sees a change for the whole apply
-// delay before it applies. Browser-safe: no Node-only imports.
+// subscription's prices, which every safe's `subscription` rule reads.
+// Changing the prices goes through the library's propose and apply, so every
+// shop sees a change for the whole apply delay (the notice) before it applies.
+// Browser-safe: no Node-only imports.
 import {
   type BuiltTx,
   deserializeDatum,
@@ -21,47 +22,73 @@ import {
 import { findSettingsUtxo } from "../contract.js";
 import { settingsParams, type SettingsDeployment } from "../settings.js";
 import { inlineDatumOnly } from "./references.js";
-import { PER_MILLION, scriptHashOf, type SettingsNft } from "./scripts.js";
+import { type Prices, pricesToData, scriptHashOf, type SettingsNft } from "./scripts.js";
 import { networkIdOf, paymentKeyHash, type ShopInput } from "./shop.js";
 
-/**
- * Kaja's fee rate: 1 % of what leaves a pocket in a payment, in parts per
- * million. The maximum a pocket's rule accepts, the notice period (the rate
- * Settings' apply delay) and the settlement threshold are not decided yet:
- * they stay parameters.
- */
-export const KAJA_FEE_RATE = 10_000n;
+const DAY_MS = 86_400_000;
 
 /**
- * Example values for the terms not decided yet, used on test networks only:
- * a 2 % maximum, settlement once 0.4 tUSD is owed, and one hour's notice
- * before a rate change.
+ * Kaja's subscription for a safe in dollars, as the owner set it: 10 USD a
+ * month, the first month free, and 5 USD more for every 6,000 USD the safe
+ * loads into pockets in a month (6 decimals).
  */
-export const TESTNET_EXAMPLE_TERMS = {
-  maxRate: 20_000n,
-  threshold: 400_000n,
-  noticeMs: 3_600_000,
-} as const;
+export const KAJA_USD_PRICES: Prices = {
+  base: 10_000_000n,
+  lotSize: 6_000_000_000n,
+  lotPrice: 5_000_000n,
+};
 
-/** The rate Settings script. Untyped: its value is a bare integer. */
-export const rateSettingsScript = (deployment: SettingsDeployment) =>
+/** The ceilings a dollar safe's rule is fixed to: base 10, lot price 5, lots of 6,000 or more. */
+export const KAJA_USD_CEILINGS = {
+  maxBase: 10_000_000n,
+  maxLotPrice: 5_000_000n,
+  minLotSize: 6_000_000_000n,
+};
+
+/**
+ * For a safe in pesos: the lot is fixed at 10,000,000 ARS. The prices in
+ * pesos are published by the operator (provisional until the owner sets
+ * them), and a peso safe's ceilings are `PESO_CEILING_MULTIPLE` times the
+ * prices in force when it is created.
+ */
+export const ARS_LOT_SIZE = 10_000_000_000_000n;
+export const PESO_CEILING_MULTIPLE = 3n;
+
+/** The ceilings a safe is fixed to, for its currency and the prices in force. */
+export function ceilingsFor(currency: "USD" | "ARS", prices: Prices) {
+  return currency === "USD"
+    ? KAJA_USD_CEILINGS
+    : {
+        maxBase: prices.base * PESO_CEILING_MULTIPLE,
+        maxLotPrice: prices.lotPrice * PESO_CEILING_MULTIPLE,
+        minLotSize: ARS_LOT_SIZE,
+      };
+}
+
+/** A month, the paid period; the grace period; the notice before a price change. */
+export const MONTH_MS = 30 * DAY_MS;
+export const GRACE_MS = 7 * DAY_MS;
+export const PRICE_NOTICE_MS = 30 * DAY_MS;
+
+/** The price Settings script. Untyped: its value is `Prices`. */
+export const priceSettingsScript = (deployment: SettingsDeployment) =>
   settingsScript(settingsParams(deployment));
 
-export const rateSettingsNft = (deployment: SettingsDeployment): SettingsNft => ({
-  policyId: scriptHashOf(rateSettingsScript(deployment)),
+export const priceSettingsNft = (deployment: SettingsDeployment): SettingsNft => ({
+  policyId: scriptHashOf(priceSettingsScript(deployment)),
   tokenName: SETTINGS_TOKEN_NAME,
 });
 
 /**
- * Launch the rate Settings, administered by the building wallet's key, with
- * `rate` parts per million in force. `applyDelay` (ms) is the notice every
- * later change gives.
+ * Launch a price Settings, administered by the building wallet's key, with
+ * `prices` in force. `applyDelay` (ms) is the notice every later change gives.
  */
-export async function launchFeeRate(
+export async function launchPrices(
   input: ShopInput,
-  opts: { rate: bigint; applyDelay: number },
+  opts: { prices: Prices; applyDelay: number },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
-  if (opts.rate < 0n || opts.rate > PER_MILLION) throw new Error("A rate is 0 to 1,000,000 ppm");
+  const { base, lotSize, lotPrice } = opts.prices;
+  if (base < 0n || lotPrice < 0n || lotSize <= 0n) throw new Error("Prices are not negative and a lot is not empty");
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
   const seed = utxos[0];
@@ -74,9 +101,9 @@ export async function launchFeeRate(
   };
   const built = await builder.build(
     launchParts({
-      script: rateSettingsScript(deployment),
+      script: priceSettingsScript(deployment),
       seedUtxo: toMeshUtxo(seed),
-      datum: { current: opts.rate, next: null, nextApply: null },
+      datum: { current: pricesToData(opts.prices), next: null, nextApply: null },
       applyAuth: { kind: "key", hash: authKeyHash },
       networkId: networkIdOf(input.network),
     }),
@@ -85,24 +112,26 @@ export async function launchFeeRate(
   return { built, deployment };
 }
 
-/** The rate Settings UTxO, which every pocket payment reads. */
-export async function findRateUtxo(
+/** The price Settings UTxO, which every spend of a safe reads. */
+export async function findPriceUtxo(
   fetcher: IFetcher,
   deployment: SettingsDeployment,
   network: NetworkInput,
 ): Promise<UTxO | undefined> {
-  const script = rateSettingsScript(deployment);
+  const script = priceSettingsScript(deployment);
   const utxo = await findSettingsUtxo(fetcher, {
-    ...rateSettingsNft(deployment),
+    ...priceSettingsNft(deployment),
     address: settingsScriptAddress(script, networkIdOf(network)),
   });
   return utxo && inlineDatumOnly(utxo);
 }
 
-/** The rate in force, in parts per million, read from the rate Settings UTxO. */
-export function rateOf(rateUtxo: UTxO): bigint {
-  const datum = deserializeDatum(rateUtxo.output.plutusData!);
-  const rate = datum.fields?.[0]?.int;
-  if (rate === undefined) throw new Error("The rate Settings value is not a number");
-  return BigInt(rate);
+/** The prices in force, read from the price Settings UTxO. */
+export function pricesOf(priceUtxo: UTxO): Prices {
+  const datum = deserializeDatum(priceUtxo.output.plutusData!);
+  const [base, lotSize, lotPrice] = datum.fields?.[0]?.fields ?? [];
+  if (base?.int === undefined || lotSize?.int === undefined || lotPrice?.int === undefined) {
+    throw new Error("The price Settings value is not Kaja's prices");
+  }
+  return { base: BigInt(base.int), lotSize: BigInt(lotSize.int), lotPrice: BigInt(lotPrice.int) };
 }

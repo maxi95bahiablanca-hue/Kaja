@@ -1,19 +1,20 @@
 // The shop as the browser remembers it: the plans of its safe and pocket and
 // its pause flag. Everything in it is public chain data; it re-derives every
 // address and script. Kept in localStorage and downloadable as a file.
-import type { PocketPlan, SettingsDeployment, WalletPlan } from "kaja-off-chain";
+import type { PocketPlan, SafePlan, SettingsDeployment } from "kaja-off-chain";
 
 export type ShopFile = {
-  version: 1;
+  /** 2: the safe carries the subscription. Shops of version 1 belong to an earlier deployment. */
+  version: 2;
   network: string;
-  safe: WalletPlan;
+  safe: SafePlan;
   pocket: PocketPlan;
   pause: SettingsDeployment;
   /** While a shop is being created: whether the first deposit was made. */
   deposited?: boolean;
 };
 
-const KEY = "kaja.shop.v1";
+const KEY = "kaja.shop.v2";
 
 /** JSON with bigints kept as `{"$bigint": "123"}`. */
 export const toJson = (shop: ShopFile): string =>
@@ -23,7 +24,7 @@ export function fromJson(text: string): ShopFile {
   const shop = JSON.parse(text, (_k, v) =>
     v !== null && typeof v === "object" && typeof v.$bigint === "string" ? BigInt(v.$bigint) : v,
   ) as ShopFile;
-  if (shop?.version !== 1 || !shop.safe || !shop.pocket || !shop.pause) {
+  if (shop?.version !== 2 || !shop.safe || !shop.pocket || !shop.pause) {
     throw new Error("This is not a Kaja shop file");
   }
   return shop;
@@ -47,7 +48,7 @@ export function saveShop(shop: ShopFile | null, storage: Pick<Storage, "setItem"
   }
 }
 
-const DRAFT = "kaja.shop-draft.v1";
+const DRAFT = "kaja.shop-draft.v2";
 
 /** A shop being created: what is already on chain or planned. */
 export function loadDraft(storage: Pick<Storage, "getItem"> = localStorage): Partial<ShopFile> | null {

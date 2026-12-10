@@ -94,6 +94,7 @@ export function Page() {
               <h2 id="price-title" className="section-title">{s.price.title}</h2>
               <p className="price-big">{s.price.big}</p>
               <p className="lede">{s.price.lede}</p>
+              <p className="soft price-note">{s.price.pesos}</p>
             </div>
             <ul className="checks">
               {s.price.items.map((t) => (

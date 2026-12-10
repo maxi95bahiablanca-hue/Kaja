@@ -10,12 +10,12 @@ import {
   DAY_UTC_MINUS_3,
   dailyCapScript,
   type DailyCapParams,
-  feeFor,
   MAX_SUPPLIERS,
-  PER_MILLION,
   periodEndAt,
+  subscriptionStep,
   suppliersToData,
   scriptHashOf,
+  tarsAsset,
   tusdAsset,
 } from "./scripts.js";
 
@@ -33,6 +33,11 @@ describe.skipIf(!hasBundledBlueprint())("Kaja scripts", () => {
   it("gives tUSD one policy id, whoever derives it", () => {
     expect(tusdAsset().policyId).toMatch(/^[0-9a-f]{56}$/);
     expect(tusdAsset()).toEqual(tusdAsset());
+  });
+
+  it("gives tARS a policy of its own", () => {
+    expect(tarsAsset().policyId).toMatch(/^[0-9a-f]{56}$/);
+    expect(tarsAsset().policyId).not.toBe(tusdAsset().policyId);
   });
 
   it("bakes every parameter of a rule into its hash", () => {
@@ -85,27 +90,45 @@ describe("browser safety", () => {
   });
 });
 
-describe("feeFor", () => {
-  // Kaja's rate, 1 % (10,000 ppm), and an example threshold of 0.5 tUSD.
-  const rate = 10_000n;
-  const threshold = 500_000n;
+describe("subscriptionStep", () => {
+  // Kaja's dollar prices: 10 a month, 5 per 6,000 loaded (6 decimals).
+  const usd = 1_000_000n;
+  const prices = { base: 10n * usd, lotSize: 6_000n * usd, lotPrice: 5n * usd };
+  const terms = { periodLength: 30 * 86_400_000, periodOffset: 10_800_000 };
+  const now = Date.UTC(2026, 11, 15);
+  const periodEnd = periodEndAt(now, terms.periodLength, terms.periodOffset);
+  const paid = now + 86_400_000;
 
-  it("accrues the exact fee, in millionths, below the threshold", () => {
-    expect(feeFor({ owed: 0n }, 1n, rate, threshold)).toEqual({ settle: 0n, owed: 10_000n });
-    expect(feeFor({ owed: 0n }, 30_000_000n, rate, threshold)).toEqual({
-      settle: 0n,
-      owed: 300_000n * PER_MILLION,
-    });
+  it("charges nothing for a load within a lot", () => {
+    const current = { paidUntil: paid, periodEnd, loaded: 1_000n * usd, lotsPaid: 0n };
+    const step = subscriptionStep(current, prices, terms, { validFrom: now, loaded: 4_000n * usd, periods: 0 });
+    expect(step.due).toBe(0n);
+    expect(step.next).toEqual({ ...current, loaded: 5_000n * usd });
   });
 
-  it("settles every whole unit owed once the threshold is reached, and keeps the rest", () => {
-    const owed = 499_999n * PER_MILLION + 123n;
-    expect(feeFor({ owed }, 100n, rate, threshold)).toEqual({ settle: 500_000n, owed: 123n });
+  it("charges the lot the load crosses, and records it", () => {
+    const current = { paidUntil: paid, periodEnd, loaded: 5_900n * usd, lotsPaid: 0n };
+    const step = subscriptionStep(current, prices, terms, { validFrom: now, loaded: 200n * usd, periods: 0 });
+    expect(step.due).toBe(5n * usd);
+    expect(step.next.lotsPaid).toBe(1n);
   });
 
-  it("does not settle one millionth below the threshold", () => {
-    const owed = threshold * PER_MILLION - 1n - 100n * rate;
-    expect(feeFor({ owed }, 100n, rate, threshold).settle).toBe(0n);
+  it("starts a new volume period from zero", () => {
+    const current = { paidUntil: paid, periodEnd: periodEnd - terms.periodLength, loaded: 5_900n * usd, lotsPaid: 0n };
+    const step = subscriptionStep(current, prices, terms, { validFrom: now, loaded: 200n * usd, periods: 0 });
+    expect(step.due).toBe(0n);
+    expect(step.next).toMatchObject({ periodEnd, loaded: 200n * usd, lotsPaid: 0n });
+  });
+
+  it("extends from paid-until, or from now once it has lapsed", () => {
+    const current = { paidUntil: paid, periodEnd, loaded: 0n, lotsPaid: 0n };
+    const ahead = subscriptionStep(current, prices, terms, { validFrom: now, loaded: 0n, periods: 2 });
+    expect(ahead.next.paidUntil).toBe(paid + 2 * terms.periodLength);
+    expect(ahead.due).toBe(20n * usd);
+    const lapsed = { ...current, paidUntil: now - 1 };
+    expect(subscriptionStep(lapsed, prices, terms, { validFrom: now, loaded: 0n, periods: 1 }).next.paidUntil).toBe(
+      now + terms.periodLength,
+    );
   });
 });
 
