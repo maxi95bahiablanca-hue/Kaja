@@ -9,3 +9,7 @@
 // bundle.
 export * from "./contract.js";
 export * from "./settings.js";
+export * from "./kaja/scripts.js";
+export * from "./kaja/shop.js";
+export * from "./kaja/pocket.js";
+export * from "./kaja/references.js";

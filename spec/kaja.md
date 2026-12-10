@@ -62,16 +62,18 @@ Kaja adds three rules and reuses everything else:
 
 | Part | Origin | Status |
 |---|---|---|
-| `smart_wallet` (safe and pockets) | contracts-library, precompiled in `@contracts-library/meshjs` | Not wired yet |
-| `settings` (wallet floors), `settings_typed` (pause flag) | contracts-library | `settings_typed` is driven by the scaffold's off-chain code; floors not wired yet |
-| `fee_cap`, `asset_deposit_allow_list`, `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
+| `smart_wallet` (safe and pockets) | contracts-library, precompiled in `@contracts-library/meshjs` | **In use**: Kaja's builders mint the safe and a pocket, deposit into a pocket and spend from it (devnet end-to-end test) |
+| `settings` (wallet floors), `settings_typed` (pause flag) | contracts-library | **In use**: each wallet's floor is launched in the transaction that mints it; the pause flag is launched by the scaffold's off-chain code and read by `brake` |
+| `asset_deposit_allow_list` | contracts-library | **In use**: every wallet's only depositor, allowing ADA and the stablecoin |
+| `fee_cap`, `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
 | `lib/protocol_settings.ak` (`ProtocolSettings { pause_protocol }`) | cardano-init scaffold | In use by `brake` |
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | R2 `suppliers_only` | Kaja | Specified below; not implemented |
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
-| Off-chain actions, web app, preprod deployment | Kaja | Not built |
+| **Off-chain: create the safe and a pocket, deposit into a pocket, pay from a pocket** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
+| Other off-chain actions, web app, preprod deployment | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
 ## 3. Who uses this, and who pays
@@ -378,12 +380,13 @@ pocket's address.
 
 ## 8. Transactions
 
-Off-chain builders for these do not exist yet (§2). The table states which
-contracts each action touches and who must approve it.
+Builders exist for creating the safe and a pocket, depositing into a pocket,
+and paying from a pocket (`off-chain/src/kaja/`); the others are planned. The
+table states which contracts each action touches and who must approve it.
 
 | Action | Contracts | Approval |
 |---|---|---|
-| Create the safe / a pocket | `settings` launch; `smart_wallet` `Mint`, registering every delegated script | Owner |
+| Create the safe / a pocket | Publish the wallet's scripts to `script_store` (one or two transactions); then `settings` launch and `smart_wallet` `Mint`, registering every delegated script, in one transaction | Owner |
 | Deposit into the safe | `smart_wallet` `Deposit`; `asset_deposit_allow_list` | Anyone |
 | Top up a pocket | Safe `Spend` and pocket `Deposit` in one transaction | Owner |
 | Pay a supplier from a pocket | Pocket `Spend`; all four `spenders`; reference inputs: pocket floor, pause Settings | Manager |
@@ -410,8 +413,23 @@ Notes that bind the off-chain code:
   UTxO holds the minimum ADA its size requires; each delegated script holds a
   stake-registration deposit until its pocket is closed. A manager's payment
   runs the wallet and four delegated scripts in one transaction, which has to
-  fit the per-transaction execution budget. Measured figures are published with
-  the preprod deployment; none are estimated here.
+  fit the per-transaction execution budget. Measured on the Yaci DevKit devnet, with
+  its default protocol parameters (preprod figures come with the deployment): creating a pocket with
+  its two rules cost the owner 88.92 ADA, of which 78.25 ADA sit in the five
+  reference-script outputs (the owner's, recoverable), 1.53 ADA in the pocket
+  UTxO, and the rest in stake deposits (refunded on close), the floor Settings
+  UTxO and fees. A manager's payment within the cap, over four runs: 1,010
+  bytes, a fee of 0.48 to 0.50 ADA, 1.28 to 1.46 M memory units and 0.42 to
+  0.49 G CPU steps (each run creates its own pocket, with its own script
+  hashes and dates in the state).
+- **Every wallet transaction uses the reference scripts.** The builders look
+  them up by script hash among the store outputs whose datum names the
+  owner, and refuse to create a wallet whose scripts are not all published.
+  A copy of the same script that someone else published is ignored: its
+  owner could spend it while a transaction still points at it.
+- **The seed survives until the wallet is minted.** Planning a wallet picks
+  one of the owner's ADA-only UTxOs as its seed; the publishing transactions
+  never select it.
 
 ### 8.1 Upgrade path
 
@@ -507,6 +525,7 @@ have no tests yet.
 | K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
+| K2, K4, K11 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet): a payment within the cap is accepted and counted, one beyond it is refused by the validators, the rest of the day's budget still goes through |
 | K1, K3, K8, K9 | | None yet |
 
 ### How the tests are checked
@@ -650,4 +669,5 @@ remaining rule.
   and `@contracts-library/meshjs` (precompiled validators and transaction
   parts), both pinned.
 - Compiled validators: `blueprint/plutus.json` (CIP-57).
-- Transactions: `off-chain/` (MeshJS). Kaja's are not built yet.
+- Transactions: `off-chain/src/kaja/` (MeshJS, browser-safe: nothing in it
+  imports Node-only modules, which a unit test checks).
