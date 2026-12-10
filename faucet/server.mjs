@@ -1,0 +1,131 @@
+// Kaja's test-ADA faucet, for the web's "try without a wallet" mode: a small
+// HTTP service that sends test ADA on preprod from a wallet dedicated to it.
+//
+//   POST /grifo  {"address": "addr_test1..."}  ->  {"txHash": "..."}
+//   GET  /grifo/health                         ->  {"ok": true, "balanceAda": 1234}
+//
+// Preprod only. The wallet's recovery phrase is read from a file outside the
+// repository (FAUCET_WALLET_FILE, a JSON file {"mnemonic": "..."}, mode 600)
+// and never printed. Chain access is Koios, which needs no key. See README.md.
+import { readFileSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+
+import { KoiosProvider, MeshWallet, output, TxBuilder } from "@meshsdk/core";
+
+import { isTestAddress, Limits } from "./limits.mjs";
+
+const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
+const PORT = Number(env("FAUCET_PORT", "3071"));
+const HOST = env("FAUCET_HOST", "127.0.0.1");
+const AMOUNT_ADA = BigInt(env("FAUCET_AMOUNT_ADA", "500"));
+const MIN_BALANCE_ADA = BigInt(env("FAUCET_MIN_BALANCE_ADA", "200"));
+const WALLET_FILE = env("FAUCET_WALLET_FILE", "");
+/** Only for a local web dev server on another origin; behind Caddy the web is same-origin. */
+const ALLOW_ORIGIN = env("FAUCET_ALLOW_ORIGIN", "");
+const ADA = 1_000_000n;
+
+function loadWords() {
+  if (!WALLET_FILE) throw new Error("FAUCET_WALLET_FILE is not set");
+  if ((statSync(WALLET_FILE).mode & 0o077) !== 0) throw new Error("FAUCET_WALLET_FILE must be readable by its owner only (chmod 600)");
+  const words = String(JSON.parse(readFileSync(WALLET_FILE, "utf-8")).mnemonic ?? "").trim().split(/\s+/);
+  if (![12, 15, 24].includes(words.length)) throw new Error("FAUCET_WALLET_FILE has no recovery phrase");
+  return words;
+}
+
+/** Mesh's KoiosProvider sends "Authorization: Bearer undefined" without a token, which Koios refuses. */
+function koios() {
+  const provider = new KoiosProvider("preprod");
+  const http = provider._axiosInstance;
+  delete http.defaults.headers.Authorization;
+  delete http.defaults.headers.common?.Authorization;
+  return provider;
+}
+
+const provider = koios();
+const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: loadWords() } });
+await wallet.init();
+const faucetAddress = await wallet.getChangeAddress();
+const limits = new Limits({
+  everyMs: Number(env("FAUCET_EVERY_MINUTES", "10")) * 60_000,
+  perIpPerDay: Number(env("FAUCET_PER_IP_PER_DAY", "5")),
+  perDay: Number(env("FAUCET_PER_DAY", "60")),
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function balance() {
+  const utxos = await provider.fetchAddressUTxOs(faucetAddress);
+  return utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((t, a) => t + BigInt(a.quantity), 0n);
+}
+
+// One payment at a time: each spends the faucet's own outputs, so the next
+// waits until the chain shows the last one.
+let queue = Promise.resolve();
+function pay(address) {
+  const job = queue.then(async () => {
+    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA) * ADA) throw Object.assign(new Error("the faucet is low on test ADA; try again later"), { status: 503 });
+    const builder = new TxBuilder({ network: "preprod", provider });
+    // Two outputs: one for the visitor's transactions and one to spare as collateral.
+    const built = await builder.build(
+      [
+        output({ address, value: { lovelace: (AMOUNT_ADA - 10n) * ADA } }),
+        output({ address, value: { lovelace: 10n * ADA } }),
+      ],
+      { payer: wallet },
+    );
+    await built.sign();
+    await built.submit();
+    for (let i = 0; i < 60; i++) {
+      if ((await provider.fetchUTxOs(built.txHash).catch(() => [])).length > 0) break;
+      await wait(3000);
+    }
+    return built.txHash;
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+
+function send(res, status, body, origin) {
+  const headers = { "content-type": "application/json", "cache-control": "no-store" };
+  if (ALLOW_ORIGIN && origin === ALLOW_ORIGIN) Object.assign(headers, { "access-control-allow-origin": origin, "access-control-allow-headers": "content-type" });
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(body));
+}
+
+/** The visitor's IP: Caddy puts it first in X-Forwarded-For; the socket otherwise. */
+const ipOf = (req) => String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+
+const server = createServer(async (req, res) => {
+  const origin = req.headers.origin;
+  const path = (req.url ?? "").split("?")[0].replace(/\/+$/, "");
+  try {
+    if (req.method === "OPTIONS") return send(res, 204, {}, origin);
+    if (req.method === "GET" && path.endsWith("/health")) return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
+    if (req.method !== "POST") return send(res, 405, { error: "POST an address" }, origin);
+    let raw = "";
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 2_000) return send(res, 413, { error: "request too large" }, origin);
+    }
+    const address = (() => {
+      try {
+        return JSON.parse(raw).address;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
+    const ip = ipOf(req);
+    const refusal = limits.refusal(ip, address);
+    if (refusal) return send(res, 429, { error: refusal }, origin);
+    limits.record(ip, address);
+    const txHash = await pay(address);
+    console.log(`${new Date().toISOString()} paid ${AMOUNT_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
+    return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA) }, origin);
+  } catch (error) {
+    console.error(`${new Date().toISOString()} ${String(error?.message ?? error).slice(0, 300)}`);
+    return send(res, error?.status ?? 502, { error: error?.status ? error.message : "the faucet could not send right now; try again in a minute" }, origin);
+  }
+});
+
+server.listen(PORT, HOST, () => console.log(`Kaja faucet on http://${HOST}:${PORT} (preprod), paying from ${faucetAddress}`));

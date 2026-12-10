@@ -11,6 +11,10 @@ export function explain(error: unknown, s: Strings, lang: Lang, ruleHashes?: Rec
   const e = error as { left?: bigint; amount?: bigint; address?: string; info?: string; message?: string; kajaCode?: string };
   const say = (text: string, refused = false) => ({ text, refused });
   if (e?.kajaCode === "wrongNetwork") return say(s.errors.wrongNetwork);
+  if (e?.kajaCode === "faucet") {
+    const status = (e as { status?: number }).status;
+    return say(status === 429 ? s.errors.faucetWait : status === 503 ? s.errors.faucetEmpty : s.errors.faucetDown);
+  }
   if (typeof e?.left === "bigint" && typeof e?.amount === "bigint") return say(s.errors.cap(tusdText(e.left, lang), tusdText(e.amount, lang)));
   if (typeof e?.address === "string" && /supplier/i.test(String(e.message))) return say(s.errors.supplier);
   const text = typeof error === "string" ? error : String(e?.info ?? e?.message ?? error);

@@ -41,19 +41,28 @@ test-web:
 frontend: build-on-chain build-off-chain
     @just -f web/Justfile dev
 
+# --- Faucet (test ADA for the web's "try without a wallet") ---
+build-faucet:
+    @echo '{{BOLD + CYAN}}▶ faucet · checking · Node{{NORMAL}}'
+    @just -f faucet/Justfile build
+
+test-faucet:
+    @echo '{{BOLD + CYAN}}▶ faucet · testing · Node{{NORMAL}}'
+    @just -f faucet/Justfile test
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain build-web
+build: build-on-chain build-off-chain build-web build-faucet
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-web test-integration
+test: build-on-chain test-on-chain test-off-chain test-web test-faucet test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
@@ -61,5 +70,6 @@ clean:
     just -f off-chain/Justfile clean
     just -f devnet/Justfile clean
     just -f web/Justfile clean
+    just -f faucet/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'

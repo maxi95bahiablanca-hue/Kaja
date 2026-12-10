@@ -1,0 +1,15 @@
+{
+  "name": "kaja-faucet",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test-ADA faucet on preprod for Kaja's try-without-a-wallet mode",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test limits.test.mjs"
+  },
+  "dependencies": {
+    "@meshsdk/core": "2.0.1"
+  }
+}

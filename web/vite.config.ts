@@ -7,12 +7,15 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 // `just frontend` (vite dev) and `vite preview` serve Koios preprod from the
 // app's own origin, so the browser needs no key and meets no CORS block: the
 // same arrangement as a hosted site with a reverse proxy (README, Hosting).
+// They also pass /grifo to a local faucet (../faucet) on port 3071, for
+// "Try without a wallet" with VITE_FAUCET_URL=/grifo.
 const koiosProxy = {
   "/koios": {
     target: "https://preprod.koios.rest",
     changeOrigin: true,
     rewrite: (path: string) => path.replace(/^\/koios/, ""),
   },
+  "/grifo": { target: "http://127.0.0.1:3071" },
 };
 
 export default defineConfig({

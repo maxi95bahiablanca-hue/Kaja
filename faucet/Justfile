@@ -1,0 +1,17 @@
+# Kaja's test-ADA faucet (preprod). See README.md.
+
+_install:
+    @[ -d node_modules ] || npm install --no-audit --no-fund --silent
+
+build: _install
+    @node --check server.mjs && node --check limits.mjs && echo "faucet: nothing to compile"
+
+test: _install
+    @node --test limits.test.mjs
+
+# Run it (needs FAUCET_WALLET_FILE; see README.md).
+dev: _install
+    node server.mjs
+
+clean:
+    rm -rf node_modules

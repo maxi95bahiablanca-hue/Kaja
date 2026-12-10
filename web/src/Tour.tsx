@@ -16,6 +16,11 @@ const STORE_KEY = "kaja.provider-key.v1";
 const TOUR_KEY = "kaja.tour.v1";
 /** Set when the site serves Koios from its own origin (README, Hosting): no key needed. */
 const KOIOS_PROXY = Boolean((import.meta.env.VITE_KOIOS_URL ?? "").trim()) || import.meta.env.DEV;
+/** The site's faucet: when set, the trial can run without a browser wallet (phones). */
+const FAUCET_URL = (import.meta.env.VITE_FAUCET_URL ?? "").trim();
+const BROWSER_MODE_KEY = "kaja.browser-wallet.v1";
+/** What the whole trial needs, in lovelace: below it, ask the faucet. */
+const TRIAL_ADA = 450_000_000n;
 
 type Cip30 = { name?: string; icon?: string; enable: () => Promise<never> };
 type Line = { text: string; tx?: string; kind?: "error" | "refused" };
@@ -60,6 +65,7 @@ export function Tour({ lang }: { lang: Lang }) {
   const [balances, setBalances] = useState<{ ada: bigint; tusd: bigint } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
+  const [browserMode, setBrowserMode] = useState(false);
   const rules = useRef<Record<string, string>>({});
 
   // Wallet extensions inject themselves a moment after the page loads.
@@ -71,7 +77,10 @@ export function Tour({ lang }: { lang: Lang }) {
 
   const say = (line: Line) => setLines((l) => [line, ...l].slice(0, 30));
   const progress: Progress = (p) =>
-    say({ text: `${s.labels[p.what] ?? p.what}: ${s.phases[p.phase]}`, tx: p.phase === "approve" || p.phase === "checking" ? undefined : p.tx });
+    say({
+      text: `${s.labels[p.what] ?? p.what}: ${s.phases[p.phase === "approve" && browserMode ? "signing" : p.phase]}`,
+      tx: p.phase === "approve" || p.phase === "checking" ? undefined : p.tx,
+    });
   const why = (error: unknown) => explain(error, s, lang, rules.current);
   const mark = (id: StepId, result: Result) =>
     setDone((d) => {
@@ -103,6 +112,37 @@ export function Tour({ lang }: { lang: Lang }) {
       setBusy(null);
     }
   }
+
+  /**
+   * Try without a wallet: a throwaway owner wallet kept in this browser,
+   * funded by the site's faucet when it holds less than the trial needs.
+   */
+  async function connectBrowserWallet(fund: boolean) {
+    setBusy("browser");
+    try {
+      const { Kaja } = await import("./engine");
+      const k = await Kaja.connectBrowserWallet(providerKey);
+      setBrowserMode(true);
+      setKaja(k);
+      write(BROWSER_MODE_KEY, "1");
+      if (fund && (await k.balances()).ada < TRIAL_ADA) {
+        await k.fundFromFaucet(FAUCET_URL, (p) =>
+          say({ text: `${s.labels[p.what] ?? p.what}: ${s.phases[p.phase]}`, tx: p.phase === "done" ? p.tx : undefined }),
+        );
+        setBalances(await k.balances());
+      }
+    } catch (error) {
+      say({ text: why(error).text, kind: "error" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // Back to the same throwaway wallet after a reload, without asking for more ADA.
+  useEffect(() => {
+    if (FAUCET_URL && read(BROWSER_MODE_KEY) === "1") void connectBrowserWallet(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** Run a step; the last transaction it made is the step's result. */
   async function run(id: StepId | null, task: (p: Progress) => Promise<void>) {
@@ -164,7 +204,7 @@ export function Tour({ lang }: { lang: Lang }) {
             })
           }
         >
-          {read("kaja.shop-draft.v1") ? st.shop.resume : st.shop.button}
+          {read("kaja.shop-draft.v2") ? st.shop.resume : st.shop.button}
         </button>
       ),
     },
@@ -192,15 +232,21 @@ export function Tour({ lang }: { lang: Lang }) {
                 <h3>{s.tour.connect.title}</h3>
                 {kaja ? (
                   <p className="ok">
-                    {s.tour.connect.connected} ·{" "}
+                    {browserMode ? s.tour.connect.browserWallet : s.tour.connect.connected} ·{" "}
                     <a href={`${EXPLORER}/address/${kaja.address}`} target="_blank" rel="noreferrer">{kaja.address.slice(0, 12)}…{kaja.address.slice(-6)}</a>
                     {balances && <span className="soft"> · {(Number(balances.ada) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 0 })} ADA · {tusdText(balances.tusd, lang)}</span>}
                   </p>
                 ) : (
                   <>
                     <p>{s.tour.connect.text}</p>
+                    {FAUCET_URL && <p className="note">{s.tour.connect.noneFaucet}</p>}
                     <div className="row">
-                      {wallets.length === 0 && <p className="note">{s.tour.connect.none}</p>}
+                      {wallets.length === 0 && !FAUCET_URL && <p className="note">{s.tour.connect.none}</p>}
+                      {FAUCET_URL && (
+                        <button className={wallets.length === 0 ? "primary" : "secondary"} disabled={!!busy} onClick={() => connectBrowserWallet(true)}>
+                          {busy === "browser" ? s.tour.connect.noWalletBusy : s.tour.connect.noWallet}
+                        </button>
+                      )}
                       {wallets.map(([key, w]) => (
                         <button key={key} className="primary" disabled={!!busy} onClick={() => connect(w)}>
                           {busy === "connect" ? s.tour.connect.connecting : s.tour.connect.button(w.name ?? key)}

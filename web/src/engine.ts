@@ -53,9 +53,40 @@ export const deployment = deploymentJson as KajaDeployment;
 const TUSD = 1_000_000n;
 const TUSD_UNIT = unitOf(tusdAsset());
 const MANAGER_KEY = "kaja.demo-manager.v1";
+const OWNER_KEY = "kaja.demo-owner.v1";
+
+/** A recovery phrase kept in this browser under `key`, made on first use. Test network only. */
+function browserWords(key: string): string[] {
+  try {
+    const kept = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (Array.isArray(kept) && kept.length >= 12) return kept;
+  } catch {
+    // Unreadable storage: make a new one.
+  }
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  try {
+    localStorage.setItem(key, JSON.stringify(words));
+  } catch {
+    // Without storage the wallet lasts for this visit only.
+  }
+  return words;
+}
+
+/** Whether this browser already has a throwaway owner wallet. */
+export function hasBrowserOwner(): boolean {
+  try {
+    return localStorage.getItem(OWNER_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
 
 /** What a step is doing: `what` is an operation's English label (the page translates it). */
 export type Progress = (line: { what: string; phase: "approve" | "checking" | "waiting" | "done"; tx?: string }) => void;
+
+/** The site's faucet for "try without a wallet": set at build time, or none. */
+export const FAUCET_URL = (import.meta.env.VITE_FAUCET_URL ?? "").trim();
 type Provider = ReturnType<typeof makeProvider>;
 type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<number> }> };
 
@@ -136,6 +167,38 @@ export class Kaja {
     return new Kaja(provider, wallet, changeAddress);
   }
 
+  /**
+   * "Try without a wallet": the owner is a throwaway key made and kept in this
+   * browser, for the test network only (phones have no wallet that connects
+   * to a website).
+   */
+  static async connectBrowserWallet(providerKey: string): Promise<Kaja> {
+    const provider = makeProvider(providerKey);
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: browserWords(OWNER_KEY) } });
+    await wallet.init();
+    return new Kaja(provider, wallet, await wallet.getChangeAddress());
+  }
+
+  /**
+   * Ask the site's faucet for test ADA, and wait until it arrives. The
+   * faucet's own refusals (how often, how much) come back as the error.
+   */
+  async fundFromFaucet(faucetUrl: string, progress: Progress): Promise<void> {
+    const what = "Get test ADA from the faucet";
+    progress({ what, phase: "checking" });
+    const before = (await this.balances()).ada;
+    const response = await fetch(faucetUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ address: this.address }),
+    });
+    const body = (await response.json().catch(() => ({}))) as { txHash?: string; error?: string };
+    if (!response.ok || !body.txHash) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "faucet", status: response.status });
+    progress({ what, phase: "waiting", tx: body.txHash });
+    for (let i = 0; i < 60 && (await this.balances()).ada <= before; i++) await pause(5_000);
+    progress({ what, phase: "done", tx: body.txHash });
+  }
+
   private input(wallet: TxWallet = this.wallet): ShopInput {
     return { provider: this.provider, network: NETWORK, wallet };
   }
@@ -174,21 +237,7 @@ export class Kaja {
    * another address of the same key.
    */
   async demoManager(): Promise<{ wallet: MeshWallet; address: string; supplier: string }> {
-    let words: string[] | null = null;
-    try {
-      words = JSON.parse(localStorage.getItem(MANAGER_KEY) ?? "null");
-    } catch {
-      words = null;
-    }
-    if (!words) {
-      const brewed = MeshWallet.brew();
-      words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
-      try {
-        localStorage.setItem(MANAGER_KEY, JSON.stringify(words));
-      } catch {
-        // Without storage the demo manager lasts for this visit only.
-      }
-    }
+    const words = browserWords(MANAGER_KEY);
     const make = async (accountIndex: number) => {
       const w = new MeshWallet({ networkId: 0, fetcher: this.provider, submitter: this.provider, key: { type: "mnemonic", words: words! }, accountIndex });
       await w.init();
@@ -216,7 +265,12 @@ export class Kaja {
     const seedLeft = async (plan: WalletPlan) =>
       (await utxos()).some((u) => u.input.txHash === plan.seedUtxo.txHash && u.input.outputIndex === plan.seedUtxo.outputIndex);
     const ensureSeed = async () => {
-      if ((await utxos()).some((u) => u.output.amount.every((a) => a.unit === "lovelace"))) return;
+      // The seed is the smallest ADA-only coin, and the transactions before the
+      // wallet's creation cannot spend it: it must be a small one, not the
+      // wallet's main funds.
+      const small = (u: UTxO) =>
+        u.output.amount.every((a) => a.unit === "lovelace") && BigInt(u.output.amount[0]?.quantity ?? "0") <= 50_000_000n;
+      if ((await utxos()).some(small)) return;
       const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
         [output({ address: this.address, value: { lovelace: 20_000_000n } }), output({ address: this.address, value: { lovelace: 20_000_000n } })],
         { payer: this.wallet },

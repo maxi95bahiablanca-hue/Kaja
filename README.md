@@ -89,12 +89,20 @@ one wallet is enough; a real manager can open the shop file the owner
 downloads. Every transaction is built by the off-chain library, which loads
 only when the wallet connects.
 
+**Without a wallet** (phones have none that connects to a website): when the
+site is built with `VITE_FAUCET_URL`, the trial offers "Try without a
+wallet". The page makes a throwaway owner wallet, kept only in that browser,
+and asks the site's own faucet ([`faucet/`](faucet/), a small preprod-only
+service with per-IP and per-address limits, run next to the site) for the
+test ADA the trial needs. The whole trial has been run this way at 390 px in
+headless Chrome with no wallet extension.
+
 **No provider key is needed, and none is ever built into the site.** The app
 reads the chain through Koios served from its own origin (see
 [Hosting](#hosting)); `just frontend` does the same through Vite's proxy. A
 visitor may still give a Blockfrost or Demeter preprod key under "Chain
 access"; it stays in that browser. [`web/.env.example`](web/.env.example)
-lists the only build setting, `VITE_KOIOS_URL`.
+lists the build settings, `VITE_KOIOS_URL` and `VITE_FAUCET_URL`.
 
 **Static build** (any static host):
 
