@@ -68,7 +68,7 @@ describes how the components fit together.
 
 ## Web app
 
-Hosted frontend: https://kaja.pages.dev
+Hosted frontend: https://kaja.metaboss.com.ar
 
 ```bash
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
@@ -85,12 +85,12 @@ one wallet is enough; a real manager can open the shop file the owner
 downloads. Every transaction is built by the off-chain library, which loads
 only when the wallet connects.
 
-**Provider keys are never built into the site.** Without one the app uses
-Koios. At the time of writing Koios' preprod endpoint does not send CORS
-headers to browsers, so the tour asks for a free Blockfrost or Demeter preprod
-key ("Chain access"); it stays in that browser.
-[`web/.env.example`](web/.env.example) lists the only build setting (another
-Koios instance).
+**No provider key is needed, and none is ever built into the site.** The app
+reads the chain through Koios served from its own origin (see
+[Hosting](#hosting)); `just frontend` does the same through Vite's proxy. A
+visitor may still give a Blockfrost or Demeter preprod key under "Chain
+access"; it stays in that browser. [`web/.env.example`](web/.env.example)
+lists the only build setting, `VITE_KOIOS_URL`.
 
 **Static build** (any static host):
 
@@ -100,12 +100,36 @@ just build          # or the app alone: just -f web/Justfile build
 ```
 
 A host that has only Node 22 (no Aiken, no `just`) builds it from the
-committed blueprint, with no environment variables (the network is preprod
-and the provider Koios unless a visitor gives a key):
+committed blueprint:
 
 ```bash
-cd off-chain && npm ci && npm run build && cd ../web && npm ci && npm run build   # output: web/dist
+cd off-chain && npm ci && npm run build && cd ../web && npm ci && VITE_KOIOS_URL=/koios/api/v1 npm run build   # output: web/dist
 ```
+
+### Hosting
+
+The site is static files plus a same-origin reverse proxy to Koios preprod.
+Koios' public preprod endpoint does not send CORS headers to browsers, and
+needs no key; served from the site's own origin it needs neither. Any web
+server does; with Caddy:
+
+```caddyfile
+your.site {
+	handle_path /koios/* {
+		reverse_proxy https://preprod.koios.rest {
+			header_up Host preprod.koios.rest
+		}
+	}
+	handle {
+		root * /path/to/web/dist
+		file_server
+	}
+}
+```
+
+Build with `VITE_KOIOS_URL=/koios/api/v1` (or the proxy's full URL) and the
+app uses it. Without `VITE_KOIOS_URL` the app falls back to Koios' public
+endpoint, and visitors then need their own provider key.
 
 **Measured** with Lighthouse 12 (mobile preset, headless Chrome, `vite preview`
 of the static build): Performance 100, Accessibility 100, Best practices 100,

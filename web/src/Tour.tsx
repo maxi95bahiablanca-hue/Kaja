@@ -12,6 +12,8 @@ const EXPLORER = "https://preprod.cardanoscan.io";
 const TUSD = 1_000_000n;
 const STORE_KEY = "kaja.provider-key.v1";
 const TOUR_KEY = "kaja.tour.v1";
+/** Set when the site serves Koios from its own origin (see the README's Hosting): no key needed. */
+const KOIOS_PROXY = Boolean((import.meta.env.VITE_KOIOS_URL ?? "").trim()) || import.meta.env.DEV;
 
 type Cip30 = { name?: string; icon?: string; enable: () => Promise<never> };
 type Line = { text: string; tx?: string; kind?: "error" | "refused" };
@@ -306,13 +308,21 @@ export function Tour() {
                   </div>
                 </>
               )}
-              <details className="access" open={!providerKey && !kaja}>
-                <summary>Chain access {providerKey ? "· your key" : "· Koios"}</summary>
-                <p className="muted small">
-                  Without a key the app asks Koios, which does not answer browsers on preprod at the moment. Paste a free preprod key from{" "}
-                  <a href="https://blockfrost.io" target="_blank" rel="noreferrer">Blockfrost</a> or{" "}
-                  <a href="https://demeter.run" target="_blank" rel="noreferrer">Demeter</a>: it stays in this browser, never in the site.
-                </p>
+              <details className="access" open={!KOIOS_PROXY && !providerKey && !kaja}>
+                <summary>Chain access {providerKey ? "· your key" : KOIOS_PROXY ? "· Koios, no key needed" : "· Koios"}</summary>
+                {KOIOS_PROXY ? (
+                  <p className="muted small">
+                    This site reads the chain through Koios, with no key. Optional: use your own preprod key from{" "}
+                    <a href="https://blockfrost.io" target="_blank" rel="noreferrer">Blockfrost</a> or{" "}
+                    <a href="https://demeter.run" target="_blank" rel="noreferrer">Demeter</a> instead; it stays in this browser.
+                  </p>
+                ) : (
+                  <p className="muted small">
+                    Without a key the app asks Koios, whose public preprod endpoint does not answer browsers at the moment. Paste a free
+                    preprod key from <a href="https://blockfrost.io" target="_blank" rel="noreferrer">Blockfrost</a> or{" "}
+                    <a href="https://demeter.run" target="_blank" rel="noreferrer">Demeter</a>: it stays in this browser, never in the site.
+                  </p>
+                )}
                 <div className="row">
                   <input className="grow" type="password" placeholder="preprod key" aria-label="Provider key" value={keyDraft} onChange={(e) => setKeyDraft(e.target.value)} />
                   <button disabled={!keyDraft.trim()} onClick={useKey}>Use this key</button>

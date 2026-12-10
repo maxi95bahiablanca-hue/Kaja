@@ -60,8 +60,30 @@ function makeProvider(key: string) {
   const id = key.trim();
   if (id.startsWith(NETWORK)) return blockfrostProvider(`https://cardano-${NETWORK}.blockfrost.io/api/v0`, id);
   if (id) return blockfrostProvider(`https://cardano-${NETWORK}.blockfrost-m1.dmtr.host/api/v0`, id);
-  const koios = (import.meta.env.VITE_KOIOS_URL ?? "").trim();
-  return koios ? new KoiosProvider(koios) : new KoiosProvider(NETWORK);
+  const koios = koiosUrl();
+  return koios ? koiosAt(koios) : new KoiosProvider(NETWORK);
+}
+
+/**
+ * Koios at a URL: VITE_KOIOS_URL, absolute or same-origin ("/koios/api/v1"),
+ * or the dev server's own proxy. Null for the public endpoint.
+ */
+function koiosUrl(): string | null {
+  const configured = (import.meta.env.VITE_KOIOS_URL ?? "").trim() || (import.meta.env.DEV ? "/koios/api/v1" : "");
+  if (!configured) return null;
+  return configured.startsWith("/") ? `${window.location.origin}${configured}` : configured;
+}
+
+/**
+ * Mesh's KoiosProvider, given a URL and no token, sends "Authorization:
+ * Bearer undefined", which Koios answers with 403. Koios needs no token.
+ */
+function koiosAt(url: string): KoiosProvider {
+  const provider = new KoiosProvider(url);
+  const http = (provider as unknown as { _axiosInstance: { defaults: { headers: Record<string, unknown> & { common?: Record<string, unknown> } } } })._axiosInstance;
+  delete http.defaults.headers.Authorization;
+  delete http.defaults.headers.common?.Authorization;
+  return provider;
 }
 
 const sum = (utxos: UTxO[], unit: string) =>
