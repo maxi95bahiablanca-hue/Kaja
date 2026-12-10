@@ -387,6 +387,13 @@ const RULES = {
         ],
       },
       {
+        name: "tokens minted in the transaction offset what left the pocket",
+        find: "asset_policy,\n    asset_name,\n  )\n}",
+        replace:
+          "asset_policy,\n    asset_name,\n  ) - assets.quantity_of(self.mint, asset_policy, asset_name)\n}",
+        killedBy: ["cap_is_not_offset_by_tokens_minted_in_the_same_transaction"],
+      },
+      {
         name: "the asset is identified by name only",
         find: "assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(\n    after,\n    asset_policy,\n    asset_name,\n  )",
         replace: "named(before, asset_name) - named(after, asset_name)",

@@ -449,7 +449,7 @@ have no tests yet.
 | Invariant | Rule | Tests |
 |---|---|---|
 | K2, counting spends | `daily_cap_token` | `withdraw_accepts_a_first_spend_within_the_cap`, `withdraw_accepts_spends_that_add_up_to_exactly_the_cap`, `withdraw_rejects_a_spend_one_unit_above_the_cap`, `withdraw_rejects_spends_that_together_exceed_the_cap_by_one_unit`, `withdraw_rejects_two_payments_in_one_transaction_that_together_exceed_the_cap`, `withdraw_starts_a_new_count_the_next_day`, `withdraw_starts_a_new_count_at_the_first_instant_of_the_next_day`, `withdraw_accepts_a_spend_of_nothing`, `prop_spends_approved_in_one_day_never_exceed_the_cap`, `prop_each_day_has_its_own_budget` |
-| K2, what counts as leaving | `daily_cap_token` | `cap_counts_the_token_not_only_ada`, `cap_is_not_offset_by_a_look_alike_token_coming_in`, `cap_does_not_count_a_look_alike_token_going_out`, `cap_does_not_count_ada_or_other_tokens`, `withdraw_counts_a_burn_within_the_cap`, `withdraw_rejects_a_burn_that_is_not_counted`, `withdraw_rejects_a_burn_above_the_cap`, `withdraw_counts_tokens_parked_without_the_nft_as_leaving`, `withdraw_counts_a_transfer_to_another_pocket_as_leaving`, `withdraw_does_not_count_another_pockets_spend` |
+| K2, what counts as leaving | `daily_cap_token` | `cap_counts_the_token_not_only_ada`, `cap_is_not_offset_by_tokens_minted_in_the_same_transaction`, `cap_is_not_offset_by_a_look_alike_token_coming_in`, `cap_does_not_count_a_look_alike_token_going_out`, `cap_does_not_count_ada_or_other_tokens`, `withdraw_counts_a_burn_within_the_cap`, `withdraw_rejects_a_burn_that_is_not_counted`, `withdraw_rejects_a_burn_above_the_cap`, `withdraw_counts_tokens_parked_without_the_nft_as_leaving`, `withdraw_counts_a_transfer_to_another_pocket_as_leaving`, `withdraw_does_not_count_another_pockets_spend` |
 | K2, the clock | `daily_cap_token` | `period_is_cut_at_the_shops_midnight`, `withdraw_accepts_a_range_that_ends_with_the_day`, `withdraw_rejects_a_range_that_crosses_midnight`, `withdraw_rejects_an_inclusive_upper_bound_at_midnight`, `withdraw_rejects_a_backdated_lower_bound`, `withdraw_rejects_a_missing_upper_bound`, `withdraw_rejects_a_missing_lower_bound`, `withdraw_reads_an_exclusive_lower_bound_as_the_next_instant`, `prop_period_end_bounds_the_period_containing_the_instant` |
 | K2, the owner's approval | `daily_cap_token` | `withdraw_accepts_an_owner_spend_above_the_cap`, `withdraw_needs_no_validity_bounds_when_the_owner_approves`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
 | K2, parameters | `daily_cap_token` | `publish_accepts_a_cap_of_zero`, `publish_rejects_a_negative_cap`, `publish_rejects_a_period_without_length`, `publish_rejects_a_negative_period_offset`, `publish_rejects_a_period_offset_as_long_as_the_period` |
@@ -482,13 +482,14 @@ the tests named for it do not notice, fails the check.
 | Rule | Mutants | Killed by the tests named for them |
 |---|---|---|
 | `brake` | 14 | 14 |
-| `daily_cap_token` | 23 | 23 |
+| `daily_cap_token` | 24 | 24 |
 
 The mutants cover each condition of each handler: the parameter and initial
 state checks, the owner's exemption in both directions, each bound off by one
 (the cap by one unit, the hold deadline by one millisecond, the period edge by
 one instant), and the accounting itself (counting lovelace instead of the
-token, matching the asset by name only, forgetting earlier spends).
+token, matching the asset by name only, forgetting earlier spends, netting
+what the transaction mints).
 
 ## 10. Threat model
 

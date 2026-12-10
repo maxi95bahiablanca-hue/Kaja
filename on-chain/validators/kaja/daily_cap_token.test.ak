@@ -342,6 +342,17 @@ test cap_counts_the_token_not_only_ada() fail {
   withdraw(payment_at_noon(60_000_000, nothing_counted, counted_today(0)))
 }
 
+// Stopped because the rule does not look at what the transaction mints, nor at
+// who mints it: 60 tUSD minted elsewhere in the same transaction do not offset
+// the 60 that leave the pocket.
+test cap_is_not_offset_by_tokens_minted_in_the_same_transaction() fail {
+  let tx = Transaction {
+    ..payment_at_noon(60_000_000, nothing_counted, counted_today(0)),
+    mint: tusd(60_000_000),
+  }
+  withdraw(tx)
+}
+
 // other-token-name. Stopped because the asset is identified by policy and
 // name: 60 tUSD leave while 60 units of a token with the same name under
 // another policy come in, and the look-alike does not offset them.
