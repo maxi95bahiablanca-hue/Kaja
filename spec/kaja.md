@@ -65,7 +65,7 @@ Kaja adds three rules and reuses everything else:
 | `fee_cap`, `asset_deposit_allow_list`, `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
 | `lib/protocol_settings.ak` (`ProtocolSettings { pause_protocol }`) | cardano-init scaffold | In use by `brake` |
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
-| R1 `daily_cap_token` | Kaja | Specified below; not implemented |
+| **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | R2 `suppliers_only` | Kaja | Specified below; not implemented |
 | R4 `tusd` (test stablecoin) | Kaja | Specified below; not implemented |
 | Off-chain actions, web app, preprod deployment | Kaja | Not built |
@@ -93,25 +93,27 @@ own control; and the owner can stop everything with one transaction.
 scores Cardano 51.3 / 100, with "Multisig & treasury" at 43.8 and "Wallets" at
 50.0 among its weakest categories. The same deck lists "Business smart
 accounts" (smart wallet, settings) and "Team treasury and payroll" (smart
-wallet, vesting) among the dApps to build in those categories. Kaja is a
-business account for the smallest kind of business: one owner, a few managers,
-no crypto team.
+wallet, vesting) among the dApps to build in those categories.
 
-**Where a fee could be charged.** No fee is implemented, and whether to charge
-one, where, and how much are business decisions this document does not make.
-The design leaves three places for it:
+Accounts with per-person permissions and spending limits are established
+practice elsewhere: spending-limit modules on multisignature wallets, and
+company expense management outside crypto. On Cardano the building blocks now
+exist in the contracts-library. Kaja assembles them into that kind of account
+for the smallest kind of business: one owner, a few managers, no crypto team.
 
-1. *In the transactions the app builds.* Any action can carry one more output
-   to the operator. Enforced by the app, and visible in the transaction the
-   user signs.
-2. *As one more delegated script.* Pockets take rules as plug-ins, so a fee rule
-   can be another entry in `spenders` (charged per manager payment) or in
-   `depositors` (charged per top-up), requiring an output to the operator in
-   that action. Enforced on-chain, per pocket.
-3. *As a scheduled payment.* A subscription is a recurring payment from the safe
-   through the library's `linear_vesting`, which the owner creates and can stop.
+**How Kaja earns.** By a fee on payments, like a payment processor, and by
+nothing else: there is no subscription. The fee is a share of the stablecoin
+that leaves a pocket in a payment. It is not implemented at this commit, and
+the rate is not set here. Three properties are part of the design, because the
+payer has to be able to rely on them:
 
-Because the protocol is non-custodial, the owner can always remove a fee rule or
+- a **hard maximum** fixed in the rule a shop installs, which the operator can
+  never exceed;
+- **notice before any change** of the rate, enforced by the apply delay of a
+  library Settings instance;
+- a rate of **zero** is valid.
+
+Because the protocol is non-custodial, the owner can always remove a rule or
 close a pocket. Revenue therefore depends on the service being worth paying
 for, not on control over the funds.
 
@@ -268,22 +270,53 @@ signs, and the rule reads the proposal only from the UTxO carrying the Settings
 NFT fixed in its parameters. A pause held or proposed in any other Settings
 instance has no effect.
 
-### 7.3 R1 `daily_cap_token` (specified, not implemented)
+### 7.3 R1 `daily_cap_token` (implemented)
 
-A stateful rule. Parameters: the pocket, one asset (policy and name), a cap, a
-period length and offset (a day, cut at the shop's local midnight), and the
-owner. State: `{ period, spent }`, starting at `{ 0, 0 }`.
+`on-chain/validators/kaja/daily_cap_token.ak`
 
-On a spend the owner did not approve: both validity bounds are finite and fall
-in the same period; the asset's net outflow from the pocket (NFT-bearing input
-minus NFT-bearing output, so every way of leaving counts) is added to `spent`
-if the period is the stored one, or starts a new count if it is later; the
-total must not exceed the cap; an earlier period is rejected; the output state
-must be exactly the new one. On a spend the owner approved: no limit, and the
-state must be unchanged.
+| | |
+|---|---|
+| **Parameters** | `wallet`, `wallet_token_name`: the pocket. `asset_policy`, `asset_name`: the capped asset, any native token or ADA. `cap`: at least zero. `period_length`, `period_offset`: milliseconds, with `0 <= period_offset < period_length`. `owner`. |
+| **Own data** | `CapState { period_end, spent }`; must be `{ 0, 0 }` at registration. |
 
-One instance caps one asset: the pocket's stablecoin. See §10 for the pocket's
-ADA.
+**Periods.** Time is cut into consecutive windows of `period_length`
+milliseconds that start `period_offset` past the multiples of `period_length`
+in POSIX time. Each window includes its first instant and excludes its last. A
+day cut at midnight UTC-3 is `period_length = 86_400_000` and
+`period_offset = 10_800_000`.
+
+**Rule.** The rule's state is read from the pocket input (`current`) and from
+the pocket output (`next`) before anything else; both must decode.
+
+- If the owner approves the transaction: `next` must equal `current`. Nothing
+  is counted and no validity bounds are needed.
+- Otherwise, all of:
+  1. Both validity bounds are finite, and the first and last instants of the
+     validity range fall in the same period. Call its end `period_end`.
+  2. `leaving`, the capped asset held by the pocket input minus the capped
+     asset held by the pocket output, is not negative.
+  3. `period_end >= current.period_end`: the stored period never moves back.
+  4. `spent <= cap`, where `spent` is `current.spent + leaving` if `period_end`
+     is the stored period, and `leaving` alone if it is a later one.
+  5. `next` is exactly `{ period_end, spent }`.
+
+**What counts as leaving.** Only the UTxO carrying the pocket NFT is the
+pocket. Whatever amount of the asset is no longer in it has left, wherever it
+went: a payment, a burn, an output at the pocket's own address without the NFT,
+or another pocket of the same shop. The count does not look at outputs, so
+splitting a payment over several outputs changes nothing.
+
+**Why the range must sit inside one period.** The ledger only accepts a
+transaction inside its validity range. If the whole range is inside one period,
+that is the period the transaction really runs in, so a spend cannot be charged
+to yesterday's unused budget or to tomorrow's. This also bounds the width of
+the range by the period, without a separate limit.
+
+**Scope.** One instance caps one asset, identified by policy and name; a token
+with the same name under another policy is a different asset. Other assets
+leaving the pocket are not this instance's business. A cap of zero means the
+manager cannot move the asset at all without the owner. See §10 for the
+pocket's ADA.
 
 ### 7.4 R2 `suppliers_only` (specified, not implemented)
 
@@ -301,10 +334,12 @@ approves and to no other.
 
 ### 7.5 R4 `tusd` (specified, not implemented)
 
-A minting policy for a **test** stablecoin used on devnet and preprod. Minting
-and burning both require the issuer's signature, and only the one asset name is
-allowed. It has no value and is not part of the product: on mainnet the shop
-uses an existing stablecoin.
+A minting policy for a **test** stablecoin, used on devnet and preprod so that
+anyone can try Kaja with nothing but test ADA. It is a faucet: anyone may mint
+up to a fixed amount per transaction, under the one asset name the policy
+allows. The token has no value and is not part of the product. The rules take
+the asset they cap as a parameter and never ask who minted it, so on mainnet a
+shop configures an existing stablecoin and no validator changes.
 
 ## 8. Transactions
 
@@ -343,6 +378,32 @@ Notes that bind the off-chain code:
   fit the per-transaction execution budget. Measured figures are published with
   the preprod deployment; none are estimated here.
 
+### 8.1 Upgrade path
+
+What the owner can do the day a rule turns out to be wrong. None of it is
+exercised by a test yet: it needs the transaction builders (§2).
+
+- **Stop first.** The brake stops every pocket with one transaction while the
+  owner decides.
+- **Replace a rule in a pocket.** One `UpdatePermissions` removes the faulty
+  script and adds the corrected one: the old stake credential is unregistered,
+  the new one is registered and its `publish` validates its initial data. The
+  funds do not move, and the pocket keeps its address and its NFT. Only the
+  wallet's `admin`, the owner, can do it. A stateful rule starts again from its
+  initial state, because the library has every newly added script validate its
+  starting data.
+- **Not covered: every pocket in one transaction.** It is one transaction per
+  pocket. The library's upgradeability pattern (a forwarder whose logic hash
+  lives in a Settings registry) repoints many forwarders at once, but it does
+  not fit as it stands: delegated scripts are registered per wallet, and a
+  Kaja rule carries its pocket's parameters (cap, asset, owner) in its own
+  hash. Adopting the pattern means turning the rules into shared logic that
+  reads those parameters from data, and running two scripts per rule in every
+  payment. That redesign is not part of this version.
+- **Not covered: a flaw in the library's smart wallet itself.** A pocket's own
+  script cannot change. The owner closes the pocket, which returns the funds
+  (K8), and opens a new one.
+
 ## 9. Invariants
 
 Invariants I1–I10 of the library's smart-wallet specification hold for the safe
@@ -380,22 +441,34 @@ and for every pocket, since they are unmodified instances. Kaja adds:
 
 ### Traceability
 
-Tests live next to each validator (`aiken check`). Invariants whose rule is not
-implemented yet have no tests yet.
+Every test of a rule is listed against the invariant it checks. Tests live next
+to each validator, in `on-chain/validators/kaja/<rule>.test.ak`, and run with
+`aiken check`. Invariants whose rule or transaction builders do not exist yet
+have no tests yet.
 
-| Invariant | Tests (in `on-chain/validators/kaja/brake.test.ak`) |
-|---|---|
-| K4, pause in force | `withdraw_accepts_a_manager_spend_while_not_paused`, `withdraw_rejects_a_manager_spend_while_paused`, `withdraw_rejects_a_manager_spend_while_paused_however_late`, `withdraw_rejects_a_stranger_signature_while_paused` |
-| K4, pause proposed | `withdraw_rejects_a_manager_spend_once_a_pause_is_proposed`, `withdraw_rejects_a_manager_spend_at_the_hold_deadline`, `withdraw_rejects_a_lapse_claimed_with_the_upper_bound_only`, `withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed` |
-| K4, release proposed | `withdraw_rejects_a_manager_spend_while_a_release_is_only_proposed` |
-| K4, who can pause | `control_the_owner_can_propose_a_pause`, `nobody_else_can_propose_a_pause`, `withdraw_ignores_a_pause_in_another_settings_instance` |
-| K4, the owner's approval | `withdraw_accepts_an_owner_spend_while_paused`, `withdraw_accepts_an_owner_spend_without_the_pause_settings`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
-| K4, every state at once | `prop_withdraw_approves_iff_owner_signed_or_not_paused` (property test) |
-| K4, parameters | `publish_rejects_registration_without_a_hold_window` |
-| K5 | `publish_accepts_registration_with_the_canonical_marker`, `publish_rejects_registration_with_another_marker`, `withdraw_rejects_a_rewritten_marker`, `withdraw_rejects_a_rewritten_marker_even_when_the_owner_signs` |
-| K7 | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_accepts_unregistration_when_the_pocket_is_closed`, `publish_rejects_unregistration_while_still_listed`, `publish_rejects_out_of_band_unregistration`, `publish_rejects_unregistration_justified_by_a_decoy`, `publish_rejects_any_other_certificate` |
-| K10 | `withdraw_rejects_a_manager_spend_without_the_pause_settings`, `withdraw_rejects_pause_settings_under_a_forged_policy`, `withdraw_rejects_pause_settings_under_another_token_name`, `withdraw_ignores_a_look_alike_claiming_not_paused`, `withdraw_rejects_a_malformed_pause_value`, `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
-| K1, K2, K3, K6, K8, K9 | None yet |
+| Invariant | Rule | Tests |
+|---|---|---|
+| K2, counting spends | `daily_cap_token` | `withdraw_accepts_a_first_spend_within_the_cap`, `withdraw_accepts_spends_that_add_up_to_exactly_the_cap`, `withdraw_rejects_a_spend_one_unit_above_the_cap`, `withdraw_rejects_spends_that_together_exceed_the_cap_by_one_unit`, `withdraw_rejects_two_payments_in_one_transaction_that_together_exceed_the_cap`, `withdraw_starts_a_new_count_the_next_day`, `withdraw_starts_a_new_count_at_the_first_instant_of_the_next_day`, `withdraw_accepts_a_spend_of_nothing`, `prop_spends_approved_in_one_day_never_exceed_the_cap`, `prop_each_day_has_its_own_budget` |
+| K2, what counts as leaving | `daily_cap_token` | `cap_counts_the_token_not_only_ada`, `cap_is_not_offset_by_a_look_alike_token_coming_in`, `cap_does_not_count_a_look_alike_token_going_out`, `cap_does_not_count_ada_or_other_tokens`, `withdraw_counts_a_burn_within_the_cap`, `withdraw_rejects_a_burn_that_is_not_counted`, `withdraw_rejects_a_burn_above_the_cap`, `withdraw_counts_tokens_parked_without_the_nft_as_leaving`, `withdraw_counts_a_transfer_to_another_pocket_as_leaving`, `withdraw_does_not_count_another_pockets_spend` |
+| K2, the clock | `daily_cap_token` | `period_is_cut_at_the_shops_midnight`, `withdraw_accepts_a_range_that_ends_with_the_day`, `withdraw_rejects_a_range_that_crosses_midnight`, `withdraw_rejects_an_inclusive_upper_bound_at_midnight`, `withdraw_rejects_a_backdated_lower_bound`, `withdraw_rejects_a_missing_upper_bound`, `withdraw_rejects_a_missing_lower_bound`, `withdraw_reads_an_exclusive_lower_bound_as_the_next_instant`, `prop_period_end_bounds_the_period_containing_the_instant` |
+| K2, the owner's approval | `daily_cap_token` | `withdraw_accepts_an_owner_spend_above_the_cap`, `withdraw_needs_no_validity_bounds_when_the_owner_approves`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
+| K2, parameters | `daily_cap_token` | `publish_accepts_a_cap_of_zero`, `publish_rejects_a_negative_cap`, `publish_rejects_a_period_without_length`, `publish_rejects_a_negative_period_offset`, `publish_rejects_a_period_offset_as_long_as_the_period` |
+| K4, pause in force | `brake` | `withdraw_accepts_a_manager_spend_while_not_paused`, `withdraw_rejects_a_manager_spend_while_paused`, `withdraw_rejects_a_manager_spend_while_paused_however_late`, `withdraw_rejects_a_stranger_signature_while_paused` |
+| K4, pause proposed | `brake` | `withdraw_rejects_a_manager_spend_once_a_pause_is_proposed`, `withdraw_rejects_a_manager_spend_at_the_hold_deadline`, `withdraw_rejects_a_lapse_claimed_with_the_upper_bound_only`, `withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed` |
+| K4, release proposed | `brake` | `withdraw_rejects_a_manager_spend_while_a_release_is_only_proposed` |
+| K4, who can pause | `brake` | `control_the_owner_can_propose_a_pause`, `nobody_else_can_propose_a_pause`, `withdraw_ignores_a_pause_in_another_settings_instance` |
+| K4, the owner's approval | `brake` | `withdraw_accepts_an_owner_spend_while_paused`, `withdraw_accepts_an_owner_spend_without_the_pause_settings`, `withdraw_accepts_a_script_owner_that_was_invoked`, `withdraw_rejects_a_script_owner_that_was_not_invoked` |
+| K4, every state at once | `brake` | `prop_withdraw_approves_iff_owner_signed_or_not_paused` |
+| K4, parameters | `brake` | `publish_rejects_registration_without_a_hold_window` |
+| K5 | `brake` | `publish_accepts_registration_with_the_canonical_marker`, `publish_rejects_registration_with_another_marker`, `withdraw_rejects_a_rewritten_marker`, `withdraw_rejects_a_rewritten_marker_even_when_the_owner_signs` |
+| K5 | `daily_cap_token` | `withdraw_rejects_an_approved_spend_that_resets_the_count`, `withdraw_rejects_an_approved_spend_that_advances_the_count`, `withdraw_rejects_an_approved_spend_with_a_malformed_state`, `prop_an_approved_spend_never_changes_the_state` |
+| K6, initial state | `daily_cap_token` | `publish_accepts_registration_with_nothing_counted`, `publish_rejects_registration_with_a_count`, `publish_rejects_registration_with_a_negative_count`, `publish_rejects_registration_with_a_period`, `publish_rejects_registration_with_malformed_state` |
+| K6, transition | `daily_cap_token` | `withdraw_rejects_a_count_that_forgets_earlier_spends`, `withdraw_rejects_an_understated_count`, `withdraw_rejects_keeping_the_old_state`, `withdraw_rejects_a_count_filed_under_another_period`, `withdraw_rejects_a_spend_charged_to_an_earlier_period`, `withdraw_rejects_a_transaction_that_adds_the_asset`, `withdraw_rejects_a_malformed_output_state`, `prop_only_the_exact_new_count_is_accepted` |
+| K7 | `brake` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_accepts_unregistration_when_the_pocket_is_closed`, `publish_rejects_unregistration_while_still_listed`, `publish_rejects_out_of_band_unregistration`, `publish_rejects_unregistration_justified_by_a_decoy`, `publish_rejects_any_other_certificate` |
+| K7 | `daily_cap_token` | `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed`, `publish_rejects_out_of_band_unregistration` |
+| K10 | `brake` | `withdraw_rejects_a_manager_spend_without_the_pause_settings`, `withdraw_rejects_pause_settings_under_a_forged_policy`, `withdraw_rejects_pause_settings_under_another_token_name`, `withdraw_ignores_a_look_alike_claiming_not_paused`, `withdraw_rejects_a_malformed_pause_value`, `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| K10 | `daily_cap_token` | `withdraw_ignores_a_decoy_pocket_output`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| K1, K3, K8, K9 | | None yet |
 
 ## 10. Threat model
 
@@ -407,6 +480,28 @@ transactions by hand. The app is a convenience, not a security boundary.
 Identifiers are those of the Cardano Developer Portal's smart-contract
 vulnerability catalogue.
 
+- **Spending more than the cap** (K2). The count is kept in the pocket's own
+  datum and advanced on every spend, so the cap holds over any number of
+  transactions in a period, and over any number of outputs in a transaction.
+- **Draining the stablecoin under an ADA-only limit** (K2). The cap counts the
+  asset named in its parameters. A limit that counts lovelace would approve a
+  transaction that moves every token and no ADA.
+- **Moving the asset out by another route** (`token-security`,
+  `double-satisfaction`; K2). The count is what left the NFT-bearing pocket
+  UTxO: burns, outputs at the pocket's address without the NFT, and transfers to
+  another pocket all count. Each instance counts its own pocket only, so two
+  pockets spent together are each charged their own outflow.
+- **Look-alike tokens** (`other-token-name`; K2). The asset is matched on policy
+  and name. A token with the same name under another policy neither uses up the
+  budget nor offsets the real asset leaving.
+- **Choosing which day is charged** (`time-handling`; K2). A spend is charged to
+  the period its whole validity range lies in. A range that crosses a period
+  boundary, or lacks a bound, is rejected, so a backdated or open-ended range
+  gives no access to another day's budget.
+- **Writing a convenient count** (K6). Of all the states a transaction could
+  write to the pocket's datum, the rule accepts exactly one. The initial state
+  is validated at registration and the stored period never moves back. The
+  state is two integers, so the datum cannot be bloated through it.
 - **Spending while paused** (K4). The brake rejects any spend the owner did not
   approve while a pause is in force or held by a proposal.
 - **Forged or substituted pause flag** (`missing-utxo-authentication`,
@@ -423,10 +518,16 @@ vulnerability catalogue.
 - **Decoy outputs** (`missing-utxo-authentication`; K10). An output at the
   pocket's address without the pocket NFT is never read as the pocket.
 - **Using the owner's exemption to rewrite rule data** (`evaluation-order`;
-  K5). The data check runs before, and independently of, the approval check.
+  K5). In both rules the data is read and checked before, and independently
+  of, the approval: an approved spend leaves the brake's marker and the cap's
+  count exactly as they were.
 - **Faking the passage of time** (`time-handling`; K4). The end of a hold is
   proved only by the transaction's lower validity bound, which the ledger does
   not accept from the future. An upper bound proves nothing.
+
+The two rules are tested one at a time. Tests that run a whole pocket
+transaction through the library's wallet and every rule together come with the
+remaining rule.
 
 ### Design decisions to be aware of
 
@@ -472,8 +573,9 @@ vulnerability catalogue.
   The library's `lovelace_spending_period_limit` can cap it per day; whether to
   add it is decided when the pocket is assembled and its execution budget is
   measured.
-- **Not yet covered.** K1, K2, K3, K6, K8 and K9 are stated but not enforced or
-  tested until their rules and the transaction builders exist (§2).
+- **Not yet covered.** K1, K3, K8 and K9 are stated but not enforced or tested
+  until the remaining rule and the transaction builders exist (§2). Until R2
+  exists, nothing restricts where a pocket's funds go.
 - **Not applicable.** `cheap-spam` (no shared open state: one pocket per
   manager, the safe only the owner moves), `hash-grinding` (no attacker-chosen
   hashes) and `signature-domain-separation` (no off-chain signed messages).

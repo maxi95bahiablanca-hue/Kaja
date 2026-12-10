@@ -17,7 +17,7 @@ use contracts_library/settings/typed
 use contracts_library/settings/types.{Propose, SettingsDatum}
 use kaja/brake
 use kaja/fixtures.{
-  decoy_pocket_output, manager_key, output_reference, owner_key,
+  decoy_pocket_output, manager_key, output_reference, owner_key, owner_script,
   pause_settings_input, pause_settings_policy, pause_settings_token_name,
   pocket_hash, pocket_input, pocket_output, pocket_token_name,
   proposal_applicable_at, settings_datum, settings_input, settings_output,
@@ -29,10 +29,6 @@ use kaja/fixtures.{
 /// Script hash of the `brake` instance delegated by the pocket.
 const brake_hash: ScriptHash =
   #"d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
-
-/// A script standing in for the owner (for example a partners' multisig).
-const owner_script: ScriptHash =
-  #"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 
 /// A policy the owner does not control.
 const forged_policy =

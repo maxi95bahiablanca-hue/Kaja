@@ -6,9 +6,9 @@
 //// the pause Settings UTxO that the `brake` rule reads as a reference input.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
-use cardano/address.{from_script}
+use cardano/address.{from_script, from_verification_key}
 use cardano/assets.{AssetName, Assets, PolicyId}
-use cardano/transaction.{InlineDatum, Input, Output, OutputReference}
+use cardano/transaction.{InlineDatum, Input, NoDatum, Output, OutputReference}
 use contracts_library/settings/types.{SettingsDatum} as settings_types
 use contracts_library/smart_wallet/types.{WalletDatum}
 use protocol_settings.{ProtocolSettings}
@@ -22,11 +22,24 @@ pub const pocket_token_name: AssetName = "pocket"
 pub const owner_key: VerificationKeyHash =
   #"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 
+/// A script standing in for the owner (for example a partners' multisig).
+pub const owner_script: ScriptHash =
+  #"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+
 pub const manager_key: VerificationKeyHash =
   #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 
 pub const stranger_key: VerificationKeyHash =
   #"a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+
+pub const supplier_key: VerificationKeyHash =
+  #"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+
+/// The stablecoin the shop pays with.
+pub const tusd_policy: PolicyId =
+  #"e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+
+pub const tusd_name: AssetName = "tUSD"
 
 /// The NFT of the Settings instance that holds the pause flag.
 pub const pause_settings_policy: PolicyId =
@@ -45,21 +58,45 @@ pub fn output_reference(index: Int) -> OutputReference {
   OutputReference { transaction_id: tx_id, output_index: index }
 }
 
-/// The pocket UTxO: at the pocket's address, carrying its NFT on top of
+pub fn tusd(quantity: Int) -> Assets {
+  assets.from_asset(tusd_policy, tusd_name, quantity)
+}
+
+/// A smart wallet UTxO: at the wallet's address, carrying its NFT on top of
 /// `value`, with the given `spenders` map.
-pub fn pocket_output(value: Assets, spenders: Pairs<ScriptHash, Data>) -> Output {
+pub fn wallet_output(
+  wallet_hash: ScriptHash,
+  wallet_token_name: AssetName,
+  value: Assets,
+  spenders: Pairs<ScriptHash, Data>,
+) -> Output {
   Output {
-    address: from_script(pocket_hash),
-    value: assets.add(value, pocket_hash, pocket_token_name, 1),
+    address: from_script(wallet_hash),
+    value: assets.add(value, wallet_hash, wallet_token_name, 1),
     datum: InlineDatum(WalletDatum { spenders, depositors: [] }),
     reference_script: None,
   }
+}
+
+/// The pocket UTxO.
+pub fn pocket_output(value: Assets, spenders: Pairs<ScriptHash, Data>) -> Output {
+  wallet_output(pocket_hash, pocket_token_name, value, spenders)
 }
 
 pub fn pocket_input(value: Assets, spenders: Pairs<ScriptHash, Data>) -> Input {
   Input {
     output_reference: output_reference(0),
     output: pocket_output(value, spenders),
+  }
+}
+
+/// A plain payment to a verification key.
+pub fn key_output(key: VerificationKeyHash, value: Assets) -> Output {
+  Output {
+    address: from_verification_key(key),
+    value,
+    datum: NoDatum,
+    reference_script: None,
   }
 }
 
