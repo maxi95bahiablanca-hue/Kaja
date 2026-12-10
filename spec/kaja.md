@@ -111,10 +111,12 @@ for the smallest kind of business: one owner, a few managers, no crypto team.
 **How Kaja earns.** By a fee on payments, like a payment processor, and by
 nothing else: there is no subscription. The fee is a share of the stablecoin
 that leaves a pocket in a payment, enforced on chain by rule R5
-`payment_fee` (§7.7). The rate, its maximum, the notice period and the
-settlement threshold are not set in this repository: they are deployment
-values. Three properties are part of the design, because the payer has to be
-able to rely on them:
+`payment_fee` (§7.7). **The rate is 1 %** of what leaves a pocket in a payment
+(10,000 parts per million, `KAJA_FEE_RATE` in `off-chain/src/kaja/protocol.ts`).
+The maximum the rule accepts, the notice period before a change and the
+settlement threshold are not decided yet; the code takes them as parameters,
+and the tests use example values only. Three properties are part of the design,
+because the payer has to be able to rely on them:
 
 - a **hard maximum** fixed in the rule a shop installs, which the operator can
   never exceed;
@@ -126,6 +128,28 @@ The fee is owed on every payment, whoever signs it, and accrues exactly (no
 rounding per payment); it is paid to the protocol's address inside a payment,
 once the amount owed reaches a threshold. Only pockets pay it: the safe does
 not.
+
+**What a shop puts up, besides the fee.** Measured on the Yaci DevKit devnet
+with its default protocol parameters, by the end-to-end test
+(`off-chain/src/kaja/shop.integration.test.ts`, which logs these figures:
+the owner's ADA before and after each step, the reference outputs' ADA, and
+the fee and execution units of the built payment). Preprod figures come with
+the deployment.
+
+- **ADA held per pocket, recoverable:** creating a pocket with its five rules
+  took 136.31 ADA from the owner. 117.75 ADA of it sit in the pocket's eight
+  reference-script outputs, which the owner takes back after closing the
+  pocket (117.16 ADA came back in the test; the difference is that
+  transaction's fee). Most of the rest is the stake-registration deposits of
+  the rules, refunded when the pocket is closed, and the minimum ADA of the
+  pocket's and its floor's UTxOs. The unrecoverable part is the creating
+  transactions' network fees.
+- **Network cost per payment:** a manager's payment pays a network fee of
+  0.77 to 0.81 ADA over three runs (1,571 bytes; 2.94 to 3.43 M memory units
+  and 1.00 to 1.18 G CPU steps, under a quarter of the 14 M memory and an
+  eighth of the 10 G steps one transaction may use), paid in ADA by whoever
+  signs it, not by the pocket. Kaja's own fee is separate and in
+  the stablecoin.
 
 Because the protocol is non-custodial, the owner can always remove a rule or
 close a pocket. Revenue therefore depends on the service being worth paying
@@ -509,8 +533,9 @@ Notes that bind the off-chain code:
   136.31 ADA, of which 117.75 ADA sit in its eight reference-script outputs;
   after closing it the owner took 117.16 ADA of those back in one
   transaction (the rest is that transaction's fee). A manager's payment:
-  1,571 bytes, a fee of 0.77 ADA, 2.94 M memory units and 1.00 G CPU steps,
-  about a fifth of the per-transaction limits. With the wallet and two rules
+  1,571 bytes, a fee of 0.77 to 0.81 ADA, 2.94 to 3.43 M memory units and
+  1.00 to 1.18 G CPU steps over three runs (§3 restates these for the
+  business case). With the wallet and two rules
   (H4) the same payment took 1,010 bytes and 0.48 to 0.50 ADA.
 - **The pocket's UTxO carries ADA for its largest datum.** A spend cannot add
   value to a wallet, so the first deposit adds the minimum ADA for the largest

@@ -86,7 +86,7 @@ describe("browser safety", () => {
 });
 
 describe("feeFor", () => {
-  // Test values only: 1 % (10,000 ppm), settled from 0.5 tUSD.
+  // Kaja's rate, 1 % (10,000 ppm), and an example threshold of 0.5 tUSD.
   const rate = 10_000n;
   const threshold = 500_000n;
 

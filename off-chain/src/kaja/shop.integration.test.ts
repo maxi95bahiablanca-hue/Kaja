@@ -29,7 +29,7 @@ import {
   setSuppliers,
   topUpPocket,
 } from "./pocket.js";
-import { findRateUtxo, launchFeeRate, rateSettingsNft } from "./protocol.js";
+import { findRateUtxo, KAJA_FEE_RATE, launchFeeRate, rateSettingsNft } from "./protocol.js";
 import { findReferenceScripts } from "./references.js";
 import { DAY_UTC_MINUS_3, periodEndAt, scriptHashOf, TUSD_MAX_MINT, tusdAsset, unitOf } from "./scripts.js";
 import {
@@ -55,10 +55,12 @@ const canRun = indexerUrl !== "" && hasBundledBlueprint();
 
 const TUSD = 1_000_000n;
 
-/** Test values for the fee terms, not the protocol's: 1 % of each payment, settled from 0.4 tUSD. */
-const TEST_RATE = 10_000n;
-const TEST_MAX_RATE = 20_000n;
-const TEST_THRESHOLD = (TUSD * 4n) / 10n;
+/** Kaja's rate (1 %), and example values for the terms not decided yet: a 2 % maximum, settled from 0.4 tUSD. */
+const TEST_RATE = KAJA_FEE_RATE;
+const EXAMPLE_MAX_RATE = 20_000n;
+const EXAMPLE_THRESHOLD = (TUSD * 4n) / 10n;
+/** Example notice before a rate change. */
+const EXAMPLE_NOTICE_MS = 60_000;
 
 /** Validity window of payments on the devnet, whose short epochs limit how far ahead it looks. */
 const DEVNET_TTL_MS = 120_000;
@@ -182,7 +184,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     await expect(mintTusd(asOwner, TUSD_MAX_MINT + 1n)).rejects.toThrow();
 
     // The protocol's fee rate, in a Settings instance its operator administers.
-    const rate = await launchFeeRate(asOperator, { rate: TEST_RATE, applyDelay: 60_000 });
+    const rate = await launchFeeRate(asOperator, { rate: TEST_RATE, applyDelay: EXAMPLE_NOTICE_MS });
     await submit(provider, rate.built);
     const rateSettingsUtxo = (await findRateUtxo(provider, rate.deployment, network))!;
     expect(rateSettingsUtxo, "the rate is on chain").toBeDefined();
@@ -205,8 +207,8 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
         suppliers: [supplierAddress],
         fee: {
           rateSettings: rateSettingsNft(rate.deployment),
-          maxRate: TEST_MAX_RATE,
-          threshold: TEST_THRESHOLD,
+          maxRate: EXAMPLE_MAX_RATE,
+          threshold: EXAMPLE_THRESHOLD,
           protocolAddress: operator.address,
         },
         cap: 50n * TUSD,

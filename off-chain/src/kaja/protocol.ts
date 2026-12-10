@@ -24,6 +24,14 @@ import { inlineDatumOnly } from "./references.js";
 import { PER_MILLION, scriptHashOf, type SettingsNft } from "./scripts.js";
 import { networkIdOf, paymentKeyHash, type ShopInput } from "./shop.js";
 
+/**
+ * Kaja's fee rate: 1 % of what leaves a pocket in a payment, in parts per
+ * million. The maximum a pocket's rule accepts, the notice period (the rate
+ * Settings' apply delay) and the settlement threshold are not decided yet:
+ * they stay parameters.
+ */
+export const KAJA_FEE_RATE = 10_000n;
+
 /** The rate Settings script. Untyped: its value is a bare integer. */
 export const rateSettingsScript = (deployment: SettingsDeployment) =>
   settingsScript(settingsParams(deployment));

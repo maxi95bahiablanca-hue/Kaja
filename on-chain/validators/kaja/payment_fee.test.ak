@@ -2,8 +2,8 @@
 //// K10 and K12). Every property has a transaction that passes and one that
 //// is rejected; each `fail` test says what stops the attack.
 ////
-//// The rate, maximum and threshold here are test values only: the real ones
-//// are set when the protocol is deployed.
+//// The rate here is Kaja's, 1 % (10,000 parts per million). The maximum and
+//// the threshold are example values: they are not decided yet.
 
 use aiken/crypto.{ScriptHash}
 use aiken/fuzz
@@ -35,7 +35,8 @@ const rate_token_name: AssetName = "settings"
 
 const protocol_key = #"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
 
-/// Test values, in parts per million and in the token's smallest unit.
+/// Kaja's rate, then example values, in parts per million and in the
+/// token's smallest unit.
 const rate = 10_000
 
 const max_rate = 20_000
