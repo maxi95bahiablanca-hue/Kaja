@@ -4,6 +4,14 @@ build/
 dist/
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
+# Aiken writes the blueprint here first; the on-chain `build` copies it to
+# blueprint/plutus.json, which is the copy every other component reads.
+on-chain/plutus.json
+
+# Local devnet run artifacts (Yaci DevKit)
+devnet/.yaci-devnet.log
+devnet/logs/
+devnet/yaci-cli.history
 
 # Dependencies
 node_modules/
