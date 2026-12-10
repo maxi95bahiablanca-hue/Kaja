@@ -263,19 +263,21 @@ export class ProtocolSettings {
 
   /**
    * Build the transaction that proposes `{ pause_protocol: paused }`, valid
-   * from `now` (default: the chain's). Returns the built, UNSIGNED transaction
-   * and the earliest time (POSIX ms) it can be applied.
+   * from `now` (default: the chain's) for `ttlMs` (default `PROPOSE_TTL_MS`).
+   * Returns the built, UNSIGNED transaction and the earliest time (POSIX ms)
+   * it can be applied.
    */
   async proposePaused(
     paused: boolean,
     now?: number,
+    ttlMs: number = PROPOSE_TTL_MS,
   ): Promise<{ built: BuiltTx; applyAfter: number }> {
     const validFrom = now ?? (await chainTime(this.input.provider));
     const { utxo, datum } = await this.fetch();
     const timing = {
       validFrom,
       applyDelay: this.deployment.applyDelay,
-      ttlMs: PROPOSE_TTL_MS,
+      ttlMs,
     };
     const parts = proposeParts({
       ...timing,

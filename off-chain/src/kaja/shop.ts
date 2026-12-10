@@ -35,6 +35,7 @@ import {
 } from "@meshsdk/core";
 import {
   assetDepositAllowListScript,
+  feeCapScript,
   type Credential,
   type DelegatedScript,
   launchParts,
@@ -63,9 +64,15 @@ import {
   brakeScript,
   capStateToData,
   dailyCapScript,
+  type FeeTerms,
+  feeStateToData,
   INITIAL_CAP_STATE,
+  INITIAL_FEE_STATE,
+  paymentFeeScript,
   scriptHashOf,
   type SettingsNft,
+  suppliersScript,
+  suppliersToData,
   TUSD_ASSET_NAME,
   TUSD_MAX_MINT,
   tusdAsset,
@@ -127,9 +134,22 @@ export type WalletPlan = {
   pocket?: PocketRules;
 };
 
+/**
+ * The most lovelace a wallet's transaction may pay as its fee (the library's
+ * `fee_cap`). A technical bound, well above what Kaja's transactions pay.
+ */
+export const MAX_TX_FEE = 5_000_000;
+
 /** A pocket's manager and rules. */
 export type PocketRules = {
   managerKeyHash: string;
+  /**
+   * The suppliers the manager may pay (bech32). The pocket's list also starts
+   * with the protocol's address, so that payments can settle the fee.
+   */
+  suppliers: string[];
+  /** The protocol's fee terms (R5). */
+  fee: FeeTerms;
   /** The most of the asset a manager may take out per period, in its smallest unit. */
   cap: bigint;
   periodLength: number;
@@ -177,10 +197,34 @@ export function depositScript(w: WalletPlan): PlutusScript {
   });
 }
 
+/** The library's `fee_cap`: no spend of the wallet pays more than `MAX_TX_FEE`. */
+export function feeCap(w: WalletPlan): PlutusScript {
+  return feeCapScript({
+    wallet: { kind: "script", hash: walletRef(w).walletHash },
+    walletTokenName: w.walletTokenName,
+    maxFee: MAX_TX_FEE,
+  });
+}
+
+/** The pocket's supplier list as the rule stores it: the protocol first. */
+export const pocketSupplierList = (p: PocketPlan, suppliers = p.pocket.suppliers): string[] => [
+  p.pocket.fee.protocolAddress,
+  ...suppliers.filter((a) => a !== p.pocket.fee.protocolAddress),
+];
+
+export type PocketRuleScripts = {
+  feeCap: PlutusScript;
+  dailyCap: PlutusScript;
+  suppliers: PlutusScript;
+  brake: PlutusScript;
+  paymentFee: PlutusScript;
+};
+
 /** A pocket's rules, in the order they sit in its `spenders` map. */
-export function pocketRuleScripts(p: PocketPlan): { dailyCap: PlutusScript; brake: PlutusScript } {
+export function pocketRuleScripts(p: PocketPlan): PocketRuleScripts {
   const wallet = walletRef(p);
   return {
+    feeCap: feeCap(p),
     dailyCap: dailyCapScript({
       wallet,
       asset: p.asset,
@@ -189,21 +233,26 @@ export function pocketRuleScripts(p: PocketPlan): { dailyCap: PlutusScript; brak
       periodOffset: p.pocket.periodOffset,
       owner: ownerOf(p),
     }),
+    suppliers: suppliersScript({ wallet, owner: ownerOf(p) }),
     brake: brakeScript({
       wallet,
       pauseSettings: p.pocket.pauseSettings,
       pendingPauseTtl: p.pocket.pendingPauseTtl,
       owner: ownerOf(p),
     }),
+    paymentFee: paymentFeeScript({ wallet, asset: p.asset, terms: p.pocket.fee }),
   };
 }
 
 const isPocket = (w: WalletPlan): w is PocketPlan => w.pocket !== undefined;
 
 /** The delegated scripts the wallet's datum lists. */
+export function spenderScripts(w: WalletPlan): PlutusScript[] {
+  return isPocket(w) ? Object.values(pocketRuleScripts(w)) : [feeCap(w)];
+}
+
 export function delegatedScripts(w: WalletPlan): PlutusScript[] {
-  const rules = isPocket(w) ? Object.values(pocketRuleScripts(w)) : [];
-  return [...rules, depositScript(w)];
+  return [...spenderScripts(w), depositScript(w)];
 }
 
 /** Every script a transaction of this wallet may run: the wallet, its floor and its delegated scripts. */
@@ -221,11 +270,14 @@ const entry = (script: PlutusScript, data: DelegatedScript["data"]): DelegatedSc
 /** The wallet's datum when it is created. */
 export function initialDatum(w: WalletPlan): WalletDatum {
   const spenders = isPocket(w)
-    ? (({ dailyCap, brake }) => [
+    ? (({ feeCap, dailyCap, suppliers, brake, paymentFee }) => [
+        entry(feeCap, 0),
         entry(dailyCap, capStateToData(INITIAL_CAP_STATE)),
+        entry(suppliers, suppliersToData(pocketSupplierList(w))),
         entry(brake, BRAKE_DATA),
+        entry(paymentFee, feeStateToData(INITIAL_FEE_STATE)),
       ])(pocketRuleScripts(w))
-    : [];
+    : [entry(feeCap(w), 0)];
   return { spenders, depositors: [entry(depositScript(w), 0)] };
 }
 

@@ -65,16 +65,17 @@ Kaja adds three rules and reuses everything else:
 | `smart_wallet` (safe and pockets) | contracts-library, precompiled in `@contracts-library/meshjs` | **In use**: Kaja's builders mint the safe and a pocket, deposit into a pocket and spend from it (devnet end-to-end test) |
 | `settings` (wallet floors), `settings_typed` (pause flag) | contracts-library | **In use**: each wallet's floor is launched in the transaction that mints it; the pause flag is launched by the scaffold's off-chain code and read by `brake` |
 | `asset_deposit_allow_list` | contracts-library | **In use**: every wallet's only depositor, allowing ADA and the stablecoin |
-| `fee_cap`, `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
+| `fee_cap` | contracts-library | **In use**: on the safe and on every pocket, with a 5 ADA bound |
+| `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
 | `lib/protocol_settings.ak` (`ProtocolSettings { pause_protocol }`) | cardano-init scaffold | In use by `brake` |
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
-| **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**; not yet installed in pockets by the off-chain builders |
-| **R5 `payment_fee`** | Kaja, `on-chain/validators/kaja/payment_fee.ak` | **Implemented and tested**; not yet installed in pockets by the off-chain builders, and its deployment values are not set |
+| **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**, installed in every pocket |
+| **R5 `payment_fee`** | Kaja, `on-chain/validators/kaja/payment_fee.ak` | **Implemented and tested**, installed in every pocket; its deployment values are not set |
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
-| **Off-chain: create the safe and a pocket, deposit into a pocket, pay from a pocket** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
-| Other off-chain actions, web app, preprod deployment | Kaja | Not built |
+| **Off-chain: launch the fee rate; create the safe and a pocket with all its rules; deposit; top up a pocket from the safe; pay from a pocket (settling the fee); pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
+| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the fee rate), web app, preprod deployment | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
 ## 3. Who uses this, and who pays
@@ -457,6 +458,9 @@ address in the supplier list when they create a pocket. An owner who removes
 it can still settle (the owner's approval lifts R2), but the manager's
 payments stop once the debt reaches the threshold.
 
+**With R1.** What a payment settles leaves the pocket, so the daily cap
+counts it like the payment.
+
 **What the rule does not do.** It does not stop the owner from removing it
 (`UpdatePermissions`) or closing the pocket; a debt below the threshold is
 then never paid. The protocol cannot take anything: it only receives what a
@@ -464,17 +468,17 @@ payment settles.
 
 ## 8. Transactions
 
-Builders exist for creating the safe and a pocket, depositing into a pocket,
-and paying from a pocket (`off-chain/src/kaja/`); the others are planned. The
-table states which contracts each action touches and who must approve it.
+Builders exist (`off-chain/src/kaja/`) for every action below except
+scheduled payments, changing a manager and changing a rule. The table states
+which contracts each action touches and who must approve it.
 
 | Action | Contracts | Approval |
 |---|---|---|
 | Create the safe / a pocket | Publish the wallet's scripts to `script_store` (one or two transactions); then `settings` launch and `smart_wallet` `Mint`, registering every delegated script, in one transaction | Owner |
 | Deposit into the safe | `smart_wallet` `Deposit`; `asset_deposit_allow_list` | Anyone |
 | Top up a pocket | Safe `Spend` and pocket `Deposit` in one transaction | Owner |
-| Pay a supplier from a pocket | Pocket `Spend`; all four `spenders`; reference inputs: pocket floor, pause Settings | Manager |
-| Pay anything from a pocket, or beyond its limits | Pocket `Spend`; all four `spenders` | Owner |
+| Pay a supplier from a pocket | Pocket `Spend`; all five `spenders`; reference inputs: pocket floor, pause Settings, fee rate Settings. Settles the fee when it reaches the threshold | Manager |
+| Pay anything from a pocket, or beyond its limits | Pocket `Spend`; all five `spenders`; the fee applies | Owner |
 | Pay from the safe | Safe `Spend`; `fee_cap` | Owner (or M-of-N partners) |
 | Scheduled payment (suppliers, rent, wages) | Safe `Spend` into library `linear_vesting`; the payee claims on the due date | Owner; then the payee |
 | Pause | Pause Settings `Propose` (binds at once), then `Apply` | Owner |
@@ -483,6 +487,8 @@ table states which contracts each action touches and who must approve it.
 | Change a pocket's manager | Pocket floor `Propose`, wait, `Apply` | Owner |
 | Change a pocket's rules | Pocket `UpdatePermissions`, registering and unregistering scripts | Owner |
 | Close a pocket | Pocket `Close`: burns the NFT, unregisters every script, releases the funds | Owner |
+| Take back the reference scripts' ADA | `script_store` spend of the closed pocket's reference outputs | Owner |
+| Launch or change the fee rate | Rate Settings launch; later `Propose`, wait the apply delay, `Apply` | Protocol operator |
 
 Notes that bind the off-chain code:
 
@@ -496,16 +502,26 @@ Notes that bind the off-chain code:
 - **Costs on a real network.** Every action pays the transaction fee; a wallet
   UTxO holds the minimum ADA its size requires; each delegated script holds a
   stake-registration deposit until its pocket is closed. A manager's payment
-  runs the wallet and four delegated scripts in one transaction, which has to
-  fit the per-transaction execution budget. Measured on the Yaci DevKit devnet, with
-  its default protocol parameters (preprod figures come with the deployment): creating a pocket with
-  its two rules cost the owner 88.92 ADA, of which 78.25 ADA sit in the five
-  reference-script outputs (the owner's, recoverable), 1.53 ADA in the pocket
-  UTxO, and the rest in stake deposits (refunded on close), the floor Settings
-  UTxO and fees. A manager's payment within the cap, over four runs: 1,010
-  bytes, a fee of 0.48 to 0.50 ADA, 1.28 to 1.46 M memory units and 0.42 to
-  0.49 G CPU steps (each run creates its own pocket, with its own script
-  hashes and dates in the state).
+  runs the wallet and five delegated scripts in one transaction, which has to
+  fit the per-transaction execution budget. Measured on the Yaci DevKit
+  devnet, with its default protocol parameters (preprod figures come with the
+  deployment), for a pocket with all five rules: creating it cost the owner
+  136.31 ADA, of which 117.75 ADA sit in its eight reference-script outputs;
+  after closing it the owner took 117.16 ADA of those back in one
+  transaction (the rest is that transaction's fee). A manager's payment:
+  1,571 bytes, a fee of 0.77 ADA, 2.94 M memory units and 1.00 G CPU steps,
+  about a fifth of the per-transaction limits. With the wallet and two rules
+  (H4) the same payment took 1,010 bytes and 0.48 to 0.50 ADA.
+- **The pocket's UTxO carries ADA for its largest datum.** A spend cannot add
+  value to a wallet, so the first deposit adds the minimum ADA for the largest
+  datum the pocket can come to hold (a full supplier list, the largest cap and
+  fee states), whatever the owner later writes.
+- **The daily cap counts the fee.** What a payment settles to the protocol
+  leaves the pocket, so R1 counts it like the payment itself; the builder
+  checks the two together against what is left today.
+- **The safe and every pocket run `fee_cap`** with a bound of 5 ADA, well
+  above what these transactions pay (a top-up runs both wallets and pays
+  about 2 ADA, most of it for the size of the reference scripts it uses).
 - **Every wallet transaction uses the reference scripts.** The builders look
   them up by script hash among the store outputs whose datum names the
   owner, and refuse to create a wallet whose scripts are not all published.
@@ -632,8 +648,8 @@ have no tests yet.
 | K10 | `payment_fee` | `withdraw_rejects_a_rate_under_a_forged_policy`, `withdraw_rejects_a_spend_without_the_rate`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | R4, the test token | `tusd` | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
-| K2, K4, K11 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet): a payment within the cap is accepted and counted, one beyond it is refused by the validators, the rest of the day's budget still goes through |
-| K1, K8, K9 | | None yet |
+| K2, K3, K4, K8, K11, K12 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet): a top-up from the safe in one transaction; a payment within the cap is accepted and counted, with its fee; one beyond the cap is refused by the cap's script; one to an unlisted address by the suppliers' script; while a pause is proposed, and while it is in force with only a release proposed, by the brake's; the payment that reaches the fee threshold settles it to the protocol and is counted against the cap; the owner edits the list and pays past the cap, and pays the fee; the owner closes the pocket, takes what is left, and takes back the reference scripts' ADA |
+| K1, K9 | | None yet |
 
 ### How the tests are checked
 
@@ -784,12 +800,7 @@ the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
   but not remove the UTxO. The apply delay, which is the notice period, is
   not validated on chain (smart-wallet spec §8 notes the same for every
   Settings instance): the deployment sets it and publishes it.
-- **The transaction fee is not bounded yet.** R2 lets a pocket's ADA go to the fee, and
-  `fee_cap` is not wired yet (§2). A manager could burn a pocket's ADA as an
-  oversized fee: the ADA is destroyed, not taken, and the tokens are not
-  affected.
-- **Not yet covered.** K1, K8 and K9 are stated but not enforced or tested
-  until the transaction builders for them exist (§2).
+- **Not yet covered.** K1 and K9 are stated but not tested on their own yet.
 - **Not applicable.** `cheap-spam` (no shared open state: one pocket per
   manager, the safe only the owner moves), `hash-grinding` (no attacker-chosen
   hashes) and `signature-domain-separation` (no off-chain signed messages).

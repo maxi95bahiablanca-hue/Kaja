@@ -10,7 +10,11 @@ import {
   DAY_UTC_MINUS_3,
   dailyCapScript,
   type DailyCapParams,
+  feeFor,
+  MAX_SUPPLIERS,
+  PER_MILLION,
   periodEndAt,
+  suppliersToData,
   scriptHashOf,
   tusdAsset,
 } from "./scripts.js";
@@ -78,5 +82,41 @@ describe("browser safety", () => {
     for (const name of imports) {
       expect(name).not.toMatch(/^node:|^(fs|path|os|process|child_process)$|^dotenv$|\/node\.js$/);
     }
+  });
+});
+
+describe("feeFor", () => {
+  // Test values only: 1 % (10,000 ppm), settled from 0.5 tUSD.
+  const rate = 10_000n;
+  const threshold = 500_000n;
+
+  it("accrues the exact fee, in millionths, below the threshold", () => {
+    expect(feeFor({ owed: 0n }, 1n, rate, threshold)).toEqual({ settle: 0n, owed: 10_000n });
+    expect(feeFor({ owed: 0n }, 30_000_000n, rate, threshold)).toEqual({
+      settle: 0n,
+      owed: 300_000n * PER_MILLION,
+    });
+  });
+
+  it("settles every whole unit owed once the threshold is reached, and keeps the rest", () => {
+    const owed = 499_999n * PER_MILLION + 123n;
+    expect(feeFor({ owed }, 100n, rate, threshold)).toEqual({ settle: 500_000n, owed: 123n });
+  });
+
+  it("does not settle one millionth below the threshold", () => {
+    const owed = threshold * PER_MILLION - 1n - 100n * rate;
+    expect(feeFor({ owed }, 100n, rate, threshold).settle).toBe(0n);
+  });
+});
+
+describe("suppliersToData", () => {
+  const address = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
+
+  it("encodes up to the rule's maximum", () => {
+    expect(suppliersToData(Array(MAX_SUPPLIERS).fill(address))).toHaveLength(MAX_SUPPLIERS);
+  });
+
+  it("refuses one supplier more", () => {
+    expect(() => suppliersToData(Array(MAX_SUPPLIERS + 1).fill(address))).toThrow();
   });
 });

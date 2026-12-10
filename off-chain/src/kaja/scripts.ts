@@ -9,7 +9,7 @@ import {
   resolveScriptHash,
   stringToHex,
 } from "@meshsdk/core";
-import { type Credential, credentialToData } from "@contracts-library/meshjs";
+import { addressToData, type Credential, credentialToData } from "@contracts-library/meshjs";
 
 import { type Blueprint, bundledBlueprint, findValidator, LANGUAGE_VERSION } from "../contract.js";
 
@@ -133,4 +133,84 @@ export const INITIAL_CAP_STATE: CapState = { periodEnd: 0, spent: 0n };
  */
 export function periodEndAt(time: number, periodLength: number, periodOffset: number): number {
   return (Math.floor((time - periodOffset) / periodLength) + 1) * periodLength + periodOffset;
+}
+
+// ------------------------------------------------------ suppliers_only (R2)
+
+/** The most suppliers a pocket lists (the rule's `max_suppliers`). */
+export const MAX_SUPPLIERS = 20;
+
+export type SuppliersParams = { wallet: WalletRef; owner: Credential };
+
+export function suppliersScript(p: SuppliersParams): PlutusScript {
+  return parameterised("kaja/suppliers_only.suppliers_only.withdraw", [
+    ...walletParams(p.wallet),
+    credentialToData(p.owner),
+  ]);
+}
+
+/** The rule's state: the supplier addresses (bech32), in order. */
+export function suppliersToData(addresses: string[]): Data {
+  if (addresses.length > MAX_SUPPLIERS) {
+    throw new Error(`A pocket lists at most ${MAX_SUPPLIERS} suppliers`);
+  }
+  return addresses.map(addressToData);
+}
+
+// --------------------------------------------------------- payment_fee (R5)
+
+/** The rate's unit: parts per million. */
+export const PER_MILLION = 1_000_000n;
+
+/**
+ * The protocol's fee terms a pocket installs. The values are set when the
+ * protocol is deployed; nothing here chooses them.
+ */
+export type FeeTerms = {
+  /** The Settings instance whose value is the rate, in parts per million. */
+  rateSettings: SettingsNft;
+  /** The highest rate the pocket's rule accepts. */
+  maxRate: bigint;
+  /** How much a pocket may owe, in the asset's smallest unit, before a payment settles it. */
+  threshold: bigint;
+  /** Where the fee is paid (bech32). */
+  protocolAddress: string;
+};
+
+export type PaymentFeeParams = { wallet: WalletRef; asset: AssetId; terms: FeeTerms };
+
+export function paymentFeeScript(p: PaymentFeeParams): PlutusScript {
+  return parameterised("kaja/payment_fee.payment_fee.withdraw", [
+    ...walletParams(p.wallet),
+    p.asset.policyId,
+    p.asset.assetName,
+    p.terms.rateSettings.policyId,
+    p.terms.rateSettings.tokenName,
+    p.terms.maxRate,
+    p.terms.threshold,
+    addressToData(p.terms.protocolAddress),
+  ]);
+}
+
+/** What a pocket owes the protocol, in millionths of the asset's smallest unit. */
+export type FeeState = { owed: bigint };
+
+export const feeStateToData = (s: FeeState): Data => mConStr0([s.owed]);
+
+export const INITIAL_FEE_STATE: FeeState = { owed: 0n };
+
+/**
+ * The fee side of a payment of `amount` at `rate`: what it settles (whole
+ * units, everything owed once the threshold is reached) and the debt left.
+ */
+export function feeFor(
+  state: FeeState,
+  amount: bigint,
+  rate: bigint,
+  threshold: bigint,
+): { settle: bigint; owed: bigint } {
+  const accrued = state.owed + amount * rate;
+  if (accrued < threshold * PER_MILLION) return { settle: 0n, owed: accrued };
+  const settle = accrued / PER_MILLION;
+  return { settle, owed: accrued - settle * PER_MILLION };
 }
