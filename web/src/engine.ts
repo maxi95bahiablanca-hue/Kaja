@@ -51,7 +51,8 @@ const TUSD = 1_000_000n;
 const TUSD_UNIT = unitOf(tusdAsset());
 const MANAGER_KEY = "kaja.demo-manager.v1";
 
-export type Progress = (line: { text: string; tx?: string }) => void;
+/** What a step is doing: `what` is an operation's English label (the page translates it). */
+export type Progress = (line: { what: string; phase: "approve" | "checking" | "waiting" | "done"; tx?: string }) => void;
 type Provider = ReturnType<typeof makeProvider>;
 type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<number> }> };
 
@@ -124,7 +125,7 @@ export class Kaja {
   /** Connect a CIP-30 wallet; refuses one that is not on a test network. */
   static async connect(cip30: Cip30, providerKey: string): Promise<Kaja> {
     const wallet = await cip30.enable();
-    if ((await wallet.getNetworkId()) !== 0) throw new Error("Switch the wallet to the preprod test network, then connect again.");
+    if ((await wallet.getNetworkId()) !== 0) throw Object.assign(new Error("Wrong network"), { kajaCode: "wrongNetwork" });
     const provider = makeProvider(providerKey);
     const { changeAddress } = await new TxBuilder({ network: NETWORK, provider }).readPayer(wallet);
     return new Kaja(provider, wallet, changeAddress);
@@ -141,22 +142,22 @@ export class Kaja {
 
   /** Sign (in the connected wallet, or with the demo manager's key), submit, and wait for the chain. */
   private async send(what: string, built: BuiltTx, progress: Progress): Promise<string> {
-    progress({ text: `${what}: approve in your wallet…` });
+    progress({ what, phase: "approve" });
     await built.sign();
     try {
       await built.submit();
     } catch (error) {
       // A submission can fail on the way back after the node took it.
-      progress({ text: `${what}: checking whether it went through…` });
+      progress({ what, phase: "checking" });
       try {
         await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: 120_000 });
       } catch {
         throw error;
       }
     }
-    progress({ text: `${what}: waiting for a block…`, tx: built.txHash });
+    progress({ what, phase: "waiting", tx: built.txHash });
     await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
-    progress({ text: `${what}: done`, tx: built.txHash });
+    progress({ what, phase: "done", tx: built.txHash });
     return built.txHash;
   }
 
@@ -318,7 +319,7 @@ export class Kaja {
       checkCap: false,
       checkSupplier: false,
     });
-    await this.send(`${as === "owner" ? "Owner" : "Manager"} pays ${Number(amount) / 1e6} tUSD`, built, progress);
+    await this.send(as === "owner" ? "Owner pays" : "Manager pays", built, progress);
   }
 
   private brake(shop: ShopFile) {

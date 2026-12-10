@@ -74,11 +74,14 @@ Hosted frontend: https://kaja.metaboss.com.ar
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
 ```
 
-A one-page app for preprod: what Kaja is, a scroll-driven view of the safe
-opening, and a **guided tour** in which a visitor with one browser wallet
-(Lace or Eternl on preprod, tADA from the
+A one-page site, in Spanish (Argentina) and English, following the browser's
+language with an ES/EN switch (and marked so browsers do not machine-translate
+it). It says first what Kaja is, for whom and what it costs, then shows the
+safe opening as it moves up the screen (the page always scrolls freely), and
+ends with a **guided trial**: a visitor with one browser wallet (Lace or
+Eternl on preprod, test ADA from the
 [faucet](https://docs.cardano.org/cardano-testnets/tools/faucet)) runs a shop
-end to end: get test tUSD, create the shop, fill the manager's pocket, pay as
+end to end. Get test tUSD, open the safe, fill the manager's pocket, pay as
 the manager, see the chain refuse an overspend and a payment under the brake,
 and close the pocket. The manager is a key the app makes in the browser, so
 one wallet is enough; a real manager can open the shop file the owner
@@ -132,28 +135,30 @@ app uses it. Without `VITE_KOIOS_URL` the app falls back to Koios' public
 endpoint, and visitors then need their own provider key.
 
 **Measured** with Lighthouse 12 (mobile preset, headless Chrome, `vite preview`
-of the static build): Performance 100, Accessibility 100, Best practices 100,
-SEO 100; first contentful paint 1.2 s, largest contentful paint 1.4 s, total
-blocking time 0 ms, 101 KiB transferred. The initial JavaScript is 54 KB
-gzipped; Mesh and the off-chain library (about 1.8 MB gzipped) load when a
-wallet connects, and the hero's 73 frames (712 KB) load when the visitor
-starts scrolling.
+of the static build), in both languages: Performance 100, Accessibility 100,
+Best practices 100, SEO 100; first contentful paint 1.2 s, largest contentful
+paint 1.3 s, total blocking time 0 ms, 106 KiB transferred. The initial
+JavaScript is 59 KB gzipped; Mesh and the off-chain library (about 1.8 MB
+gzipped) load when a wallet connects, and the safe's 73 frames (712 KB) when
+it comes near the screen. Scrolling was checked with a mouse wheel and with
+simulated touch: the page moves at every step and the safe closes again on
+the way up.
 
 Hero animation generated with Grok (xAI) by the team.
 
-Screens at 360, 390 and 1280 pixels wide (static build, headless Chrome; no
-horizontal scrolling at any of them). The tour screens are from the run on
-preprod.
+Screens at 360, 390 and 1280 pixels wide, Spanish and English (static build,
+headless Chrome; no horizontal scrolling at any of them). The trial screens are
+from a run on preprod with no provider key.
 
 <p>
-<img src="docs/screenshots/w360-top.webp" width="180" alt="The page at 360 px: headline and the two calls to action" />
-<img src="docs/screenshots/w390-safe-50.webp" width="180" alt="At 390 px, halfway down: the safe opening, with a caption" />
-<img src="docs/screenshots/w390-tour-refused.webp" width="180" alt="The tour at 390 px: the chain refuses the manager's overspend" />
-<img src="docs/screenshots/w390-tour-done.webp" width="180" alt="The tour at 390 px, finished" />
+<img src="docs/screenshots/es-w360-hero.webp" width="180" alt="La portada a 360 px: qué es Kaja y para quién" />
+<img src="docs/screenshots/es-w390-how-open.webp" width="180" alt="A 390 px: la caja abierta, con sus leyendas" />
+<img src="docs/screenshots/es-w390-price.webp" width="180" alt="A 390 px: el precio, 1 % por pago" />
+<img src="docs/screenshots/es-w390-trial-refused.webp" width="180" alt="La prueba a 390 px: la cadena rechaza el gasto de más" />
 </p>
 <p>
-<img src="docs/screenshots/w1280-safe-100.webp" width="420" alt="At 1280 px: the safe opened in layers, with captions" />
-<img src="docs/screenshots/w1280-tour.webp" width="420" alt="At 1280 px: the guided tour before connecting a wallet" />
+<img src="docs/screenshots/en-w1280-hero.webp" width="420" alt="At 1280 px: what Kaja is, with the opened safe" />
+<img src="docs/screenshots/en-w1280-trial.webp" width="420" alt="At 1280 px: the guided trial before connecting a wallet" />
 </p>
 
 ## Preprod deployment

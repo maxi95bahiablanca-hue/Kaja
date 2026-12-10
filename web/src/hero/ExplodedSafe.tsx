@@ -1,50 +1,41 @@
-// The hero: Kaja's safe opening as the page scrolls. Scrolling down opens it
-// in layers (the lid, the owner's safe, the tUSD, the managers' pockets with
-// their cap lights); scrolling up closes it again.
+// Kaja's safe opening as it moves up the screen. The page always scrolls
+// freely: nothing is pinned. The safe's position in the viewport sets the
+// progress (closed while it enters from the bottom, open by the time it
+// reaches the upper part of the screen; scrolling back closes it).
 //
-// One requestAnimationFrame callback per scroll reads the position and sets
-// a progress value (0 to 1). With the frame sequence (./config) a canvas
-// draws the matching frame: the first frame shows at once as a poster, the
-// rest load after the first paint. Without it, or if the frames fail to
-// load, SVG layers move by transform and opacity, driven by the CSS variable
-// --p. Nothing here forces layout. With reduced motion the opened safe stays
-// still.
+// One requestAnimationFrame callback per scroll reads that position. With
+// the frame sequence (./config) a canvas draws the matching frame; the first
+// frame is the image until the others load, which they do when the safe
+// comes near the screen. Without frames, or if they fail, SVG layers move by
+// transform and opacity through the CSS variable --p. Nothing here forces
+// layout. With reduced motion the opened safe stays still.
 import { useEffect, useRef, useState } from "react";
 
 import { HERO_FRAMES } from "./config";
-
-const CAPTIONS = [
-  { at: 0.25, text: "The owner's safe: only the owner moves it" },
-  { at: 0.5, text: "tUSD, a stablecoin, is the shop's money" },
-  { at: 0.75, text: "Each manager gets a pocket with a daily cap" },
-];
 
 function reducedMotion() {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function ExplodedSafe() {
-  const track = useRef<HTMLElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
+export function ExplodedSafe({ captions, alt }: { captions: string[]; alt: string }) {
+  const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const frames = useRef<HTMLImageElement[]>([]);
-  const progress = useRef(0);
   const [mode, setMode] = useState<"frames" | "svg">(HERO_FRAMES ? "frames" : "svg");
   const [ready, setReady] = useState(false);
   const [still] = useState(reducedMotion);
 
-  // Draw the frame (or set --p) for the current scroll position.
   useEffect(() => {
     let raf = 0;
     const paint = () => {
       raf = 0;
-      const el = track.current;
-      if (!el || !stage.current) return;
+      const el = box.current;
+      if (!el) return;
       const rect = el.getBoundingClientRect();
-      const span = rect.height - window.innerHeight;
-      const p = still || span <= 0 ? 1 : Math.min(1, Math.max(0, -rect.top / span));
-      progress.current = p;
-      stage.current.style.setProperty("--p", p.toFixed(4));
+      const vh = window.innerHeight;
+      // 0 when the safe's top is at 90 % of the screen, 1 when it is at 15 %.
+      const p = still ? 1 : Math.min(1, Math.max(0, (vh * 0.9 - rect.top) / (vh * 0.75)));
+      el.style.setProperty("--p", p.toFixed(4));
       if (mode === "frames" && ready && HERO_FRAMES && canvas.current) {
         const img = frames.current[Math.round(p * (HERO_FRAMES.count - 1))];
         const ctx = canvas.current.getContext("2d");
@@ -64,83 +55,68 @@ export function ExplodedSafe() {
     };
   }, [mode, ready, still]);
 
-  // Load the frames once the visitor starts scrolling (never for reduced
-  // motion): a visitor who does not scroll downloads one frame, not 73.
+  // Load the frames when the safe comes within a screen of view.
   useEffect(() => {
-    if (mode !== "frames" || still || !HERO_FRAMES) return;
+    if (mode !== "frames" || still || !HERO_FRAMES || !box.current) return;
     const seq = HERO_FRAMES;
-    const start = () => {
-      let loaded = 0;
-      frames.current = Array.from({ length: seq.count }, (_, i) => {
-        const img = new Image();
-        img.decoding = "async";
-        img.onload = () => {
-          loaded += 1;
-          if (loaded === seq.count) setReady(true);
-        };
-        img.onerror = () => {
-          if (i === 0) setMode("svg");
-        };
-        img.src = seq.url(i);
-        return img;
-      });
-    };
-    let started = false;
-    const go = () => {
-      if (started) return;
-      started = true;
-      events.forEach((e) => window.removeEventListener(e, go));
-      start();
-    };
-    const events = ["scroll", "wheel", "touchstart", "keydown"] as const;
-    events.forEach((e) => window.addEventListener(e, go, { passive: true, once: true }));
-    if (window.scrollY > 0) go();
-    return () => events.forEach((e) => window.removeEventListener(e, go));
+    const watch = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        watch.disconnect();
+        let loaded = 0;
+        frames.current = Array.from({ length: seq.count }, (_, i) => {
+          const img = new Image();
+          img.decoding = "async";
+          img.onload = () => {
+            loaded += 1;
+            if (loaded === seq.count) setReady(true);
+          };
+          img.onerror = () => {
+            if (i === 0) setMode("svg");
+          };
+          img.src = seq.url(i);
+          return img;
+        });
+      },
+      { rootMargin: "100% 0px" },
+    );
+    watch.observe(box.current);
+    return () => watch.disconnect();
   }, [mode, still]);
 
-  const poster = HERO_FRAMES ? HERO_FRAMES.url(still ? HERO_FRAMES.count - 1 : 0) : "";
-
   return (
-    <section ref={track} className="safe-track" aria-label="Kaja's safe, opened in layers as you scroll">
-      <div ref={stage} className="safe-stage">
-        {mode === "frames" && HERO_FRAMES ? (
-          <div className="frames" style={{ aspectRatio: `${HERO_FRAMES.width} / ${HERO_FRAMES.height}` }}>
-            <img
-              className="poster"
-              src={poster}
-              width={HERO_FRAMES.width}
-              height={HERO_FRAMES.height}
-              alt="Kaja's safe: a lid, the owner's safe, tUSD coins and three managers' pockets with cap lights"
-              fetchPriority="high"
-              onError={() => setMode("svg")}
-            />
-            <canvas
-              ref={canvas}
-              className={`frame-canvas ${ready ? "on" : ""}`}
-              width={HERO_FRAMES.width}
-              height={HERO_FRAMES.height}
-              aria-hidden="true"
-            />
-          </div>
-        ) : (
-          <SafeLayers />
-        )}
-        <ol className="captions" aria-hidden="true">
-          {CAPTIONS.map((c, i) => (
-            <li key={c.text} style={{ ["--at" as string]: c.at, ["--i" as string]: i }}>
-              {c.text}
-            </li>
-          ))}
-        </ol>
-      </div>
-    </section>
+    <div ref={box} className="safe-box">
+      {mode === "frames" && HERO_FRAMES ? (
+        <div className="frames" style={{ aspectRatio: `${HERO_FRAMES.width} / ${HERO_FRAMES.height}` }}>
+          <img
+            src={HERO_FRAMES.url(still ? HERO_FRAMES.count - 1 : 0)}
+            width={HERO_FRAMES.width}
+            height={HERO_FRAMES.height}
+            alt={alt}
+            loading="lazy"
+            decoding="async"
+            onError={() => setMode("svg")}
+          />
+          <canvas ref={canvas} className={ready ? "on" : ""} width={HERO_FRAMES.width} height={HERO_FRAMES.height} aria-hidden="true" />
+        </div>
+      ) : (
+        <SafeLayers alt={alt} />
+      )}
+      <ol className="captions" aria-hidden="true">
+        {captions.map((text, i) => (
+          <li key={text} style={{ ["--at" as string]: 0.2 + i * 0.25 }}>
+            {text}
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 
 /** The SVG version: each layer's offset is a multiple of --p (see styles.css). */
-function SafeLayers() {
+function SafeLayers({ alt }: { alt: string }) {
   return (
-    <div className="safe" role="img" aria-label="Kaja's safe opened in layers: the lid, the owner's safe, managers' pockets with daily caps, tUSD coins and the brake">
+    <div className="safe" role="img" aria-label={alt}>
       <svg className="layer base" viewBox="0 0 400 400" aria-hidden="true">
         <rect x="70" y="190" width="260" height="150" rx="18" fill="#2B2F3D" />
         <rect x="88" y="208" width="224" height="114" rx="12" fill="#363B4D" />
