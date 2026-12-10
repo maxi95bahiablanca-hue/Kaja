@@ -68,6 +68,8 @@ describes how the components fit together.
 
 ## Web app
 
+Hosted frontend: https://kaja.pages.dev
+
 ```bash
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
 ```
@@ -95,6 +97,14 @@ Koios instance).
 ```bash
 just build          # or the app alone: just -f web/Justfile build
 # output: web/dist/  (index.html, assets/, hero/; no server code, no secrets)
+```
+
+A host that has only Node 22 (no Aiken, no `just`) builds it from the
+committed blueprint, with no environment variables (the network is preprod
+and the provider Koios unless a visitor gives a key):
+
+```bash
+cd off-chain && npm ci && npm run build && cd ../web && npm ci && npm run build   # output: web/dist
 ```
 
 **Measured** with Lighthouse 12 (mobile preset, headless Chrome, `vite preview`
