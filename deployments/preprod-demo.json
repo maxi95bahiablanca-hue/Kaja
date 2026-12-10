@@ -1,0 +1,222 @@
+{
+  "network": "preprod",
+  "startedAt": "2026-12-10T15:57:55.679Z",
+  "steps": [
+    {
+      "step": "Owner mints 1,000 tUSD from the test faucet",
+      "tx": "6e0058ba41d36adc4e9ef9fb307824caf662ff55b4fe4b5f51f351e1c32586da",
+      "fee": "190994"
+    },
+    {
+      "step": "Owner launches the shop's pause flag (library Settings)",
+      "tx": "e792f1e27ad9e137e680347a392e9a310246759ef51a6653a33a941cb2f0c856",
+      "fee": "313537"
+    },
+    {
+      "step": "Owner splits off ADA-only UTxOs (a wallet seed and collateral)",
+      "tx": "c1ca79a1cc8107774e527224083ed7ef68cbb194992e4a4c439cd790bb644b6d",
+      "fee": "173069"
+    },
+    {
+      "step": "Owner publishes the safe's scripts as reference scripts",
+      "tx": "82e83647c418354d8f84736a4dc9128e33fa818d624588b0d9f42e084402021d",
+      "fee": "633397"
+    },
+    {
+      "step": "Owner publishes the safe's scripts as reference scripts",
+      "tx": "523782f379979a6af6e3bdf04f369f4821a3ddbe95eb94effeffe180e4609104",
+      "fee": "286677"
+    },
+    {
+      "step": "Owner creates the safe (smart wallet, signer Settings, rules registered)",
+      "tx": "1d55346cbbdc6551fd5278011c7e03fd77e3844bf2f071ebf58cbf76d2770c14",
+      "fee": "447661"
+    },
+    {
+      "step": "Owner deposits 500 tUSD into the safe",
+      "tx": "841828bf4c888af7a63017f95b605e1791de2a74d530b594fb497de5a72f2a82",
+      "fee": "387116"
+    },
+    {
+      "step": "Owner splits off ADA-only UTxOs (a wallet seed and collateral)",
+      "tx": "485e29aedc26cbd63070cab09cef236c142577011a7f243cc2622be4a2e2ba09",
+      "fee": "173069"
+    },
+    {
+      "step": "Owner publishes the pocket's scripts as reference scripts",
+      "tx": "725177f89316a317764b21984187b3ee4956df732dad0b41916a89f0335b3843",
+      "fee": "633397"
+    },
+    {
+      "step": "Owner publishes the pocket's scripts as reference scripts",
+      "tx": "c4c0bb67ec8347a433fe1d6a27139eb5a22374d2be64be0f38ad43192ea31f0a",
+      "fee": "581037"
+    },
+    {
+      "step": "Owner publishes the pocket's scripts as reference scripts",
+      "tx": "ebf105e18b63dafb31d3364b4135f6d97fec9d72bd5cc1ab1816f4eb80f6d338",
+      "fee": "434473"
+    },
+    {
+      "step": "Owner creates the pocket (smart wallet, signer Settings, rules registered)",
+      "tx": "4319abfc8244d27038933755d4672e529385ad134cb5eb5d58adb9ec86a18277",
+      "fee": "758547"
+    },
+    {
+      "step": "Owner tops up the pocket with 100 tUSD from the safe, in one transaction",
+      "tx": "3aec9335dcb2d2e613c146381beb5950664133325d3d577e96114069b3ebeaed",
+      "fee": "633673"
+    },
+    {
+      "step": "Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap; 1 % fee accrues)",
+      "tx": "d70371ce1febeaac8b7ce16da6f8a09e32941997ea423a91f3a92a5db82283a9",
+      "fee": "785201"
+    },
+    {
+      "step": "Manager tries 30 tUSD more the same day",
+      "refusedBy": "daily_cap_token",
+      "error": "withdrawal: script evaluation failed: Reward[4] failed: Error evaluated"
+    },
+    {
+      "step": "Manager tries to pay 5 tUSD to an unlisted address",
+      "refusedBy": "suppliers_only",
+      "error": "withdrawal: script evaluation failed: Reward[2] failed: Error evaluated"
+    },
+    {
+      "step": "Owner pulls the brake (pause proposed: binds at once)",
+      "tx": "e84f5f31c5e113171e16e8776c1ad1c2a35dde4deedbe2ad3ae8ace46a38fe89",
+      "fee": "316533"
+    },
+    {
+      "step": "Manager tries to pay 19 tUSD while the pause is proposed",
+      "refusedBy": "brake",
+      "error": "withdrawal: script evaluation failed: Reward[3] failed: Error evaluated"
+    },
+    {
+      "step": "Owner applies the pause",
+      "tx": "8c3e8b3177f610c21b07c52fd8b8d264ba9699e980df6f2a0b4990522669444c",
+      "fee": "313574"
+    },
+    {
+      "step": "Owner proposes the release",
+      "tx": "42f51cf26869fa5c690b6c91e995394bca30c5f6e42cfa0aa447502bd348ed56",
+      "fee": "316123"
+    },
+    {
+      "step": "Manager tries to pay 19 tUSD while only the release is proposed",
+      "refusedBy": "brake",
+      "error": "withdrawal: script evaluation failed: Reward[3] failed: Error evaluated"
+    },
+    {
+      "step": "Owner applies the release",
+      "tx": "19961147c1d3308904792fca82aaa0331131bc9033105f8df7b5a77e383cb3c6",
+      "fee": "313574"
+    },
+    {
+      "step": "Manager pays the supplier 19 tUSD; the fee owed reaches the threshold and is settled to the protocol",
+      "tx": "a9fa10bfd75b144d0d34bd0b50e68d226e21e10df108b530e4d16812ae391763",
+      "fee": "782931"
+    },
+    {
+      "step": "Owner adds a supplier to the pocket's list",
+      "tx": "b7c63e8d4fb80c9543ab952a86892843ff2fa1a20f17db9f09b27cb9e90ddf86",
+      "fee": "738087"
+    },
+    {
+      "step": "Owner pays the new supplier 10 tUSD past the day's cap (the fee still accrues)",
+      "tx": "2c2567e4edb1ff3085f389ca33a12d4fc2a0a837ae78081728bebb28cafaa4cd",
+      "fee": "753179"
+    },
+    {
+      "step": "Owner closes the pocket and takes what is left",
+      "tx": "f09b2eaccbca415d58562e4d2ca3616e9097a107660d00f14e5496ad8a32399b",
+      "fee": "651434"
+    },
+    {
+      "step": "Owner takes back the ADA of the pocket's reference scripts",
+      "tx": "5d72bb8d41de7c95cb5f6b6714f66a459437d3b2bc66bf5e3a7897ef54f0cd33",
+      "fee": "597791"
+    }
+  ],
+  "shop": {
+    "ownerAddress": "addr_test1qpfjxatah8p2l6qy4mtqp3suchmq72rskgy8nde26r59d5muew5s8ngzqhjjy6sg7t08d9uztfry4l79zfcw426ex6ws2uvfje",
+    "managerAddress": "addr_test1qz822hx3enzrcc7tw6antqfethvdtasfalt9ta90mpa5f9tfgy996j5qmspc2v8629j6t0r6vj7cn0qrlmwv8vpuhypsxky3xe",
+    "supplierAddress": "addr_test1qz2cam3fzgatwae97vly74eked63yef3e8nnjpv9zaquqauw22ysl5qnxa2jmftuttjgkc2ehds0aygyetsjfre27y6q2kh2tv",
+    "safeAddress": "addr_test1wpeg39lxj3rh4yn7zkjaz3np09pcqva0z2ezme4vqqtp0tck05tx3",
+    "pocketAddress": "addr_test1wruhdnsfdez7c4h7t98sllk77qls7s835k5f7gn5xp8z7hcyeya70",
+    "pocketRules": {
+      "feeCap": "83ddaf01ae4ed9cc5f4281a47d7126b7815f5b0dfffc7bdd896b0e0c",
+      "dailyCap": "e6971d3f1f67086d730ac5777c7a0be7466caf185c515a1030ea97ff",
+      "suppliers": "cb075a44ddbc801d67777604320c69617e25559f53db6a3752fbfdd8",
+      "brake": "e051e43d5083ba832e62c8661a8678a9a39b528c361560f8f0605d57",
+      "paymentFee": "41da3a08835755dc2f59dc80e2c8604926cc36ae4ecc38830d6c6cf3"
+    },
+    "pauseSettingsPolicyId": "ef3f4f722a210c6d838fda73a328de557d266b6831f37e001bf777e4",
+    "safePlan": {
+      "seedUtxo": {
+        "txHash": "c1ca79a1cc8107774e527224083ed7ef68cbb194992e4a4c439cd790bb644b6d",
+        "outputIndex": 0
+      },
+      "walletTokenName": "6b616a612d73616665",
+      "ownerKeyHash": "5323757db9c2afe804aed600c61cc5f60f2870b20879b72ad0e856d3",
+      "floor": {
+        "seedUtxo": {
+          "txHash": "c1ca79a1cc8107774e527224083ed7ef68cbb194992e4a4c439cd790bb644b6d",
+          "outputIndex": 0
+        },
+        "authKeyHash": "5323757db9c2afe804aed600c61cc5f60f2870b20879b72ad0e856d3",
+        "applyDelay": 60000
+      },
+      "asset": {
+        "policyId": "0db30015a6ae2e0e98e7e972d820ae1332ac83a431f4299307489599",
+        "assetName": "74555344"
+      }
+    },
+    "pocketPlan": {
+      "seedUtxo": {
+        "txHash": "485e29aedc26cbd63070cab09cef236c142577011a7f243cc2622be4a2e2ba09",
+        "outputIndex": 0
+      },
+      "walletTokenName": "6b616a612d706f636b6574",
+      "ownerKeyHash": "5323757db9c2afe804aed600c61cc5f60f2870b20879b72ad0e856d3",
+      "floor": {
+        "seedUtxo": {
+          "txHash": "485e29aedc26cbd63070cab09cef236c142577011a7f243cc2622be4a2e2ba09",
+          "outputIndex": 0
+        },
+        "authKeyHash": "5323757db9c2afe804aed600c61cc5f60f2870b20879b72ad0e856d3",
+        "applyDelay": 60000
+      },
+      "asset": {
+        "policyId": "0db30015a6ae2e0e98e7e972d820ae1332ac83a431f4299307489599",
+        "assetName": "74555344"
+      },
+      "pocket": {
+        "managerKeyHash": "8ea55cd1ccc43c63cb76bb3581395dd8d5f609efd655f4afd87b4495",
+        "suppliers": [
+          "addr_test1qz2cam3fzgatwae97vly74eked63yef3e8nnjpv9zaquqauw22ysl5qnxa2jmftuttjgkc2ehds0aygyetsjfre27y6q2kh2tv"
+        ],
+        "fee": {
+          "rateSettings": {
+            "policyId": "128657ee199011b469283c9f82c82e2cddf1b0d62d04a9891bdb37f5",
+            "tokenName": "73657474696e6773"
+          },
+          "maxRate": "20000",
+          "threshold": "400000",
+          "protocolAddress": "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs"
+        },
+        "cap": "50000000",
+        "periodLength": 86400000,
+        "periodOffset": 10800000,
+        "pauseSettings": {
+          "policyId": "ef3f4f722a210c6d838fda73a328de557d266b6831f37e001bf777e4",
+          "tokenName": "73657474696e6773"
+        },
+        "pendingPauseTtl": 600000
+      }
+    }
+  },
+  "feeOwedAfterSettlement": "0",
+  "finishedAt": "2026-12-10T16:26:18.883Z",
+  "protocolReceivedTusd": "490000"
+}

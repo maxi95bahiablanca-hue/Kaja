@@ -10,6 +10,7 @@ import {
 } from "@meshsdk/core";
 
 import { GiftCardContract } from "./contract.js";
+import { blockfrostProvider } from "./kaja/providers.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
@@ -21,9 +22,28 @@ import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings
 const NETWORK_IDS = { preview: 0, preprod: 0, mainnet: 1 } as const;
 export type Network = keyof typeof NETWORK_IDS;
 
-// Demeter's Blockfrost-compatible API, authenticated by the key in the hostname.
-const demeterUrl = (network: Network, apiKey: string) =>
-  `https://${apiKey}.cardano-${network}.blockfrost-m1.demeter.run/api/v0`;
+/**
+ * A public network's Blockfrost-compatible API and its key, from the
+ * environment: DEMETER_API_KEY (Demeter) or BLOCKFROST_PROJECT_ID
+ * (blockfrost.io). The key travels in the `project_id` header, never in the
+ * URL, so it cannot leak through an error message that quotes a URL. Null
+ * when neither is set.
+ */
+export function publicProviderConfig(network: Network): ProviderConfig | null {
+  const demeter = (process.env.DEMETER_API_KEY ?? "").trim().replace(/^dmtr_/, "");
+  if (demeter) {
+    return {
+      kind: "blockfrost",
+      url: `https://cardano-${network}.blockfrost-m1.dmtr.host/api/v0`,
+      projectId: demeter,
+    };
+  }
+  const blockfrost = (process.env.BLOCKFROST_PROJECT_ID ?? "").trim();
+  if (blockfrost) {
+    return { kind: "blockfrost", url: `https://cardano-${network}.blockfrost.io/api/v0`, projectId: blockfrost };
+  }
+  return null;
+}
 
 // How this project reaches the chain. The choice is driven entirely by the
 // shared ../.env, which is the cardano-init interface contract's connection
@@ -38,7 +58,7 @@ export type ChainProvider = BlockfrostProvider | YaciProvider;
 
 export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
-  | { kind: "blockfrost"; url: string };
+  | { kind: "blockfrost"; url: string; projectId?: string };
 
 export type GiftCardEnv = {
   network: Network;
@@ -83,12 +103,11 @@ export function loadEnv(
     const adminUrl = (process.env.YACI_ADMIN_URL ?? "").trim();
     provider = { kind: "yaci", url: indexerUrl, adminUrl: adminUrl || undefined };
   } else {
-    const apiKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (!apiKey) missing.push("DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
-    provider = {
-      kind: "blockfrost",
-      url: demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey),
-    };
+    const config = publicProviderConfig(network in NETWORK_IDS ? network : "preview");
+    if (config === null) {
+      missing.push("DEMETER_API_KEY or BLOCKFROST_PROJECT_ID (or start a local devnet: INDEXER_URL)");
+    }
+    provider = config ?? { kind: "blockfrost", url: "" };
   }
 
   // A signing wallet is needed in both modes.
@@ -114,8 +133,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       ? new YaciProvider(config.url, config.adminUrl)
       : new YaciProvider(config.url);
   }
-  // A URL (not a project id) selects Mesh's custom-endpoint mode.
-  return new BlockfrostProvider(config.url);
+  return blockfrostProvider(config.url, config.projectId);
 }
 
 /**

@@ -5,6 +5,7 @@
 // owner can spend them. Browser-safe: no Node-only imports.
 import {
   applyParamsToScript,
+  BlockfrostProvider,
   deserializeDatum,
   type IFetcher,
   mint,
@@ -17,6 +18,7 @@ import {
   serializePlutusScript,
   type TxPart,
   type UTxO,
+  YaciProvider,
 } from "@meshsdk/core";
 import { credentialToData } from "@contracts-library/meshjs";
 
@@ -74,14 +76,70 @@ export function publishParts(
 
 const hashOf = (script: PlutusScript) => resolveScriptHash(script.code, script.version);
 
-/** Whether a store output's datum names `ownerKeyHash` as its owner. */
-function ownedBy(utxo: UTxO, ownerKeyHash: string): boolean {
-  if (utxo.output.plutusData === undefined) return false;
+/** Whether an inline datum (CBOR hex) names `ownerKeyHash` as the owner. */
+function namesOwner(datumCbor: string | undefined, ownerKeyHash: string): boolean {
+  if (datumCbor === undefined) return false;
   try {
-    const datum = deserializeDatum(utxo.output.plutusData);
+    const datum = deserializeDatum(datumCbor);
     return Number(datum.constructor) === 0 && datum.fields?.[0]?.bytes === ownerKeyHash;
   } catch {
     return false;
+  }
+}
+
+/** A store output, as listed: where it is, its reference script's hash, its datum. */
+type Listed = { txHash: string; outputIndex: number; scriptHash?: string; datum?: string; utxo?: UTxO };
+
+type BlockfrostUtxo = {
+  tx_hash: string;
+  output_index: number;
+  reference_script_hash: string | null;
+  inline_datum: string | null;
+};
+
+/**
+ * The store's outputs. A Blockfrost-compatible provider (Blockfrost, Demeter,
+ * Yaci) is asked for the plain listing, which names each output's reference script by
+ * hash: the store holds every wallet's scripts, and fetching all their bytes
+ * on every call is slow and trips rate limits. Errors are thrown, not read as
+ * "nothing there". Other providers list full UTxOs.
+ */
+async function listStore(fetcher: IFetcher, address: string): Promise<Listed[]> {
+  const blockfrostLike =
+    fetcher instanceof BlockfrostProvider ||
+    fetcher instanceof YaciProvider ||
+    (fetcher as { blockfrostCompatible?: boolean }).blockfrostCompatible === true;
+  const get = (fetcher as { get?: (path: string) => Promise<unknown> }).get;
+  if (!blockfrostLike || typeof get !== "function") {
+    return (await fetcher.fetchAddressUTxOs(address)).map((utxo) => ({
+      txHash: utxo.input.txHash,
+      outputIndex: utxo.input.outputIndex,
+      scriptHash: utxo.output.scriptHash,
+      datum: utxo.output.plutusData,
+      utxo,
+    }));
+  }
+  const listed: Listed[] = [];
+  for (let page = 1; ; page++) {
+    let rows: BlockfrostUtxo[];
+    try {
+      rows = (await get.call(fetcher, `addresses/${address}/utxos?page=${page}`)) as BlockfrostUtxo[];
+    } catch (error) {
+      // An address that never received anything is a 404.
+      if (page === 1 && /"status":\s*404/.test(typeof error === "string" ? error : String((error as Error)?.message))) {
+        return [];
+      }
+      throw error;
+    }
+    if (!Array.isArray(rows) || rows.length === 0) return listed;
+    for (const row of rows) {
+      listed.push({
+        txHash: row.tx_hash,
+        outputIndex: row.output_index,
+        scriptHash: row.reference_script_hash ?? undefined,
+        datum: row.inline_datum ?? undefined,
+      });
+    }
   }
 }
 
@@ -97,12 +155,19 @@ export async function findReferenceScripts(
   ownerKeyHash: string,
 ): Promise<Map<string, UTxO>> {
   const wanted = new Set(scripts.map(hashOf));
-  const found = new Map<string, UTxO>();
-  for (const utxo of await fetcher.fetchAddressUTxOs(scriptStoreAddress(network))) {
-    const hash = utxo.output.scriptHash;
-    if (hash !== undefined && wanted.has(hash) && !found.has(hash) && ownedBy(utxo, ownerKeyHash)) {
-      found.set(hash, inlineDatumOnly(utxo));
+  const chosen = new Map<string, Listed>();
+  for (const out of await listStore(fetcher, scriptStoreAddress(network))) {
+    const hash = out.scriptHash;
+    if (hash !== undefined && wanted.has(hash) && !chosen.has(hash) && namesOwner(out.datum, ownerKeyHash)) {
+      chosen.set(hash, out);
     }
+  }
+  const found = new Map<string, UTxO>();
+  for (const [hash, out] of chosen) {
+    const utxo =
+      out.utxo ?? (await fetcher.fetchUTxOs(out.txHash, out.outputIndex)).find((u) => u.input.outputIndex === out.outputIndex);
+    if (utxo === undefined) throw new Error(`The reference output ${out.txHash}#${out.outputIndex} could not be read`);
+    found.set(hash, inlineDatumOnly(utxo));
   }
   return found;
 }

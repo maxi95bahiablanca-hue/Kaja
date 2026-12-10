@@ -32,6 +32,17 @@ import { networkIdOf, paymentKeyHash, type ShopInput } from "./shop.js";
  */
 export const KAJA_FEE_RATE = 10_000n;
 
+/**
+ * Example values for the terms not decided yet, used on test networks only:
+ * a 2 % maximum, settlement once 0.4 tUSD is owed, and one hour's notice
+ * before a rate change.
+ */
+export const TESTNET_EXAMPLE_TERMS = {
+  maxRate: 20_000n,
+  threshold: 400_000n,
+  noticeMs: 3_600_000,
+} as const;
+
 /** The rate Settings script. Untyped: its value is a bare integer. */
 export const rateSettingsScript = (deployment: SettingsDeployment) =>
   settingsScript(settingsParams(deployment));

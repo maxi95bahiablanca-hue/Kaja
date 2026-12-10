@@ -75,7 +75,8 @@ Kaja adds three rules and reuses everything else:
 | **R4 `tusd`** (test stablecoin) | Kaja, `on-chain/validators/kaja/tusd.ak` | **Minting policy implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | **Off-chain: launch the fee rate; create the safe and a pocket with all its rules; deposit; top up a pocket from the safe; pay from a pocket (settling the fee); pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet** |
-| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the fee rate), web app, preprod deployment | Kaja | Not built |
+| **Preprod deployment** (`deployments/preprod.json`: the fee rate Settings, tUSD, the script store; `just deploy-preprod`, `just verify-preprod`) and a whole shop run once on preprod (`deployments/preprod-demo.json`, `just demo-preprod`) | Kaja, `off-chain/src/kaja-cli.ts` | **Deployed; the demo's transactions are listed in the README** |
+| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the fee rate), web app | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
 ## 3. Who uses this, and who pays
@@ -149,7 +150,8 @@ the deployment.
   and 1.00 to 1.18 G CPU steps, under a quarter of the 14 M memory and an
   eighth of the 10 G steps one transaction may use), paid in ADA by whoever
   signs it, not by the pocket. Kaja's own fee is separate and in
-  the stablecoin.
+  the stablecoin. On preprod, the demo shop's two manager payments paid
+  0.785 and 0.783 ADA (`deployments/preprod-demo.json`).
 
 Because the protocol is non-custodial, the owner can always remove a rule or
 close a pocket. Revenue therefore depends on the service being worth paying
@@ -840,3 +842,9 @@ the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
 - Compiled validators: `blueprint/plutus.json` (CIP-57).
 - Transactions: `off-chain/src/kaja/` (MeshJS, browser-safe: nothing in it
   imports Node-only modules, which a unit test checks).
+- Deployment: `off-chain/src/kaja-cli.ts` (Node), behind `just deploy-preprod`,
+  `just verify-preprod` and `just demo-preprod` in `off-chain/`. What a
+  deployment consists of is `deployments/<network>.json`; every shop's safe
+  and pockets are derived from it and from the shop's own plans. The fee
+  terms not decided yet (maximum, notice, threshold) are recorded there with
+  their test-network example values.
