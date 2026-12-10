@@ -21,5 +21,8 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
+- [`kaja.md`](kaja.md): the Kaja protocol, the shop's safe, its pockets and
+  the rules that bind them.
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+  generated project. It stays until Kaja's own transactions replace the
+  example.
