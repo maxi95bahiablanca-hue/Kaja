@@ -15,6 +15,9 @@ being able to do anything else with the money.
 > Work in progress, started on 10 December 2026 for the Cardano DevX Hackathon.
 > Testnet only, not audited.
 
+**Pitch** (who pays, how Kaja earns, measured costs, path to mainnet), in
+Spanish and English: [`docs/PITCH.md`](docs/PITCH.md).
+
 ## Status
 
 Only what is built and tested is listed as done.
@@ -223,12 +226,14 @@ just deploy-preprod --again  # your own price Settings (rewrites deployments/pre
 just demo-preprod            # a whole shop once, about half an hour (writes deployments/preprod-demo.json)
 ```
 
-The demo shop below ran once on preprod with `just demo-preprod`: a safe, a
-manager's pocket with all five rules, a top-up in the free first month, a
-month paid ahead, payments within the rules, the chain's refusals (including
-a deposit into the pocket from outside the safe), the brake, a top-up that
-crosses 6,000 tUSD and pays the 5 tUSD step in the same transaction, the owner
-editing the suppliers, closing the pocket and taking back its scripts' ADA. A refusal
+The demo shop below ran on preprod with `just demo-preprod` (11 December, with
+the current validators): a safe, a manager's pocket with its rules in one
+script (`pocket_rules`), a top-up in the free first month, a month paid ahead,
+payments within the rules, the chain's refusals (including a deposit into the
+pocket from outside the safe), the brake, a payment by link received by
+someone else, a scheduled payment executed on its date, a top-up that crosses
+6,000 tUSD and pays the 5 tUSD step in the same transaction, the owner editing
+the suppliers, closing the pocket and taking back its scripts' ADA. A refusal
 has no transaction: the rule's script fails when the transaction is
 evaluated, so no valid transaction can be signed. The full record is
 [`deployments/preprod-demo.json`](deployments/preprod-demo.json).
@@ -241,55 +246,57 @@ evaluated, so no valid transaction can be signed. The full record is
 | USD price Settings (library `settings`), NFT policy | `db35d7e40279767b878106bca0f55b4adb090900105fb077148a501d` |
 | USD price Settings UTxO | [`addr_test1wrdnt4lyqf…9whaet`](https://preprod.cardanoscan.io/address/addr_test1wrdnt4lyqfuhv7u8syrteg84td9dkzgfqqg9lvrhzj99q8g9whaet) (launched in [`ae0181cb9c…`](https://preprod.cardanoscan.io/transaction/ae0181cb9c532b4d8721fb2880f33de81ba93660a701c105aa95f74c92693e3e)) |
 | Subscription address (operator) | [`addr_test1qq3z8c65mr…agqjhs`](https://preprod.cardanoscan.io/address/addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs) |
-| Demo shop: safe (library `smart_wallet`) | [`addr_test1wztw0x3ql8…84t90x`](https://preprod.cardanoscan.io/address/addr_test1wztw0x3ql8kayv86srefzcrczcvlv57r4lfx6gss23aeqmq84t90x) |
-| Demo shop: pocket (library `smart_wallet`, closed at the end of the demo) | [`addr_test1wq9z66249s…2cnyn8`](https://preprod.cardanoscan.io/address/addr_test1wq9z66249sgcqqr5t4s7t3afr3zgsatqw7kgf5h9jm94cwc2cnyn8) |
-| Demo shop: pause flag (library `settings_typed`), NFT policy | `613f6a423287a41099f2deb3e5e92f95d854343762fb092cfbe781e5` |
-| Demo safe rule `subscription` (stake script hash) | `8d909907b836472806cf419f383658342dc8a5302fa572cd6059a02d` |
-| Demo pocket rule `feeCap` (stake script hash) | `46d9c6ff94fcb81b42801afe390af64df70c855e43b826251621c365` |
-| Demo pocket rule `dailyCap` (stake script hash) | `2a903acb4d63d28a7a978ed2b46130e72c95c2a63eca220fcdd9df6f` |
-| Demo pocket rule `suppliers` (stake script hash) | `5d6461a62dcb3b6ee49a8f12156a3c6d38121998d46be0f78429e705` |
-| Demo pocket rule `brake` (stake script hash) | `53f201e73b8ae21c79559c37cfc07c153d3a0e135460929c7a5a8cec` |
-| Demo pocket rule `gate` (stake script hash) | `d0dfd33c94e44195666ed336b1e62c6208e130e7c09a14e8417240b6` |
+| Scheduled payments (`scheduled_payment`, no parameters: one address for every shop) | [`addr_test1wrrz29lpte…k665rw`](https://preprod.cardanoscan.io/address/addr_test1wrrz29lpte5ku8xmdndw6ntwr0gk4n7ax4pmfp65vchz9psk665rw) |
+| Demo shop: safe (library `smart_wallet`) | [`addr_test1wzumv7pklt…mctvql`](https://preprod.cardanoscan.io/address/addr_test1wzumv7pklt9ydxy65rfdv4vhq50a9puemqpylkh7ewg2raqmctvql) |
+| Demo shop: pocket (library `smart_wallet`, closed at the end of the demo) | [`addr_test1wz9gau8gyk…gpslul`](https://preprod.cardanoscan.io/address/addr_test1wz9gau8gykhry0zuyl2ca0vy2r34ya6ukg3njfe98x2ct9qgpslul) |
+| Demo shop: pause flag (library `settings_typed`), NFT policy | `259da7b6cd8e0ffc22298e17996223100ad58520ec7ff04fd53933cd` |
+| Demo safe rule `subscription` (stake script hash) | `ca468a0091a3b5548994206e15251e849560825d63d890a61262c520` |
+| Demo pocket rules, all in one (`pocket_rules`) (stake script hash) | `92a5d4e56b5f1b94b16f172a6284c993762fc6aff9d42e131e0a4a73` |
+| Demo payment by link (native script, either key) | [`addr_test1wz5f49wvau…dd4l0r`](https://preprod.cardanoscan.io/address/addr_test1wz5f49wvau7nmngutpqmp3lx5shzvy4qykgnqk8p6vacrnsdd4l0r) |
 
 | Step | Transaction |
 |---|---|
-| Owner mints 1,000 tUSD from the test faucet (1 of 7) | [`82a17c9f83…`](https://preprod.cardanoscan.io/transaction/82a17c9f83e43ce13fd1bf9d4ea0a5460c70cde92f363c69111880e2ef626822) |
-| Owner mints 1,000 tUSD from the test faucet (2 of 7) | [`4c32b367c1…`](https://preprod.cardanoscan.io/transaction/4c32b367c1ec271e3fd778b45226ec1c7cfb53634ceb9dd1727eec49a6dadf46) |
-| Owner mints 1,000 tUSD from the test faucet (3 of 7) | [`12c9f8837a…`](https://preprod.cardanoscan.io/transaction/12c9f8837aca803c477bda247ac49b9a74447ba50e1dcf6e8a6f8fe5b37b6663) |
-| Owner mints 1,000 tUSD from the test faucet (4 of 7) | [`970f6b628f…`](https://preprod.cardanoscan.io/transaction/970f6b628fc1bf0943a8ce93ef860965e8f4aaf1c3a46c1ef0d9755aaa1c1338) |
-| Owner mints 1,000 tUSD from the test faucet (5 of 7) | [`a24bfe6a82…`](https://preprod.cardanoscan.io/transaction/a24bfe6a82d33d50ac318ba22b41ad93626483a3932ccd77db25d38637641213) |
-| Owner mints 1,000 tUSD from the test faucet (6 of 7) | [`0c6a1f8a0d…`](https://preprod.cardanoscan.io/transaction/0c6a1f8a0d38b231832d12a8edfd1a9dc7dd70e66aabc21dc653a358fe17136b) |
-| Owner mints 1,000 tUSD from the test faucet (7 of 7) | [`a48dce22a2…`](https://preprod.cardanoscan.io/transaction/a48dce22a2dab47770167de6a1ab6cdfe3be7f91dffde1cea3a4278df502f852) |
-| Owner launches the shop's pause flag (library Settings) | [`3ac70801b3…`](https://preprod.cardanoscan.io/transaction/3ac70801b38ac6a105bf8a792d7beb24b0bc229acf06c31ec220b51aef6ee887) |
-| Owner splits off ADA-only UTxOs (a wallet seed and collateral) | [`662ccc6d4b…`](https://preprod.cardanoscan.io/transaction/662ccc6d4b6f886733afd34eb64affb3738cbd2062c34425cb570a1910abcbbc) |
-| Owner publishes the safe's scripts as reference scripts | [`110c483a9a…`](https://preprod.cardanoscan.io/transaction/110c483a9a3ca9601ddf749552e6c0f9455c9487130ec8fb449e31232a33e538) |
-| Owner publishes the safe's scripts as reference scripts | [`b53c97c5f0…`](https://preprod.cardanoscan.io/transaction/b53c97c5f0aca18877ca2bc88a95ff1873b67c14d435a1919f277d2f21fc46f3) |
-| Owner creates the safe (smart wallet, signer Settings, subscription: first month free) | [`50c5887a37…`](https://preprod.cardanoscan.io/transaction/50c5887a372004029854f8918e9a48266a095e8d40a2a076f4357d7d263571fc) |
-| Owner deposits 6,900 tUSD into the safe | [`204ff47e54…`](https://preprod.cardanoscan.io/transaction/204ff47e5471aadf2ed9d535d504e56a7ac815ba8dbe4c8ca4d11aa2148c4fdc) |
-| Owner publishes the pocket's scripts as reference scripts | [`16a86b41ff…`](https://preprod.cardanoscan.io/transaction/16a86b41ffdcc7e5a31e491ae35814b87ec5140a12c48b2adb71d5282863e10e) |
-| Owner publishes the pocket's scripts as reference scripts | [`6edfa1b985…`](https://preprod.cardanoscan.io/transaction/6edfa1b985906a716b43261b99704ee837a73b0869a551487da6068d464b07b2) |
-| Owner publishes the pocket's scripts as reference scripts | [`1216c1133e…`](https://preprod.cardanoscan.io/transaction/1216c1133e3ce4011edd88f7d4fa1657b49adc9fc80e98c773d8024305b8173f) |
-| Owner creates the manager's pocket (smart wallet, signer Settings, rules registered) | [`332ae27ccb…`](https://preprod.cardanoscan.io/transaction/332ae27ccb769211ddb21ece22e9e9f3647210927c647f46899b602377776d99) |
-| Owner tops up the pocket with 100 tUSD from the safe (first month: nothing to pay) | [`af31ba65c8…`](https://preprod.cardanoscan.io/transaction/af31ba65c862c8f46b9f9b76d908b0660cefb6cf6d11328d99f364de5073b2ef) |
-| Owner pays one month ahead: 10 tUSD to the protocol | [`9ef3dcf309…`](https://preprod.cardanoscan.io/transaction/9ef3dcf309b68d9ccf70259977f8ac5d352f6a7723e8eafa90b9caac29592b70) |
-| Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap) | [`1cd4b47907…`](https://preprod.cardanoscan.io/transaction/1cd4b47907c6994291bca03aef2a494c52bb95fd14d0d9d5567be6c8f07ca268) |
-| Manager tries 30 tUSD more the same day | refused: the `daily_cap_token` script fails, so no valid transaction exists |
-| Manager tries to pay 5 tUSD to an unlisted address | refused: the `suppliers_only` script fails, so no valid transaction exists |
+| Owner mints 1,000 tUSD from the test faucet (1 of 7) | [`73a7b5b5c4…`](https://preprod.cardanoscan.io/transaction/73a7b5b5c4b3562638e8c05abb7239e012eb56b8d2476cb817042eb9f8d67501) |
+| Owner mints 1,000 tUSD from the test faucet (2 of 7) | [`b976b11b81…`](https://preprod.cardanoscan.io/transaction/b976b11b81cd6ce3f7fa320bf4c796af36a5a2beac310a1c8fc5d8e3a60dfdfe) |
+| Owner mints 1,000 tUSD from the test faucet (3 of 7) | [`325f2b148a…`](https://preprod.cardanoscan.io/transaction/325f2b148a94753d6ad905169080cfef8e4b280b0b5418dfe6ab8debdfa23d8d) |
+| Owner mints 1,000 tUSD from the test faucet (4 of 7) | [`e35516f5fe…`](https://preprod.cardanoscan.io/transaction/e35516f5fe36147cfd382f20176735d773f385b2ad8c45dbaab3ac3f0f23a7b0) |
+| Owner mints 1,000 tUSD from the test faucet (5 of 7) | [`37409be6b9…`](https://preprod.cardanoscan.io/transaction/37409be6b972ae6b4cc664f76a2bf0738b65e4344a462a55ac74de2429bceb6f) |
+| Owner mints 1,000 tUSD from the test faucet (6 of 7) | [`f4771cca07…`](https://preprod.cardanoscan.io/transaction/f4771cca07afd64d1ec315b426b15331a7282feca4297567c958e7c85043645f) |
+| Owner mints 1,000 tUSD from the test faucet (7 of 7) | [`9cba5285a3…`](https://preprod.cardanoscan.io/transaction/9cba5285a32209ebf9f84f13ddd441a019f69b93c2990ff0d56a0d42694f22f6) |
+| Owner launches the shop's pause flag (library Settings) | [`b0fcad0a9b…`](https://preprod.cardanoscan.io/transaction/b0fcad0a9bb4b18a66b81fca3fa76fab3de975341a6f6af9599ca7a5536e1548) |
+| Owner publishes the safe's scripts as reference scripts | [`d4b047b1af…`](https://preprod.cardanoscan.io/transaction/d4b047b1afae97694b4c5259226da1b962a79ad3cd618933b8520cd95b4b4fe0) |
+| Owner publishes the safe's scripts as reference scripts | [`d560d899ab…`](https://preprod.cardanoscan.io/transaction/d560d899ab6c4d7de1913a090a59d8d7d92db95af5bb1caed24305d3fc343a7c) |
+| Owner creates the safe (smart wallet, signer Settings, subscription: first month free) | [`f51797bda8…`](https://preprod.cardanoscan.io/transaction/f51797bda847ec69fb0a116bf9b8c19c0c87e7d851ed6603bd89b9ad0867bd35) |
+| Owner deposits 6,900 tUSD into the safe | [`28286dacce…`](https://preprod.cardanoscan.io/transaction/28286dacce5103be3399b127afc25a9d3a465c8ec7b192bf898a2076235181f4) |
+| Owner publishes the pocket's scripts as reference scripts | [`6d39216d75…`](https://preprod.cardanoscan.io/transaction/6d39216d7579443dda9e60b3996a8a084381148cdc117cee85e06ae3b632113e) |
+| Owner publishes the pocket's scripts as reference scripts | [`60e438a13b…`](https://preprod.cardanoscan.io/transaction/60e438a13b06ef722566447bc6a9159b638d4baeced8b6c7698cc6df3ba4a49b) |
+| Owner creates the manager's pocket (smart wallet, signer Settings, rules registered) | [`eead092234…`](https://preprod.cardanoscan.io/transaction/eead092234a374b9a8fef51313bcd42608cb76ff5f9ae8306ecdf167f658f968) |
+| Owner tops up the pocket with 100 tUSD from the safe (first month: nothing to pay) | [`a6fced6145…`](https://preprod.cardanoscan.io/transaction/a6fced61458e43db1a5e25ef07bdd7c7992f7e7aa5d64e8ffc0012c0f6847da4) |
+| Owner pays one month ahead: 10 tUSD to the protocol | [`2a0c5cf97f…`](https://preprod.cardanoscan.io/transaction/2a0c5cf97f02f8641a8a5e53a481540b2798d61dc22889d9f39bc9e7d5f22570) |
+| Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap) | [`ea0a055e7b…`](https://preprod.cardanoscan.io/transaction/ea0a055e7b736f641ee9a3e578773fd3b1e5bea7cce9891df4aea42cd911a072) |
+| Manager tries 30 tUSD more the same day | refused: the `pocket_rules (daily_cap_token)` script fails, so no valid transaction exists |
+| Manager tries to pay 5 tUSD to an unlisted address | refused: the `pocket_rules (suppliers_only)` script fails, so no valid transaction exists |
 | Owner tries to put 10 tUSD into the pocket from outside the safe (it would not be counted) | refused: the `deposit_from_safe` script fails, so no valid transaction exists |
-| Owner pulls the brake (pause proposed: binds at once) | [`4f3d54457e…`](https://preprod.cardanoscan.io/transaction/4f3d54457e9e2f3f54e625061cc9c17af0c096430777288c19f2da58f82e5b96) |
-| Manager tries to pay 19 tUSD while the pause is proposed | refused: the `brake` script fails, so no valid transaction exists |
-| Owner applies the pause | [`0d7f0e114f…`](https://preprod.cardanoscan.io/transaction/0d7f0e114f1b1f0602d7150a59b8021c6988549141d178a8482e40d9ef9087dc) |
-| Owner proposes the release | [`b64ae4ca98…`](https://preprod.cardanoscan.io/transaction/b64ae4ca9821ae0edd2ead9c728231f62eb23633106f1c5b9ddc91711fbb6de4) |
-| Manager tries to pay 19 tUSD while only the release is proposed | refused: the `brake` script fails, so no valid transaction exists |
-| Owner applies the release | [`9a4e4224f8…`](https://preprod.cardanoscan.io/transaction/9a4e4224f8b0c6fcb5d1feba6980ee9fdaa2462085ce5335928f4ebfbb8b1fd7) |
-| Manager pays the supplier 19 tUSD | [`364fe088a4…`](https://preprod.cardanoscan.io/transaction/364fe088a4acfe1b903262322ad814ac1f0dc88723931056e2c6a2d001357897) |
-| Owner tops up the pocket with 5,950 tUSD: the month's loading crosses 6,000 tUSD and the same transaction pays 5 tUSD | [`c1ec0541fa…`](https://preprod.cardanoscan.io/transaction/c1ec0541fac0949031a9cc77e7bc0412248550fa8fe98714a24a34865b747d5b) |
-| Owner adds a supplier to the pocket's list | [`37468f5e87…`](https://preprod.cardanoscan.io/transaction/37468f5e873ba295d7db9d36dc25f135843be54008d3128ac6b2aecd8c15abf7) |
-| Owner pays the new supplier 10 tUSD past the day's cap | [`7637234090…`](https://preprod.cardanoscan.io/transaction/7637234090f517e83e8b6a63138f1d09613e2644c2546a107679df3b0f29c59b) |
-| Owner closes the pocket and takes what is left | [`dc8ea29f9c…`](https://preprod.cardanoscan.io/transaction/dc8ea29f9cf9e44faab38c5869b763c43e76179b2925d435e145465dee341ffe) |
-| Owner takes back the ADA of the pocket's reference scripts | [`35475428b5…`](https://preprod.cardanoscan.io/transaction/35475428b5c05d5fdcb3413929b377266d6a179e046987e02519b92d18a80139) |
+| Owner pulls the brake (pause proposed: binds at once) | [`f76aa3c892…`](https://preprod.cardanoscan.io/transaction/f76aa3c892f128159f239d4eac8e7268c76c7304407ce97da4ddc5ac7fb957e6) |
+| Manager tries to pay 19 tUSD while the pause is proposed | refused: the `pocket_rules (brake)` script fails, so no valid transaction exists |
+| Owner applies the pause | [`1a64e9a0e9…`](https://preprod.cardanoscan.io/transaction/1a64e9a0e90f4b9361d413788b96fcb8413134d50d26bf5de7a1f51234e44080) |
+| Owner proposes the release | [`6a5325115a…`](https://preprod.cardanoscan.io/transaction/6a5325115afae760f2462834189b42ac52867d7680a562d3b5bb25cc2bf9a728) |
+| Manager tries to pay 19 tUSD while only the release is proposed | refused: the `pocket_rules (brake)` script fails, so no valid transaction exists |
+| Owner applies the release | [`e5c93a9471…`](https://preprod.cardanoscan.io/transaction/e5c93a9471464882be19e916d8d023a5414895604c9b9e21fd5600edb1a027b2) |
+| Manager pays the supplier 19 tUSD | [`ed4db4e323…`](https://preprod.cardanoscan.io/transaction/ed4db4e323e4e2866b2c34d211f05947758139fb755f92f3e7f261670c9d7121) |
+| Owner sends 5 tUSD by link (a native-script address that the link's key or the owner's unlocks) | [`cc25337580…`](https://preprod.cardanoscan.io/transaction/cc253375800edf599ad22e0b0f1eaf3bb20993e1db4629bca9161b827788181d) |
+| Whoever has the link receives it into their own address (signed by the link's key; the fee comes out of the link) | [`52da78537a…`](https://preprod.cardanoscan.io/transaction/52da78537a1488d8653b93689cc421bad5ad4b6299633dc8defb20fc323bd63f) |
+| Owner schedules 5 tUSD to the supplier, due now (set aside at `scheduled_payment`) | [`1145619953…`](https://preprod.cardanoscan.io/transaction/11456199534ea732884a691e9bdf32a80cf3d1e343515c4c90ee293c886d5607) |
+| Anyone executes the installment that is due: it reaches the supplier, and nowhere else | [`b465d16c60…`](https://preprod.cardanoscan.io/transaction/b465d16c60ed68913f19bfd97cec645d58ff9f1cdd2a6a3c7cc858951ba26107) |
+| Owner tops up the pocket with 5,950 tUSD: the month's loading crosses 6,000 tUSD and the same transaction pays 5 tUSD | [`4e1eaa9a7b…`](https://preprod.cardanoscan.io/transaction/4e1eaa9a7b4e0af75ea2afb7f84ce351a75d5a1bbc9cb520a40746fad2436561) |
+| Owner adds a supplier to the pocket's list | [`e61d9be153…`](https://preprod.cardanoscan.io/transaction/e61d9be15325a2c2a45542cc2b366dced9c6e7117dbe7e35cf2883d816e4a08f) |
+| Owner pays the new supplier 10 tUSD past the day's cap | [`61d0085626…`](https://preprod.cardanoscan.io/transaction/61d0085626c71ff61fabfefd80b446390ac3e923afa0a0412615b71ab204cee6) |
+| Owner closes the pocket and takes what is left | [`22c08369b8…`](https://preprod.cardanoscan.io/transaction/22c08369b8dc1664192240ef1481f499508de51895698e3815fd08d076efbdee) |
+| Owner takes back the ADA of the pocket's reference scripts | [`786fc6188a…`](https://preprod.cardanoscan.io/transaction/786fc6188ac9efb8e231b78be5acb4c5b6f2421e206f6693206012cf6f2c9067) |
 
-The protocol's address received 15 tUSD from this shop: the month paid ahead (10) and the step crossed at 6,000 tUSD (5). (The record's `protocolReceivedTusd` also counts 0.49 tUSD left there by the previous deployment's fee.)
+This shop paid the protocol 15 tUSD: the month paid ahead (10) and the step
+crossed at 6,000 tUSD (5). The record's `protocolReceivedTusd` is everything
+the operator's address holds, from every shop that has used the deployment.
 
 ## What is ours, and what comes from the template and ContractsLibrary
 

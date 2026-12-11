@@ -21,6 +21,8 @@ import { type BuiltTx, deserializeAddress, MeshWallet, output, TxBuilder, type U
 import { findSettingsUtxo, hasBundledBlueprint } from "./contract.js";
 import { type ChainProvider, createProvider, type Network, publicProviderConfig, waitForTx } from "./node.js";
 import { chainTime, launchSettings, ProtocolSettings, settingsRefFor } from "./settings.js";
+import { claimLink, linkKeyHash, newLinkKey, sendByLink } from "./kaja/link.js";
+import { createSchedule, executeSchedule, findSchedules, scheduledPaymentAddress } from "./kaja/schedule.js";
 import {
   deploymentMismatches,
   type KajaDeployment,
@@ -175,8 +177,9 @@ async function requireAda(provider: ChainProvider, who: string, address: string,
 }
 
 /** Sign, submit and wait until the indexer shows the payer's new UTxOs. */
-async function send(provider: ChainProvider, built: BuiltTx, payer: string): Promise<string> {
-  await built.sign();
+async function send(provider: ChainProvider, built: BuiltTx, payer: string, signed = false): Promise<string> {
+  // A link's claim comes signed by the link's own key.
+  if (!signed) await built.sign();
   try {
     await built.submit();
   } catch (error) {
@@ -325,9 +328,9 @@ async function demo(): Promise<void> {
   const steps: Step[] = [];
   const record: Record<string, unknown> = { network, startedAt: new Date().toISOString(), steps };
   const save = () => write(demoFile, record);
-  const run = async (step: string, built: BuiltTx, payer = ownerAddress) => {
+  const run = async (step: string, built: BuiltTx, payer = ownerAddress, signed = false) => {
     console.log(`${step} ...`);
-    const tx = await send(provider, built, payer);
+    const tx = await send(provider, built, payer, signed);
     steps.push({ step, tx, fee: built.fee.toString() });
     save();
     console.log(`  ${explorer(tx)}`);
@@ -484,6 +487,30 @@ async function demo(): Promise<void> {
   await run("Owner applies the release", await brake.apply());
   await run("Manager pays the supplier 19 tUSD", await pay(asManager, supplier, 19n * TUSD), managerAddress);
 
+  // Paying by link: whoever opens it receives the money, with no wallet of
+  // their own; nobody else can take it (a native script: the link's key or
+  // the owner's).
+  const linkKey = newLinkKey();
+  const link = await sendByLink(asOwner, safe, { linkHash: await linkKeyHash(linkKey, network), amount: 5n * TUSD, now: await chainTime(provider), priceUtxo: await priceUtxo(), note: "Demo link" });
+  await run("Owner sends 5 tUSD by link (a native-script address that the link's key or the owner's unlocks)", link.built);
+  record.link = { address: link.address };
+  await run(
+    "Whoever has the link receives it into their own address (signed by the link's key; the fee comes out of the link)",
+    await claimLink({ provider, network }, linkKey, deserializeAddress(ownerAddress).pubKeyHash, stranger),
+    stranger,
+    true,
+  );
+
+  // A scheduled payment: set aside from the safe, executed once it is due by
+  // anyone, and it can only reach the beneficiary.
+  const due = await chainTime(provider);
+  const scheduled = await createSchedule(asOwner, safe, { beneficiary: supplier, amount: 5n * TUSD, firstDue: due, every: 60_000, count: 1, now: due, priceUtxo: await priceUtxo(), note: "Demo schedule" });
+  await run("Owner schedules 5 tUSD to the supplier, due now (set aside at `scheduled_payment`)", scheduled.built);
+  const [installment] = await findSchedules(provider, network, ownerAddress);
+  if (!installment) throw new Stop("The scheduled payment is not on chain yet; run again later.");
+  await run("Anyone executes the installment that is due: it reaches the supplier, and nowhere else", await executeSchedule(asOwner, installment.utxo, await chainTime(provider)));
+  record.scheduledPaymentAddress = scheduledPaymentAddress(network);
+
   await run(
     "Owner tops up the pocket with 5,950 tUSD: the month's loading crosses 6,000 tUSD and the same transaction pays 5 tUSD",
     await topUp(5_950n * TUSD),
@@ -541,6 +568,7 @@ function table(): void {
       `| ${currency} price Settings UTxO | ${addr(p.address)} (launched in ${tx(p.launchTx)}) |`,
     ]),
     `| Subscription address (operator) | ${addr(d.operatorAddress)} |`,
+    `| Scheduled payments (\`scheduled_payment\`, no parameters: one address for every shop) | ${addr(scheduledPaymentAddress(network))} |`,
   ];
   if (existsSync(demoFile)) {
     const demo = JSON.parse(readFileSync(demoFile, "utf-8")) as {
@@ -551,6 +579,7 @@ function table(): void {
         pocketRules: Record<string, string>;
         pauseSettingsPolicyId: string;
       };
+      link?: { address: string };
       steps: Step[];
     };
     if (demo.shop) {
@@ -559,8 +588,9 @@ function table(): void {
         `| Demo shop: pocket (library \`smart_wallet\`, closed at the end of the demo) | ${addr(demo.shop.pocketAddress)} |`,
         `| Demo shop: pause flag (library \`settings_typed\`), NFT policy | \`${demo.shop.pauseSettingsPolicyId}\` |`,
         ...Object.entries(demo.shop.safeRules).map(([rule, hash]) => `| Demo safe rule \`${rule}\` (stake script hash) | \`${hash}\` |`),
-        ...Object.entries(demo.shop.pocketRules).map(([rule, hash]) => `| Demo pocket rule \`${rule}\` (stake script hash) | \`${hash}\` |`),
+        ...Object.entries(demo.shop.pocketRules).map(([rule, hash]) => `| Demo pocket rule${rule === "rules" ? "s, all in one (`pocket_rules`)" : ` \`${rule}\``} (stake script hash) | \`${hash}\` |`),
       );
+      if (demo.link) out.push(`| Demo payment by link (native script, either key) | ${addr(demo.link.address)} |`);
     }
     out.push("", "| Step | Transaction |", "|---|---|");
     for (const step of demo.steps) {
