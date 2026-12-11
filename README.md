@@ -149,17 +149,15 @@ cd off-chain && npm ci && npm run build && cd ../web && npm ci && VITE_KOIOS_URL
 
 ### Hosting
 
-The site is static files plus a same-origin reverse proxy to Koios preprod.
-Koios' public preprod endpoint does not send CORS headers to browsers, and
-needs no key; served from the site's own origin it needs neither. Any web
-server does; with Caddy:
+The site is static files, plus the small service in [`faucet/`](faucet/)
+behind the same origin: the chain pass-through (with the provider key on the
+server), the faucet, the shared board and the executor of scheduled
+payments. With Caddy:
 
 ```caddyfile
 your.site {
-	handle_path /koios/* {
-		reverse_proxy https://preprod.koios.rest {
-			header_up Host preprod.koios.rest
-		}
+	handle /grifo* {
+		reverse_proxy 127.0.0.1:3071
 	}
 	handle {
 		root * /path/to/web/dist
@@ -168,9 +166,12 @@ your.site {
 }
 ```
 
-Build with `VITE_KOIOS_URL=/koios/api/v1` (or the proxy's full URL) and the
-app uses it. Without `VITE_KOIOS_URL` the app falls back to Koios' public
-endpoint, and visitors then need their own provider key.
+Build the web with `VITE_CHAIN_URL=/grifo/chain VITE_FAUCET_URL=/grifo`, and
+run the service with the provider key in its environment
+(`DEMETER_PROJECT_ID`) and its wallet file (see its README). Without
+`VITE_CHAIN_URL` the app reads the chain through Koios (`VITE_KOIOS_URL`, a
+same-origin proxy to Koios preprod), whose public tier is one shared quota
+for every visitor behind the proxy.
 
 Screens at 390 pixels wide, from runs on preprod in headless Chrome with no
 wallet extension, and the site at 1280:
