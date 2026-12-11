@@ -50,7 +50,15 @@ fn schedule(remaining: Int) -> Schedule {
     due,
     every: 30 * day,
     remaining,
+    ada_each: 0,
   }
+}
+
+/// ADA each installment may take: the beneficiary's minimum and the fee.
+const ada_each = 1_600_000
+
+fn funded(remaining: Int) -> Schedule {
+  Schedule { ..schedule(remaining), ada_each }
 }
 
 fn value(tokens: Int, lovelace: Int) {
@@ -470,4 +478,105 @@ test cancel_by_a_script_owner_that_was_invoked() {
     withdrawals: [Pair(Script(owner_script), 0)],
   }
   run(Some(s), Cancel, tx)
+}
+
+// ---------------------------------------------------------------- the ADA it releases
+
+/// A schedule that sets aside `ada_each` per installment: the first of three.
+fn execute_funded(outputs: List<Output>) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [locked(funded(3), 0)],
+    outputs,
+    validity_range: from(due),
+    extra_signatories: [manager_key],
+  }
+}
+
+fn funded_next() -> Schedule {
+  Schedule { ..funded(3), due: due + 30 * day, remaining: 2 }
+}
+
+test execute_releases_ada_each_for_the_beneficiary_and_the_fee() {
+  run(
+    Some(funded(3)),
+    Execute,
+    execute_funded(
+      [
+        at(landlord(), value(rent, ada_each)),
+        rest(funded_next(), 2 * rent, deposit - ada_each),
+      ],
+    ),
+  )
+}
+
+// Stopped because the installment takes one lovelace more than `ada_each`.
+test execute_rejects_releasing_more_than_ada_each() fail {
+  run(
+    Some(funded(3)),
+    Execute,
+    execute_funded(
+      [
+        at(landlord(), value(rent, ada_each)),
+        rest(funded_next(), 2 * rent, deposit - ada_each - 1),
+      ],
+    ),
+  )
+}
+
+test execute_gives_back_all_but_ada_each_after_the_last() {
+  run(
+    Some(funded(1)),
+    Execute,
+    Transaction {
+      ..placeholder,
+      inputs: [locked(funded(1), 0)],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        at(owner(), assets.from_lovelace(deposit - ada_each)),
+      ],
+      validity_range: from(due),
+    },
+  )
+}
+
+// Stopped because the owner gets back one lovelace less than the deposit
+// less `ada_each`.
+test execute_rejects_keeping_more_than_ada_each_after_the_last() fail {
+  run(
+    Some(funded(1)),
+    Execute,
+    Transaction {
+      ..placeholder,
+      inputs: [locked(funded(1), 0)],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        at(owner(), assets.from_lovelace(deposit - ada_each - 1)),
+      ],
+      validity_range: from(due),
+    },
+  )
+}
+
+// Stopped because `ada_each` cannot be negative (it would ask an executor
+// for ADA).
+test execute_rejects_a_negative_ada_each() fail {
+  let s = Schedule { ..schedule(3), ada_each: -1 }
+  run(
+    Some(s),
+    Execute,
+    Transaction {
+      ..placeholder,
+      inputs: [locked(s, 0)],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        rest(
+          Schedule { ..s, due: due + 30 * day, remaining: 2 },
+          2 * rent,
+          deposit + 1,
+        ),
+      ],
+      validity_range: from(due),
+    },
+  )
 }

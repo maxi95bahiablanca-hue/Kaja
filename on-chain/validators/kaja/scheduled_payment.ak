@@ -35,6 +35,11 @@ pub type Schedule {
   every: Int,
   /// Installments left, this one included; at least 1.
   remaining: Int,
+  /// The ADA (lovelace) each installment may take from what waits here: the
+  /// minimum ADA of the beneficiary's output and the executor's fee, set
+  /// aside by the owner. Whoever executes is then never out of pocket, and
+  /// a schedule cannot drain an executor's ADA. At least 0.
+  ada_each: Int,
 }
 
 pub type Action {
@@ -92,6 +97,7 @@ validator scheduled_payment {
           (s.beneficiary != own_address)?,
           (s.beneficiary != s.owner)?,
           (s.amount > 0)?,
+          (s.ada_each >= 0)?,
           (s.remaining >= 1)?,
           (now >= s.due)?,
           (held >= s.amount)?,
@@ -113,8 +119,8 @@ validator scheduled_payment {
 }
 
 /// The rest stays here: one output at this address with at least the ADA
-/// and the rest of the asset, and the same datum but for the next due date
-/// and one installment less.
+/// (less `ada_each`) and the rest of the asset, and the same datum but for
+/// the next due date and one installment less.
 fn continues(
   outputs: List<Output>,
   own_address: Address,
@@ -127,7 +133,7 @@ fn continues(
   and {
     (s.every > 0)?,
     (after == Schedule { ..s, due: s.due + s.every, remaining: s.remaining - 1 })?,
-    (assets.lovelace_of(next.value) >= assets.lovelace_of(input.value))?,
+    (assets.lovelace_of(next.value) >= assets.lovelace_of(input.value) - s.ada_each)?,
     (assets.quantity_of(next.value, s.asset_policy, s.asset_name) >= assets.quantity_of(
       input.value,
       s.asset_policy,
@@ -137,7 +143,7 @@ fn continues(
 }
 
 /// After the last installment, the owner's exact address gets back at least
-/// the ADA and the rest of the asset.
+/// the ADA (less `ada_each`) and the rest of the asset.
 fn gives_back(
   outputs: List<Output>,
   owner: Address,
@@ -156,7 +162,7 @@ fn gives_back(
     fn(o, t) { t + assets.quantity_of(o.value, s.asset_policy, s.asset_name) },
   )
   and {
-    (lovelace >= assets.lovelace_of(input.value))?,
+    (lovelace >= assets.lovelace_of(input.value) - s.ada_each)?,
     (rest >= assets.quantity_of(input.value, s.asset_policy, s.asset_name) - s.amount)?,
   }
 }

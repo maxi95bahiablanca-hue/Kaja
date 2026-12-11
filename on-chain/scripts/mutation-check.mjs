@@ -772,6 +772,24 @@ const RULES = {
     tests: "kaja/pocket_rules",
     mutants: [
       {
+        name: "a pocket may be created with the asset in it",
+        find: "(assets.quantity_of(\n            sum_at_credential(self.outputs, wallet, wallet_token_name),\n            asset_policy,\n            asset_name,\n          ) == 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_pocket_created_with_the_asset", "publish_rejects_the_asset_under_another_output_of_the_pocket"],
+      },
+      {
+        name: "a little of the asset is let in at creation",
+        find: "          ) == 0)?,",
+        replace: "          ) <= 1)?,",
+        killedBy: ["publish_rejects_a_pocket_created_with_the_asset"],
+      },
+      {
+        name: "the asset is counted in every output, not the pocket's",
+        find: "sum_at_credential(self.outputs, wallet, wallet_token_name),\n            asset_policy,",
+        replace: "list.foldl(self.outputs, assets.zero, fn(o, t) { assets.merge(t, o.value) }),\n            asset_policy,",
+        killedBy: ["publish_accepts_the_asset_elsewhere_in_the_transaction"],
+      },
+      {
         name: "registration accepts a negative cap",
         find: "(cap >= 0)?,",
         replace: "True,",
@@ -983,6 +1001,11 @@ const RULES = {
     file: "validators/kaja/scheduled_payment.ak",
     tests: "kaja/scheduled_payment",
     mutants: [
+      { name: "a negative ada_each", find: "(s.ada_each >= 0)?,", replace: "True,", killedBy: ["execute_rejects_a_negative_ada_each"] },
+      { name: "the rest ignores ada_each", find: "assets.lovelace_of(next.value) >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "assets.lovelace_of(next.value) >= assets.lovelace_of(input.value))?,", killedBy: ["execute_releases_ada_each_for_the_beneficiary_and_the_fee"] },
+      { name: "the rest may release more than ada_each", find: "assets.lovelace_of(next.value) >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "assets.lovelace_of(next.value) >= assets.lovelace_of(input.value) - s.ada_each - 1)?,", killedBy: ["execute_rejects_releasing_more_than_ada_each"] },
+      { name: "the last gives back all the ADA", find: "(lovelace >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "(lovelace >= assets.lovelace_of(input.value))?,", killedBy: ["execute_gives_back_all_but_ada_each_after_the_last"] },
+      { name: "the last may keep more than ada_each", find: "(lovelace >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "(lovelace >= assets.lovelace_of(input.value) - s.ada_each - 1)?,", killedBy: ["execute_rejects_keeping_more_than_ada_each_after_the_last"] },
       { name: "anyone cancels", find: "      Cancel ->\n        authorization.is_authorized(\n          s.owner.payment_credential,\n          self.extra_signatories,\n          self.withdrawals,\n        )", replace: "      Cancel -> True", killedBy: ["cancel_rejects_anyone_else"] },
       { name: "a script owner cannot cancel", find: "          self.extra_signatories,\n          self.withdrawals,\n        )", replace: "          self.extra_signatories,\n          [],\n        )", killedBy: ["cancel_by_a_script_owner_that_was_invoked"] },
       { name: "two schedules at once", find: "(own_inputs == 1)?,", replace: "(own_inputs >= 1)?,", killedBy: ["execute_rejects_two_schedules_at_once"] },
@@ -996,9 +1019,9 @@ const RULES = {
       { name: "any address with the key", find: "if o.address == s.beneficiary {", replace: "if o.address.payment_credential == s.beneficiary.payment_credential {", killedBy: ["execute_rejects_paying_another_address"] },
       { name: "a period of zero", find: "(s.every > 0)?,", replace: "True,", killedBy: ["execute_rejects_a_period_of_zero"] },
       { name: "the next schedule is not checked", find: "(after == Schedule { ..s, due: s.due + s.every, remaining: s.remaining - 1 })?,", replace: "True,", killedBy: ["execute_rejects_a_wrong_next_date", "execute_rejects_keeping_the_count", "execute_rejects_a_new_beneficiary"] },
-      { name: "the deposit may leave", find: "(assets.lovelace_of(next.value) >= assets.lovelace_of(input.value))?,", replace: "(assets.lovelace_of(next.value) + 1 >= assets.lovelace_of(input.value))?,", killedBy: ["execute_rejects_taking_ada_from_the_rest"] },
+      { name: "the deposit may leave", find: "(assets.lovelace_of(next.value) >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "(assets.lovelace_of(next.value) + 1 >= assets.lovelace_of(input.value) - s.ada_each)?,", killedBy: ["execute_rejects_taking_ada_from_the_rest"] },
       { name: "part of the rest may leave", find: "    (assets.quantity_of(next.value, s.asset_policy, s.asset_name) >= assets.quantity_of(", replace: "    (assets.quantity_of(next.value, s.asset_policy, s.asset_name) + 1 >= assets.quantity_of(", killedBy: ["execute_rejects_keeping_part_of_the_rest"] },
-      { name: "the owner's deposit may stay behind", find: "(lovelace >= assets.lovelace_of(input.value))?,", replace: "(lovelace + 1 >= assets.lovelace_of(input.value))?,", killedBy: ["execute_rejects_keeping_the_deposit_after_the_last"] },
+      { name: "the owner's deposit may stay behind", find: "(lovelace >= assets.lovelace_of(input.value) - s.ada_each)?,", replace: "(lovelace + 1 >= assets.lovelace_of(input.value) - s.ada_each)?,", killedBy: ["execute_rejects_keeping_the_deposit_after_the_last"] },
       { name: "leftover tokens may stay behind", find: "(rest >= assets.quantity_of(input.value, s.asset_policy, s.asset_name) - s.amount)?,", replace: "True,", killedBy: ["execute_rejects_keeping_leftover_tokens_after_the_last"] },
       { name: "the rest may be split", find: "  expect [next] = list.filter(outputs, fn(o) { o.address == own_address })", replace: "  expect [next, ..] = list.filter(outputs, fn(o) { o.address == own_address })", killedBy: ["execute_rejects_splitting_the_rest"] },
     ],

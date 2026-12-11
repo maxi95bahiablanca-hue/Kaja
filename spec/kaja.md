@@ -559,7 +559,7 @@ for every shop's scheduled payments, each output governed by its own datum.
 
 | | |
 |---|---|
-| **Datum** | `Schedule { owner, beneficiary, asset_policy, asset_name, amount, due, every, remaining }`: who cancels and gets the rest back (an address), who is paid (an exact address), the asset, each installment, the next due date (POSIX ms), the period between installments, and how many are left. |
+| **Datum** | `Schedule { owner, beneficiary, asset_policy, asset_name, amount, due, every, remaining, ada_each }`: who cancels and gets the rest back (an address), who is paid (an exact address), the asset, each installment, the next due date (POSIX ms), the period between installments, how many are left, and the ADA each installment may take from the schedule (the beneficiary's minimum ADA and the executor's fee, set aside by the owner: 1.6 ADA in the app). |
 | **Redeemers** | `Execute` (anyone) and `Cancel` (the owner). |
 
 **Execute.** Anyone may, so a service can pay on time; the rule decides where
@@ -568,15 +568,20 @@ the money goes. All of:
 1. This is the only input from this script in the transaction (a payment to
    the beneficiary cannot count for two schedules).
 2. The beneficiary is neither this script nor the owner.
-3. `amount > 0`, `remaining >= 1`, and the transaction's lower validity bound
-   is at or after `due`.
+3. `amount > 0`, `ada_each >= 0`, `remaining >= 1`, and the transaction's
+   lower validity bound is at or after `due`.
 4. The script output held at least `amount` of the asset, and the outputs at
    exactly `beneficiary` receive at least `amount`.
 5. With more than one installment left: exactly one output at this script,
-   with at least the input's ADA and the rest of the asset, and the same datum
-   but `due + every` and `remaining - 1` (`every > 0`).
+   with at least the input's ADA less `ada_each` and the rest of the asset,
+   and the same datum but `due + every` and `remaining - 1` (`every > 0`).
 6. With the last installment: the outputs at exactly `owner` receive at least
-   the input's ADA and whatever asset is left.
+   the input's ADA less `ada_each` and whatever asset is left.
+
+Whoever executes is never out of pocket: the beneficiary's minimum ADA and
+the fee come out of `ada_each`. The faucet's executor executes only schedules
+whose `ada_each` is at least 1.5 ADA, so nobody can drain it with schedules
+that carry no ADA for their installments.
 
 **Cancel.** The owner's approval (a key signs, or a script is invoked).
 
@@ -600,7 +605,7 @@ compiled code, and so their hashes, unchanged).
 |---|---|
 | **Parameters** | The union of the five rules' parameters: the pocket; the asset, `cap`, `period_length`, `period_offset` (R1); the pause Settings NFT and `pending_pause_ttl` (R3); the safe's hash and NFT name, the `subscription` hash and `grace` (the gate); `max_fee` (5 ADA); `owner`. |
 | **State** | `PocketState { cap: CapState, suppliers: List<Address> }`: R1's count and R2's list, in the pocket's `spenders` map under this one script. |
-| **Publish** | Every parameter check of the five rules (`cap >= 0`, `0 <= period_offset < period_length`, `pending_pause_ttl > 0`, `grace >= 0`, `max_fee > 0`), the count `{ 0, 0 }` and a list of at most 20; unregistration only when the script leaves the pocket (K7). |
+| **Publish** | Every parameter check of the five rules (`cap >= 0`, `0 <= period_offset < period_length`, `pending_pause_ttl > 0`, `grace >= 0`, `max_fee > 0`), the count `{ 0, 0 }` and a list of at most 20; and the pocket holds none of the asset when the script is registered, which the library makes happen in the transaction that creates the pocket: money enters a pocket only by a deposit, out of the safe (K12). Unregistration only when the script leaves the pocket (K7). |
 | **Withdraw** | Both states are read from the NFT-bearing pocket input and output (K10). The fee is at most `max_fee`, whoever signs. With the owner's approval (§7.1): the count stays as it was, and the list may change, up to 20 addresses. Without it: R2 (the list unchanged, no hidden outflows, the pocket's value reaches only listed suppliers), R3 (not paused, a pending pause holding), the gate (the last instant within `paid_until + grace`), and R1 (charged to the one period the range falls in, within the cap, the new count exact). |
 
 **Why.** The library makes every spend of a wallet run every script in its
@@ -868,6 +873,7 @@ have no tests yet.
 | K13, executing | `scheduled_payment` | `execute_pays_a_due_installment_and_keeps_the_rest`, `execute_accepts_a_late_installment`, `execute_rejects_an_installment_before_it_is_due`, `execute_rejects_an_open_lower_bound`, `execute_rejects_paying_one_unit_less`, `execute_rejects_paying_another_address`, `execute_rejects_keeping_part_of_the_rest`, `execute_rejects_taking_ada_from_the_rest`, `execute_rejects_a_wrong_next_date`, `execute_rejects_keeping_the_count`, `execute_rejects_a_new_beneficiary`, `execute_rejects_splitting_the_rest`, `execute_rejects_two_schedules_at_once` |
 | K13, the last installment | `scheduled_payment` | `execute_gives_the_rest_back_after_the_last_installment`, `execute_rejects_keeping_the_deposit_after_the_last`, `execute_rejects_keeping_leftover_tokens_after_the_last` |
 | K13, the schedule | `scheduled_payment` | `execute_rejects_an_amount_of_zero`, `execute_rejects_paying_more_than_is_held`, `execute_rejects_a_period_of_zero`, `execute_rejects_no_installment_left`, `execute_rejects_the_owner_as_beneficiary`, `execute_rejects_this_script_as_beneficiary`, `spend_rejects_an_output_without_a_datum` |
+| K13, the ADA each installment takes | `scheduled_payment` | `execute_releases_ada_each_for_the_beneficiary_and_the_fee`, `execute_rejects_releasing_more_than_ada_each`, `execute_gives_back_all_but_ada_each_after_the_last`, `execute_rejects_keeping_more_than_ada_each_after_the_last`, `execute_rejects_a_negative_ada_each` |
 | K13, cancelling | `scheduled_payment` | `cancel_by_the_owner_takes_everything`, `cancel_rejects_anyone_else`, `cancel_by_a_script_owner_that_was_invoked` |
 | R4, the test tokens | `tusd` (and the same tests for `tars`) | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
@@ -875,6 +881,7 @@ have no tests yet.
 | K2, K3, K4, K12, the fee bound, in one script | `pocket_rules` | `withdraw_accepts_a_payment_to_a_listed_supplier_within_the_cap`, `withdraw_accepts_exactly_the_cap`, `withdraw_rejects_one_unit_above_the_cap`, `withdraw_adds_to_what_was_spent_today`, `withdraw_rejects_going_over_the_cap_with_earlier_spends`, `withdraw_starts_a_new_count_the_next_day`, `withdraw_rejects_a_range_that_crosses_midnight`, `withdraw_rejects_a_payment_to_an_unlisted_address`, `withdraw_rejects_a_deposit_taking_certificate`, `withdraw_rejects_an_output_at_the_pockets_address_without_the_nft`, `withdraw_rejects_a_payment_while_the_brake_is_on`, `withdraw_rejects_a_payment_while_a_pause_is_pending`, `withdraw_accepts_a_payment_once_a_pending_pause_has_lapsed`, `withdraw_accepts_a_payment_while_only_a_release_is_pending`, `withdraw_rejects_a_payment_after_the_grace`, `withdraw_accepts_a_payment_ending_on_the_last_instant_of_the_grace`, `withdraw_rejects_a_payment_one_instant_past_the_grace`, `withdraw_accepts_the_largest_fee`, `withdraw_rejects_a_fee_over_the_bound`, `owner_rejects_a_fee_over_the_bound` |
 | K5, K6, the state | `pocket_rules` | `withdraw_rejects_an_understated_count`, `withdraw_rejects_keeping_the_old_count`, `withdraw_rejects_a_count_from_a_later_period`, `withdraw_rejects_a_transaction_that_adds_the_asset`, `withdraw_rejects_a_manager_adding_a_supplier`, `withdraw_rejects_a_manager_removing_a_supplier`, `owner_rejects_a_count_changed_with_the_approval`, `owner_adds_a_supplier`, `owner_writes_the_longest_list`, `owner_rejects_a_list_one_too_long` |
 | The owner's approval, rule by rule | `pocket_rules` | `owner_release_r1_the_manager_is_stopped`, `owner_release_r1_the_owner_passes`, `owner_release_r2_the_manager_is_stopped`, `owner_release_r2_the_owner_passes`, `owner_release_r3_the_manager_is_stopped`, `owner_release_r3_the_owner_passes`, `owner_release_gate_the_manager_is_stopped`, `owner_release_gate_the_owner_passes`, `owner_release_all_at_once`, `owner_needs_neither_settings_nor_safe_nor_bounds`, `owner_script_that_was_invoked_releases`, `owner_script_that_was_not_invoked_does_not_release`, `owner_stranger_signature_does_not_release` |
+| K12, a pocket is created empty | `pocket_rules` | `publish_rejects_a_pocket_created_with_the_asset`, `publish_rejects_the_asset_under_another_output_of_the_pocket`, `publish_accepts_a_pocket_created_with_ada_and_other_tokens`, `publish_accepts_the_asset_elsewhere_in_the_transaction` |
 | K7, K10, parameters | `pocket_rules` | `publish_accepts_the_initial_state`, `publish_accepts_the_longest_list`, `publish_rejects_a_list_one_supplier_too_long`, `publish_rejects_registration_with_a_count`, `publish_rejects_registration_with_a_period`, `publish_rejects_malformed_state`, `publish_accepts_a_cap_of_zero`, `publish_rejects_a_negative_cap`, `publish_rejects_a_period_offset_as_long_as_the_period`, `publish_rejects_a_negative_period_offset`, `publish_rejects_a_pending_pause_ttl_of_zero`, `publish_accepts_a_grace_of_zero`, `publish_rejects_a_negative_grace`, `publish_rejects_a_fee_bound_of_zero`, `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed`, `withdraw_rejects_a_payment_without_the_pause_settings`, `withdraw_rejects_a_payment_without_the_safe`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
 | K14 on a real ledger | native script, through the safe | `shop.integration.test.ts`, "pays by link": sent from the safe; a third party's spend without the link key is refused by the ledger; a recipient with no funds at all receives it, its fee paid from the link; the same link a second time finds nothing; another link is taken back into the safe by the owner, and a stranger cannot |
 | K1, K9 | | None yet |
@@ -899,8 +906,8 @@ the tests named for it do not notice, fails the check.
 | `billing` (shared code) | 6 | 6 |
 | `subscription_gate` | 8 | 8 |
 | `deposit_from_safe` | 6 | 6 |
-| `scheduled_payment` | 18 | 18 |
-| `pocket_rules` | 32 | 32 |
+| `scheduled_payment` | 23 | 23 |
+| `pocket_rules` | 35 | 35 |
 | `script_store` | 3 | 3 |
 
 The mutants cover each condition of each handler: the parameter and initial
@@ -999,6 +1006,20 @@ vulnerability catalogue.
 The rules are tested one at a time with `aiken check`. Whole pocket
 transactions, through the library's wallet and the rules a pocket has, run on
 the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
+
+### Review of the new scripts (11 December)
+
+`pocket_rules`, `scheduled_payment` and the payment link, read as an
+attacker would. Each real finding was fixed with a test and its mutants.
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | A pocket could be created with the stablecoin already in it: the library's mint does not run the depositors, so that money never went through the safe and the subscription never counted it (K12). | Medium (revenue) | Fixed: `pocket_rules` refuses to register unless the pocket holds none of the asset (`publish_rejects_a_pocket_created_with_the_asset` and three more tests, three mutants). Pockets made with the five separate scripts keep the gap: changing those scripts would change their hashes. |
+| 2 | Executing a scheduled installment made the executor pay the beneficiary's minimum ADA (about 1.2 ADA) and the fee: anyone could drain the executor's wallet with many tiny schedules due at once. | Medium (operations) | Fixed: `ada_each` in the datum; each installment takes it from the schedule (five tests, five mutants), and the executor skips schedules that carry less than 1.5 ADA per installment. The script's address changed with it; schedules made before stay at the previous address, which only their owner can cancel. |
+| 3 | Anyone can create a schedule that names any owner: it shows in that owner's agenda. | Low | Accepted: the money in it is the creator's, and the named owner can cancel it and keep it. |
+| 4 | A payment link is a bearer secret: whoever reads it first (a forwarded chat, a backup) receives the money. | Low, by design | Accepted and said in the app; the owner can take it back while nobody has used it. The secret travels after `#`, so no server sees it. |
+| 5 | The links an owner sent are kept in that browser's storage, secret included, so the owner can share or take them back. | Low | Accepted: a script injected into the page could read them; the app loads scripts only from its own origin. |
+| 6 | `pocket_rules` cannot be added to a pocket that already holds money (finding 1's fix). | Info | Accepted: move the money back to the safe first. |
 
 ### Design decisions to be aware of
 

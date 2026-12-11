@@ -279,10 +279,12 @@ fn unregister() -> Certificate {
   UnregisterCredential { credential: Script(rules_hash), refund: Never }
 }
 
+/// The transaction that creates the pocket (and registers the script): the
+/// pocket starts with ADA only.
 fn registration(data: Data) -> Transaction {
   Transaction {
     ..placeholder,
-    outputs: [pocket_output(pocket_value(balance), [Pair(rules_hash, data)])],
+    outputs: [pocket_output(pocket_value(0), [Pair(rules_hash, data)])],
   }
 }
 
@@ -303,6 +305,71 @@ fn many_suppliers(n: Int) -> List<Address> {
 
 test publish_accepts_the_initial_state() {
   publish_with(params(), register(), registration(initial()))
+}
+
+// Stopped because a pocket created with the asset in it would hold money
+// that never went through the safe, where the subscription counts it.
+test publish_rejects_a_pocket_created_with_the_asset() fail {
+  publish_with(
+    params(),
+    register(),
+    Transaction {
+      ..placeholder,
+      outputs: [pocket_output(pocket_value(1), [Pair(rules_hash, initial())])],
+    },
+  )
+}
+
+test publish_accepts_a_pocket_created_with_ada_and_other_tokens() {
+  publish_with(
+    params(),
+    register(),
+    Transaction {
+      ..placeholder,
+      outputs: [
+        pocket_output(
+          assets.add(
+            pocket_value(0),
+            #"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+            "other",
+            5,
+          ),
+          [Pair(rules_hash, initial())],
+        ),
+      ],
+    },
+  )
+}
+
+// Stopped because money parked without the pocket's NFT at its address is
+// not counted, but money in the pocket itself is: a look-alike name does not
+// hide it.
+test publish_rejects_the_asset_under_another_output_of_the_pocket() fail {
+  publish_with(
+    params(),
+    register(),
+    Transaction {
+      ..placeholder,
+      outputs: [
+        key_output(supplier_key, tusd(5)),
+        pocket_output(pocket_value(7), [Pair(rules_hash, initial())]),
+      ],
+    },
+  )
+}
+
+test publish_accepts_the_asset_elsewhere_in_the_transaction() {
+  publish_with(
+    params(),
+    register(),
+    Transaction {
+      ..placeholder,
+      outputs: [
+        key_output(owner_key, tusd(500)),
+        pocket_output(pocket_value(0), [Pair(rules_hash, initial())]),
+      ],
+    },
+  )
 }
 
 test publish_accepts_the_longest_list() {

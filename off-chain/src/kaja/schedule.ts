@@ -56,7 +56,15 @@ export type Schedule = {
   every: number;
   /** Installments left, the next one included. */
   remaining: number;
+  /**
+   * The ADA (lovelace) each installment may take from the schedule: the
+   * beneficiary's minimum ADA and the executor's fee, set aside by the owner.
+   */
+  adaEach: bigint;
 };
+
+/** What a new schedule sets aside per installment: the beneficiary's minimum ADA and the fee, with room. */
+export const ADA_EACH = 1_600_000n;
 
 export const scheduleToData = (s: Schedule) =>
   mConStr0([
@@ -68,6 +76,7 @@ export const scheduleToData = (s: Schedule) =>
     s.due,
     s.every,
     s.remaining,
+    s.adaEach,
   ]);
 
 type PlutusJson = { int?: number | bigint; bytes?: string; fields?: PlutusJson[]; constructor?: number };
@@ -76,7 +85,7 @@ type PlutusJson = { int?: number | bigint; bytes?: string; fields?: PlutusJson[]
 export function scheduleOf(utxo: UTxO, network: NetworkInput): Schedule | null {
   try {
     const json = deserializeDatum<PlutusJson>(utxo.output.plutusData!);
-    const [owner, beneficiary, policy, name, amount, due, every, remaining] = json.fields ?? [];
+    const [owner, beneficiary, policy, name, amount, due, every, remaining, adaEach] = json.fields ?? [];
     const networkId = networkConfig(network).networkId;
     return {
       owner: serializeAddressObj(owner as never, networkId),
@@ -86,6 +95,7 @@ export function scheduleOf(utxo: UTxO, network: NetworkInput): Schedule | null {
       due: Number(due!.int),
       every: Number(every!.int),
       remaining: Number(remaining!.int),
+      adaEach: BigInt(adaEach!.int!),
     };
   } catch {
     return null;
@@ -133,6 +143,7 @@ export async function createSchedule(
     due: opts.firstDue,
     every: opts.count > 1 ? opts.every : Math.max(opts.every, 1),
     remaining: opts.count,
+    adaEach: ADA_EACH,
   };
   const total = opts.amount * BigInt(opts.count);
   const safeUtxo = await findWalletUtxo(input.provider, safe, input.network);
@@ -151,7 +162,7 @@ export async function createSchedule(
         output({
           address: scheduledPaymentAddress(input.network),
           value: [
-            { unit: "lovelace", quantity: ADA_FOR_DATUM(schedule, input.network, total).toString() },
+            { unit: "lovelace", quantity: (ADA_FOR_DATUM(schedule, input.network, total) + schedule.adaEach * BigInt(opts.count)).toString() },
             { unit: unitOf(safe.asset), quantity: total.toString() },
           ],
           datum: { type: "inline", data: scheduleToData(schedule) },
@@ -180,6 +191,9 @@ export async function executeSchedule(input: ShopInput, utxo: UTxO, now: number,
   const held = BigInt(utxo.output.amount.find((a) => a.unit === unit)?.quantity ?? "0");
   const lovelace = BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
   const rest = held - s.amount;
+  // The installment takes its ADA from the schedule: the beneficiary's
+  // minimum and the fee come out of it, not out of whoever executes.
+  const left = lovelace - s.adaEach;
   const next: Schedule = { ...s, due: s.due + s.every, remaining: s.remaining - 1 };
   const parts: PartEntry[] = [
     spend.plutus({ utxo, script: scheduledPaymentScript(), redeemer: { data: mConStr0([]) } }),
@@ -188,14 +202,14 @@ export async function executeSchedule(input: ShopInput, utxo: UTxO, now: number,
       ? output({
           address: scheduledPaymentAddress(input.network),
           value: [
-            { unit: "lovelace", quantity: lovelace.toString() },
+            { unit: "lovelace", quantity: left.toString() },
             ...(rest > 0n ? [{ unit, quantity: rest.toString() }] : []),
           ],
           datum: { type: "inline", data: scheduleToData(next) },
         })
       : output({
           address: s.owner,
-          value: [{ unit: "lovelace", quantity: lovelace.toString() }, ...(rest > 0n ? [{ unit, quantity: rest.toString() }] : [])],
+          value: [{ unit: "lovelace", quantity: left.toString() }, ...(rest > 0n ? [{ unit, quantity: rest.toString() }] : [])],
         }),
     validity({ from, until: from + ttlMs }),
   ];

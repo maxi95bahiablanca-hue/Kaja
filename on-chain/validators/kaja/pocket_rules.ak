@@ -32,6 +32,7 @@ use cardano/assets.{AssetName, PolicyId}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{Transaction}
 use contracts_library/authorization
+use contracts_library/smart_wallet/checks.{sum_at_credential}
 use contracts_library/smart_wallet/withdrawal
 use contracts_library/smart_wallet/withdrawal_scripts/hidden_outflow_logic.{
   no_hidden_outflows,
@@ -69,8 +70,11 @@ validator pocket_rules(
   owner: Credential,
 ) {
   /// Registration validates every parameter and the initial state: nothing
-  /// counted yet, and a list not too long. Unregistration only when the rule
-  /// is leaving the pocket.
+  /// counted yet, and a list not too long. It also requires the pocket to hold
+  /// none of the asset when the script is registered (the pocket is created
+  /// empty): money reaches a pocket only by a deposit, which
+  /// `deposit_from_safe` limits to the safe, where the subscription counts it.
+  /// Unregistration only when the rule is leaving the pocket.
   publish(_redeemer: Data, certificate: Certificate, self: Transaction) {
     withdrawal.reference_publish(
       certificate,
@@ -89,6 +93,11 @@ validator pocket_rules(
           (max_fee > 0)?,
           (state.cap == CapState { period_end: 0, spent: 0 })?,
           (list.length(state.suppliers) <= max_suppliers)?,
+          (assets.quantity_of(
+            sum_at_credential(self.outputs, wallet, wallet_token_name),
+            asset_policy,
+            asset_name,
+          ) == 0)?,
         }
       },
     )

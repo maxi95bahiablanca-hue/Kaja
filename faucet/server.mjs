@@ -219,7 +219,7 @@ const robots = new Robots({
   maxActive: Number(env("ROBOTS_ACTIVE", "10")),
   perIpPerDay: Number(env("ROBOTS_PER_IP_PER_DAY", "3")),
 });
-const robotTick = () => robots.tick().catch((error) => console.error(`${new Date().toISOString()} robots: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(robotTick, 10_000));
+const robotTick = () => robots.tick().catch((error) => console.error(`${new Date().toISOString()} robots: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(robotTick, 5_000));
 setTimeout(robotTick, 5_000);
 
 const server = createServer(async (req, res) => {
@@ -287,10 +287,14 @@ const server = createServer(async (req, res) => {
 // due is executed, paid from this wallet's ADA for the network fee only. The
 // script lets the money reach the beneficiary and nowhere else.
 const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
+const KEEPER_MIN_ADA_EACH = 1_500_000n;
 async function keep() {
   const { executeSchedule, findSchedules } = await import("kaja-off-chain");
   const tip = await tipTime();
-  const due = (await findSchedules(provider, "preprod")).filter((x) => x.schedule.due <= tip);
+  // Only schedules that carry the ADA their installments need (the
+  // beneficiary's minimum and the fee): any other would cost this wallet ADA
+  // at every installment, and anyone can create one.
+  const due = (await findSchedules(provider, "preprod")).filter((x) => x.schedule.due <= tip && x.schedule.adaEach >= KEEPER_MIN_ADA_EACH);
   for (const { utxo, schedule } of due.slice(0, 10)) {
     const job = queue.then(async () => {
       const built = await executeSchedule({ provider, network: "preprod", wallet }, utxo, await tipTime());
