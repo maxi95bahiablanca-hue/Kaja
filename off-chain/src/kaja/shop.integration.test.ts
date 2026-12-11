@@ -394,7 +394,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     const ownerTusd = await holdings(provider, owner.address, tusd);
     await submit(provider, await closeWallet(asOwner, pocket));
     expect(await findWalletUtxo(provider, pocket, network)).toBeUndefined();
-    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n) * TUSD);
+    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n - 5n) * TUSD);
     const beforeReclaim = await ownerAda();
     await submit(provider, (await reclaimReferenceScripts(asOwner, pocket))!);
     console.log("reference scripts reclaimed: owner got back %s lovelace", (await ownerAda()) - beforeReclaim);
