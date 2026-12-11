@@ -1,0 +1,84 @@
+// The app's way to the chain: a pass-through to a Blockfrost-compatible API
+// (Demeter) that adds the provider key on the server, so the key never
+// reaches a browser or a config file. Only the endpoints the app uses pass;
+// repeated reads are cached for a few seconds, so many visitors do not
+// multiply the provider's quota.
+
+const HEX = "[0-9a-f]";
+const ADDR = "(?:addr_test1|stake_test1)[02-9ac-hj-np-z]{40,120}";
+
+/** [method, path pattern, cache seconds] for every endpoint the app may call. */
+const ROUTES = [
+  ["GET", new RegExp(`^blocks/latest$`), 5],
+  ["GET", new RegExp(`^blocks/${HEX}{64}$`), 3600],
+  ["GET", new RegExp(`^scripts/datum/${HEX}{64}(?:/cbor)?$`), 3600],
+  ["GET", new RegExp(`^epochs/latest/parameters$`), 300],
+  ["GET", new RegExp(`^genesis$`), 3600],
+  ["GET", new RegExp(`^addresses/${ADDR}/utxos(?:/${HEX}{56,120})?$`), 5],
+  ["GET", new RegExp(`^addresses/${ADDR}$`), 5],
+  ["GET", new RegExp(`^txs/${HEX}{64}(?:/utxos|/metadata|/cbor)?$`), 20],
+  ["GET", new RegExp(`^scripts/${HEX}{56}(?:/cbor|/json)?$`), 3600],
+  ["GET", new RegExp(`^assets/${HEX}{56,120}(?:/addresses)?$`), 10],
+  ["GET", new RegExp(`^accounts/${ADDR}(?:/[a-z]+)?$`), 10],
+  ["POST", new RegExp(`^tx/submit$`), 0],
+  ["POST", new RegExp(`^utils/txs/evaluate(?:/utxos)?$`), 0],
+];
+
+/** The cache time for an allowed request (seconds; 0 for none), or null when it is not allowed. */
+export function route(method, path) {
+  for (const [m, pattern, ttl] of ROUTES) if (m === method && pattern.test(path)) return ttl;
+  return null;
+}
+
+/** Only paging and ordering pass as query parameters. */
+export function cleanQuery(search) {
+  const params = new URLSearchParams(search);
+  const kept = new URLSearchParams();
+  for (const key of ["page", "count", "order"]) {
+    const v = params.get(key);
+    if (v !== null && /^[a-z0-9]{1,8}$/.test(v)) kept.set(key, v);
+  }
+  const text = kept.toString();
+  return text ? `?${text}` : "";
+}
+
+/** A small cache of upstream answers, by URL, for a few seconds each. */
+export class ShortCache {
+  constructor(max = 2_000) {
+    this.max = max;
+    this.items = new Map();
+  }
+  get(key, now = Date.now()) {
+    const hit = this.items.get(key);
+    if (!hit) return null;
+    if (hit.until < now) {
+      this.items.delete(key);
+      return null;
+    }
+    return hit;
+  }
+  set(key, value, seconds, now = Date.now()) {
+    if (seconds <= 0) return;
+    if (this.items.size >= this.max) this.items.delete(this.items.keys().next().value);
+    this.items.set(key, { ...value, until: now + seconds * 1000 });
+  }
+}
+
+/** A per-visitor budget: at most `perMinute` requests in any minute. */
+export class Budget {
+  constructor(perMinute) {
+    this.perMinute = perMinute;
+    this.seen = new Map();
+  }
+  allow(who, now = Date.now()) {
+    const recent = (this.seen.get(who) ?? []).filter((t) => now - t < 60_000);
+    if (recent.length >= this.perMinute) {
+      this.seen.set(who, recent);
+      return false;
+    }
+    recent.push(now);
+    this.seen.set(who, recent);
+    if (this.seen.size > 10_000) this.seen.delete(this.seen.keys().next().value);
+    return true;
+  }
+}

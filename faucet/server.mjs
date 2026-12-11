@@ -13,9 +13,10 @@
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { KoiosProvider, MeshWallet, output, TxBuilder } from "@meshsdk/core";
+import { BlockfrostProvider, KoiosProvider, MeshWallet, output, TxBuilder } from "@meshsdk/core";
 
 import { Board, BoardError } from "./board.mjs";
+import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits } from "./limits.mjs";
 
 const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
@@ -39,6 +40,24 @@ function loadWords() {
   return words;
 }
 
+/**
+ * The provider key for the chain pass-through (/grifo/chain/*), from the
+ * environment only. Without it, the pass-through is off and the faucet reads
+ * the chain through Koios.
+ */
+const CHAIN_KEY = env("DEMETER_PROJECT_ID", "").replace(/^dmtr_/, "");
+const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
+const chainCache = new ShortCache();
+const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "1200")));
+
+/** The faucet's own provider: the same upstream as the pass-through when the key is set. */
+function provider0() {
+  if (!CHAIN_KEY) return koios();
+  const provider = new BlockfrostProvider(CHAIN_BASE);
+  provider._axiosInstance.defaults.headers.common.project_id = CHAIN_KEY;
+  return provider;
+}
+
 /** Mesh's KoiosProvider sends "Authorization: Bearer undefined" without a token, which Koios refuses. */
 function koios() {
   const provider = new KoiosProvider("preprod");
@@ -48,7 +67,7 @@ function koios() {
   return provider;
 }
 
-const provider = koios();
+const provider = provider0();
 const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: loadWords() } });
 await wallet.init();
 const faucetAddress = await wallet.getChangeAddress();
@@ -111,6 +130,46 @@ function writeAllowed(ip, now = Date.now()) {
   return true;
 }
 
+/** Forward one allowed request to the upstream API, with the key; cache what may be. */
+async function passThrough(req, res, path, search, origin) {
+  const ttl = route(req.method, path);
+  if (ttl === null) return send(res, 404, { error: "not available" }, origin);
+  const url = `${CHAIN_BASE}/${path}${cleanQuery(search)}`;
+  if (req.method === "GET") {
+    const hit = chainCache.get(url);
+    if (hit) return reply(res, hit.status, hit.type, hit.body);
+  }
+  // Only what reaches the provider counts against a visitor's budget.
+  if (!chainBudget.allow(ipOf(req))) return send(res, 429, { error: "too many requests; slow down" }, origin);
+  let payload;
+  if (req.method === "POST") {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > 64_000) return send(res, 413, { error: "request too large" }, origin);
+      chunks.push(chunk);
+    }
+    payload = Buffer.concat(chunks);
+  }
+  const upstream = await fetch(url, {
+    method: req.method,
+    headers: { project_id: CHAIN_KEY, ...(payload ? { "content-type": req.headers["content-type"] ?? "application/cbor" } : {}) },
+    body: payload,
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = Buffer.from(await upstream.arrayBuffer());
+  const type = upstream.headers.get("content-type") ?? "application/json";
+  if (req.method === "GET" && upstream.status === 200) chainCache.set(url, { status: 200, type, body }, ttl);
+  if (upstream.status >= 400 && upstream.status !== 404) console.error(`${new Date().toISOString()} chain ${req.method} ${path.slice(0, 60)} -> ${upstream.status} ${body.toString("utf-8").slice(0, 200)}`);
+  return reply(res, upstream.status, type, body);
+}
+
+function reply(res, status, type, body) {
+  res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end(body);
+}
+
 async function body(req, limit) {
   let raw = "";
   for await (const chunk of req) {
@@ -134,6 +193,12 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
     if (req.method === "GET" && route === "/health") return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
+
+    // The chain, for the app: an allow-listed pass-through with the key added here.
+    if (parts[0] === "chain") {
+      if (!CHAIN_KEY) return send(res, 404, { error: "not available" }, origin);
+      return await passThrough(req, res, parts.slice(1).join("/"), url.search, origin);
+    }
 
     // The shared board: invitations and approval requests.
     if (parts[0] === "invites" || parts[0] === "requests") {

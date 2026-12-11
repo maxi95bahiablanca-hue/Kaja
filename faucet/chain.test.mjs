@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
+
+const addr = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
+const tx = "ab".repeat(32);
+
+test("only the endpoints the app uses pass, each with its cache time", () => {
+  assert.equal(route("GET", "blocks/latest"), 5);
+  assert.equal(route("GET", `addresses/${addr}/utxos`), 5);
+  assert.equal(route("GET", `addresses/${addr}/utxos/${"cd".repeat(28)}74555344`), 5);
+  assert.equal(route("GET", `txs/${tx}/utxos`), 20);
+  assert.equal(route("GET", `scripts/${"ef".repeat(28)}/cbor`), 3600);
+  assert.equal(route("POST", "tx/submit"), 0);
+  assert.equal(route("POST", "utils/txs/evaluate/utxos"), 0);
+  assert.equal(route("GET", "tx/submit"), null);
+  assert.equal(route("POST", "blocks/latest"), null);
+  assert.equal(route("GET", "pools"), null);
+  assert.equal(route("GET", `addresses/${addr}/../../pools`), null);
+  assert.equal(route("GET", "addresses/addr1mainnetaddressxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/utxos"), null);
+});
+
+test("only paging and ordering pass as query parameters", () => {
+  assert.equal(cleanQuery("?page=2&count=100&order=desc&x=1"), "?page=2&count=100&order=desc");
+  assert.equal(cleanQuery("?page=2%26x%3D1"), "");
+  assert.equal(cleanQuery(""), "");
+});
+
+test("the cache keeps an answer for its seconds and the budget counts a minute", () => {
+  const cache = new ShortCache(2);
+  cache.set("a", { status: 200, body: "1" }, 5, 0);
+  assert.equal(cache.get("a", 4_999).body, "1");
+  assert.equal(cache.get("a", 5_001), null);
+  cache.set("b", { status: 200, body: "2" }, 0, 0);
+  assert.equal(cache.get("b", 0), null);
+  const budget = new Budget(2);
+  assert.equal(budget.allow("x", 0), true);
+  assert.equal(budget.allow("x", 1), true);
+  assert.equal(budget.allow("x", 2), false);
+  assert.equal(budget.allow("x", 60_001), true);
+});

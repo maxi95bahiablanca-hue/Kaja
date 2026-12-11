@@ -99,7 +99,7 @@ export function ManagerApp(p: {
               {mine && <div className="meter" style={{ marginTop: 14 }}><span style={{ transform: `scaleX(${Number(mine.left) / Number(mine.cap || 1n)})` }} /></div>}
             </section>
             {status?.brake === "on" && <p className="err" style={{ margin: "14px 4px 0" }}>{t.manager.braked}</p>}
-            <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={p.busy || !mine?.open} onClick={() => setPaying(true)}><Icon name="send" />{t.pay.title}</button>
+            <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={p.busy || !mine?.open || status?.brake === "on"} onClick={() => setPaying(true)}><Icon name="send" />{t.pay.title}</button>
 
             <div className="section-h"><h2>{t.manager.suppliers}</h2><span className="linkbtn">{view.manager.pocket.pocket.suppliers.length}</span></div>
             <div className="card">

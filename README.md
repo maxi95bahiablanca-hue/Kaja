@@ -78,7 +78,10 @@ just frontend       # builds the validators and the off-chain library, then serv
 Two pages, in Spanish (Argentina) and English, marked so browsers do not
 machine-translate them:
 
-- **The site** (`/`): what Kaja is, for whom and what it costs.
+- **The site** (`/`): for whom Kaja is ("Does your business run on
+  dollars?"), how it is used in three steps, what it costs, and a button into
+  the app; captures of the real app in phone frames, a slot for a short
+  video, nothing technical (the footer links here, "For developers").
 - **The app** (`/app.html`), mobile first. Enter without an account (a key
   made and kept in that browser, test network only) or with a browser wallet
   (Lace, Eternl). A new business names its safe; the app opens it on chain
@@ -109,11 +112,13 @@ no wallet extension: an owner and a manager in two browsers, from opening the
 safe and inviting the manager to a payment within the budget and a request
 the owner approved.
 
-**No provider key is needed, and none is ever built into the site.** The app
-reads the chain through Koios served from its own origin (see
-[Hosting](#hosting)); `just frontend` does the same through Vite's proxy.
-[`web/.env.example`](web/.env.example) lists the build settings:
-`VITE_KOIOS_URL`, `VITE_FAUCET_URL` and, when it is set up,
+**No provider key is ever built into the site.** The hosted app reads and
+writes the chain through its own server (`/grifo/chain`, a Blockfrost-compatible
+pass-through in [`faucet/`](faucet/) that adds the provider key on the server,
+with an allow list, a short cache and a per-visitor budget); without it, it
+falls back to Koios served from its own origin. `just frontend` does the same
+through Vite's proxy. [`web/.env.example`](web/.env.example) lists the build
+settings: `VITE_CHAIN_URL`, `VITE_KOIOS_URL`, `VITE_FAUCET_URL` and, when it is set up,
 `VITE_UTXOS_PROJECT_ID` (sign-in with Google through UTXOS; until then the
 button does not show).
 
@@ -156,32 +161,17 @@ Build with `VITE_KOIOS_URL=/koios/api/v1` (or the proxy's full URL) and the
 app uses it. Without `VITE_KOIOS_URL` the app falls back to Koios' public
 endpoint, and visitors then need their own provider key.
 
-**Measured** with Lighthouse 12 (mobile preset, headless Chrome, `vite preview`
-of the static build), in both languages: Performance 100, Accessibility 100,
-Best practices 100, SEO 100; first contentful paint 1.2 s, largest contentful
-paint 1.3 s, total blocking time 0 ms, 106 KiB transferred. The initial
-JavaScript is 59 KB gzipped; Mesh and the off-chain library (about 1.8 MB
-gzipped) load when a wallet connects, and the safe's 73 frames (712 KB) when
-it comes near the screen. Scrolling was checked with a mouse wheel and with
-simulated touch: the page moves at every step and the safe closes again on
-the way up.
-
-Hero animation generated with Grok (xAI) by the team.
-
-Screens at 360, 390 and 1280 pixels wide, Spanish and English (static build,
-headless Chrome; no horizontal scrolling at any of them). The trial screens are
-from a run on preprod with no provider key.
+Screens at 390 pixels wide, from runs on preprod in headless Chrome with no
+wallet extension, and the site at 1280:
 
 <p>
-<img src="docs/screenshots/es-w360-hero.webp" width="180" alt="La portada a 360 px: qué es Kaja y para quién" />
-<img src="docs/screenshots/es-w390-how-open.webp" width="180" alt="A 390 px: la caja abierta, con sus leyendas" />
-<img src="docs/screenshots/es-w390-price.webp" width="180" alt="A 390 px: el precio, 10 USD por mes" />
-<img src="docs/screenshots/es-w390-trial-refused.webp" width="180" alt="La prueba a 390 px: la cadena rechaza el gasto de más" />
+<img src="docs/screenshots/app-entry.webp" width="180" alt="La entrada de la app" />
+<img src="docs/screenshots/app-owner.webp" width="180" alt="El panel del dueño, con un pedido de aprobación" />
+<img src="docs/screenshots/app-pay.webp" width="180" alt="Pagar desde la caja, con una descripción" />
+<img src="docs/screenshots/app-invite.webp" width="180" alt="El encargado abre la invitación" />
+<img src="docs/screenshots/app-manager.webp" width="180" alt="El panel del encargado: disponible hoy y su pedido aprobado" />
 </p>
-<p>
-<img src="docs/screenshots/en-w1280-hero.webp" width="420" alt="At 1280 px: what Kaja is, with the opened safe" />
-<img src="docs/screenshots/en-w1280-trial.webp" width="420" alt="At 1280 px: the guided trial before connecting a wallet" />
-</p>
+<p><img src="docs/screenshots/site-1280.webp" width="640" alt="The site at 1280 px" /></p>
 
 ## Preprod deployment
 

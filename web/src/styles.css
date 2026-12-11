@@ -80,15 +80,8 @@ button.link { background: none; border: none; color: var(--accent); padding: 8px
 .hero h1 { font-size: clamp(2.25rem, 7.6vw, 4.2rem); line-height: 1.04; letter-spacing: -0.035em; max-width: 16ch; margin-bottom: 20px; }
 .hero .lede { max-width: 560px; font-size: 1.12rem; }
 .trust { margin-top: 22px; color: var(--soft); font-size: 0.92rem; padding-left: 12px; border-left: 2px solid var(--accent); }
-.hero-visual { display: none; }
 @media (min-width: 880px) {
   .hero { grid-template-columns: 1.25fr 1fr; align-items: center; min-height: calc(100svh - 56px); padding-top: 32px; }
-  .hero-visual {
-    display: block; aspect-ratio: 540 / 810; max-height: 72vh; justify-self: center; width: 100%;
-    background: url(/hero/f073.webp) center / contain no-repeat;
-    -webkit-mask-image: radial-gradient(closest-side, #000 74%, transparent 100%);
-    mask-image: radial-gradient(closest-side, #000 74%, transparent 100%);
-  }
 }
 
 /* ---------------------------------------------------------------- sections */
@@ -188,3 +181,13 @@ input.grow { flex: 1 1 200px; min-width: 0; }
   .hide-sm { display: none; }
   .step { grid-template-columns: 1fr; gap: 10px; }
 }
+
+/* ---------------------------------------------------------------- the app in a phone, with a fixed box */
+.phone { margin: 0; justify-self: center; width: min(300px, 78vw); aspect-ratio: 300 / 649; border-radius: 36px; padding: 8px; background: #0b0c10; border: 1px solid var(--line); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.04); }
+.phone img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; border-radius: 28px; }
+.phones { display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; }
+@media (min-width: 880px) { .phones .phone { width: 250px; } .phones .phone:nth-child(2) { margin-top: 64px; } }
+.soon { margin-top: 24px; color: var(--soft); font-size: 0.95rem; padding-left: 12px; border-left: 2px solid var(--stop); }
+.video-slot { margin: 24px auto 0; max-width: 880px; aspect-ratio: 16 / 9; width: 100%; border-radius: var(--radius); border: 1px solid var(--line); background: radial-gradient(ellipse at center, var(--surface-2), var(--surface)); display: grid; place-items: center; color: var(--soft); }
+.final { text-align: center; display: grid; justify-items: center; gap: 14px; }
+.final .section-title { margin-bottom: 0; }

@@ -7,7 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test limits.test.mjs board.test.mjs"
+    "test": "node --test limits.test.mjs board.test.mjs chain.test.mjs"
   },
   "dependencies": {
     "@meshsdk/core": "2.0.1"

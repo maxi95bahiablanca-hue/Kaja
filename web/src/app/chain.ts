@@ -14,6 +14,7 @@ import {
 import {
   awaitReferenceScripts,
   awaitTx,
+  blockfrostProvider,
   closeWallet,
   createWallet,
   DAY_UTC_MINUS_3,
@@ -66,8 +67,21 @@ const DRAFT_KEY = "kaja.app.draft.v1";
 
 type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<number> }> };
 
-/** Koios, from the site's own origin when it serves one (no key, no CORS block). */
+/**
+ * The chain, read and written through the site's own server when it is built
+ * with VITE_CHAIN_URL (a Blockfrost-compatible pass-through that adds the
+ * provider key on the server: ../../../faucet/chain.mjs); otherwise Koios,
+ * from the site's own origin when it serves one.
+ */
+const CHAIN_URL = (import.meta.env.VITE_CHAIN_URL ?? "").trim().replace(/\/+$/, "");
+const usesBlockfrost = CHAIN_URL.length > 0;
+
 function makeProvider() {
+  if (usesBlockfrost) return blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "");
+  return koiosProvider();
+}
+
+function koiosProvider() {
   const configured = (import.meta.env.VITE_KOIOS_URL ?? "").trim() || (import.meta.env.DEV ? "/koios/api/v1" : "");
   const provider = configured
     ? new KoiosProvider(configured.startsWith("/") ? `${window.location.origin}${configured}` : configured)
@@ -79,6 +93,7 @@ function makeProvider() {
   return provider;
 }
 type Provider = ReturnType<typeof makeProvider>;
+
 
 /** A recovery phrase kept in this browser, made on first use. Test network only. */
 function browserWords(key: string): string[] {
@@ -412,26 +427,57 @@ export class KajaApp {
     return new ProtocolSettings({ provider: this.provider, network: NETWORK, wallet: this.wallet, deployment: shop.pause });
   }
 
+  /** The time of the chain's latest block: never ahead of the ledger, unlike the local clock. */
+  private async tipTime(): Promise<number> {
+    try {
+      if (usesBlockfrost) {
+        const block = (await this.provider.get("blocks/latest")) as { time?: number };
+        if (block?.time) return Number(block.time) * 1000;
+      } else {
+        const tip = (await this.provider.get("tip")) as { block_time?: number }[] | { block_time?: number };
+        const t = Array.isArray(tip) ? tip[0]?.block_time : tip?.block_time;
+        if (t) return Number(t) * 1000;
+      }
+    } catch {
+      // Fall back to the local clock, well behind.
+    }
+    return Date.now() - 60_000;
+  }
+
   /**
-   * Pull or release the brake, as one operation. Pulling binds from the first
-   * transaction; both then apply it, which the brake allows right after.
+   * Pull or release the brake, as one operation. A proposal binds as soon as
+   * it lands (a pause stops the managers at once); the operation then applies
+   * it, which the brake allows once the proposal's window has passed. A
+   * proposal left pending by an interrupted operation is applied first.
    */
   async setBrake(shop: AppShop, on: boolean, step: Step): Promise<void> {
     const brake = this.brakeSettings(shop);
-    const proposed = await brake.proposePaused(on, now());
-    await this.send(proposed.built, step);
-    // The proposal can be applied once its notice (none for the brake) has
-    // passed and the indexer shows it: keep trying for a few minutes.
-    const deadline = Date.now() + 6 * 60_000;
-    for (;;) {
-      await pause(10_000);
-      try {
-        await this.send(await brake.apply(now()), step);
-        return;
-      } catch (error) {
-        if (Date.now() > deadline) throw error;
+    const applyWhenReady = async (applyAfter: number) => {
+      const deadline = Date.now() + 10 * 60_000;
+      for (;;) {
+        const t = await this.tipTime();
+        if (t >= applyAfter) {
+          try {
+            await this.send(await brake.apply(t), step);
+            return;
+          } catch (error) {
+            if (Date.now() > deadline) throw error;
+          }
+        } else if (Date.now() > deadline) {
+          throw new Error("The brake's proposal could not be applied in time");
+        }
+        await pause(10_000);
       }
+    };
+    let state = await brake.read();
+    if (state.pending) {
+      await applyWhenReady(state.pending.applyAfter);
+      for (let n = 0; n < 20 && (state = await brake.read()).pending; n++) await pause(5_000);
     }
+    if (state.paused === on) return;
+    const proposed = await brake.proposePaused(on, await this.tipTime(), 150_000);
+    await this.send(proposed.built, step);
+    await applyWhenReady(proposed.applyAfter);
   }
 
   /** Close a manager's pocket: everything in it comes back, and the ADA of its rules. */

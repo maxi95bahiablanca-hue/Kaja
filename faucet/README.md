@@ -30,6 +30,17 @@ Each invitation has two random tokens, one per side, and only a side's token
 writes that side. Writes are limited to 60 a minute per visitor. The board is
 one JSON file in `FAUCET_DATA_DIR` (default `faucet/data/`, not in git).
 
+And it is the app's **way to the chain** (`/grifo/chain/*`, [`chain.mjs`](chain.mjs)):
+a pass-through to a Blockfrost-compatible API (Demeter preprod by default)
+that adds the provider key here, from `DEMETER_PROJECT_ID`, so the key never
+reaches a browser or a file. Only the endpoints the app uses pass (an allow
+list: the chain tip, protocol parameters, address and transaction UTxOs,
+scripts, submit and evaluate), only paging parameters go through, repeated
+reads are cached for 5 seconds (an hour for scripts), and each visitor gets
+1,200 requests a minute that reach the provider (cached answers do not count). Without the key the pass-through is off (404) and the
+faucet itself reads the chain through Koios. The web uses it when built with
+`VITE_CHAIN_URL=/grifo/chain`.
+
 ## What it refuses
 
 - Anything but a preprod address (`addr_test1…`).
@@ -67,6 +78,9 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `60` | Limits |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
 | `FAUCET_DATA_DIR` | `faucet/data` | Where the shared board is kept |
+| `DEMETER_PROJECT_ID` | (none) | The provider key for `/grifo/chain`; from the environment only |
+| `CHAIN_UPSTREAM` | Demeter preprod | A Blockfrost-compatible base URL |
+| `CHAIN_PER_MINUTE` | `1200` | Requests a minute per visitor that reach the provider |
 
 Behind Caddy, same origin as the web app. Every connection then comes from
 127.0.0.1, so the service takes the visitor's IP from the last
