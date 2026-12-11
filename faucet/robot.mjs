@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { BoardError } from "./board.mjs";
 
 /** How long after its pocket has money the robot pays, and then asks. */
-export const PAY_AFTER_MS = 20_000;
-export const ASK_AFTER_MS = 15_000;
+export const PAY_AFTER_MS = 5_000;
+export const ASK_AFTER_MS = 8_000;
 /** A robot that is not given its pocket within this time stops. */
 const LIFETIME_MS = 3 * 3_600_000;
 const MAX_ERRORS = 8;

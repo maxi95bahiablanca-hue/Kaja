@@ -4,7 +4,7 @@
 import type { PocketPlan, SafePlan, SettingsDeployment } from "kaja-off-chain";
 
 /** The owner's side of an invitation on the shared board. */
-export type InviteRef = { id: string; ownerToken: string };
+export type InviteRef = { id: string; ownerToken: string; robot?: boolean };
 
 export type ManagerEntry = { name: string; address: string; pocket: PocketPlan; invite?: InviteRef };
 
@@ -17,6 +17,8 @@ export type PendingInvite = InviteRef & {
   createdAt: number;
   /** A test manager run by the faucet (test network only). */
   robot?: boolean;
+  /** The pocket planned and its scripts published while the invitation waits. */
+  prepared?: PocketPlan;
 };
 
 /** Someone the business pays. The test network's contacts come with every field. */

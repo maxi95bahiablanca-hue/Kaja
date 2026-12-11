@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, pairingCode, type PayRequest, robotStatus, startRobot, testContacts } from "./board";
 import type { AppStatus, KajaApp, Step } from "./chain";
+import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
@@ -161,13 +162,53 @@ export function App() {
     ];
     void (async () => {
       for (const x of plans) {
-        await track({ kind: "schedule", title: x.c.name, amount: -(x.amount * BigInt(x.count)), note: x.note, to: x.c.address, who: t.you }, (step) =>
-          kaja.schedulePayment(shop, { beneficiary: x.c.address, amount: x.amount, firstDue: x.firstDue(), every: x.every, count: x.count, note: x.note }, step),
-        );
+        await track({ kind: "schedule", title: x.c.name, amount: -(x.amount * BigInt(x.count)), note: x.note, to: x.c.address, who: t.you }, async (step) => {
+          // Set up in the background: a refusal (a coin the indexer still listed) is tried again.
+          for (let attempt = 1; ; attempt++) {
+            try {
+              return await kaja.schedulePayment(shop, { beneficiary: x.c.address, amount: x.amount, firstDue: x.firstDue(), every: x.every, count: x.count, note: x.note }, step);
+            } catch (error) {
+              if (attempt >= 3) throw error;
+              await new Promise((r) => setTimeout(r, 15_000));
+            }
+          }
+        });
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kaja, shop, status]);
+
+  /** Change the business from its latest state (for work that finishes later). */
+  const updateShop = useCallback(
+    (change: (s: AppShop) => AppShop) => {
+      setShopState((prev) => {
+        if (!prev) return prev;
+        const next = change(prev);
+        if (kaja) saveShop(kaja.keyHash, next);
+        return next;
+      });
+    },
+    [kaja],
+  );
+
+  /** Get the pocket of an invitation ready in the background, so accepting it takes one transaction. */
+  const preparing = useRef<Record<string, Promise<PocketPlan | undefined>>>({});
+  const prepare = useCallback(
+    (inv: PendingInvite) => {
+      if (!kaja || !shop) return;
+      preparing.current[inv.id] = kaja
+        .preparePocket(shop, { cap: inv.cap, suppliers: inv.supplier ? [inv.supplier.address] : [] })
+        .then((plan) => {
+          updateShop((s) => ({ ...s, invites: (s.invites ?? []).map((x) => (x.id === inv.id ? { ...x, prepared: plan } : x)) }));
+          return plan;
+        })
+        .catch((e) => {
+          console.warn("kaja: prepare", String((e as Error)?.message ?? e).slice(0, 200));
+          return undefined;
+        });
+    },
+    [kaja, shop, updateShop],
+  );
 
   /** Turn an error into a sentence the visitor can act on. */
   const explain = useCallback(
@@ -341,6 +382,13 @@ export function App() {
     const id = setInterval(() => void refresh(), 20_000);
     return () => clearInterval(id);
   }, [refresh]);
+  // A test manager acts within seconds: look at the board more often while one is at work.
+  const robotAtWork = !!shop && ((shop.invites ?? []).some((i) => i.robot) || shop.managers.some((m) => m.invite?.robot));
+  useEffect(() => {
+    if (!robotAtWork) return;
+    const id = setInterval(() => void pollBoard(), 5_000);
+    return () => clearInterval(id);
+  }, [robotAtWork, pollBoard]);
 
   // ------------------------------------------------------------ operations
 
@@ -441,8 +489,10 @@ export function App() {
             }}
             onGive={(inv, address) => {
               void track({ kind: "manager", title: inv.name, who: t.you }, async (step) => {
-                const entry = await kaja.addManager(shop, { name: inv.name, managerAddress: address, cap: inv.cap, suppliers: inv.supplier ? [inv.supplier.address] : [] }, step);
-                const withInvite = { ...entry, invite: { id: inv.id, ownerToken: inv.ownerToken } };
+                // A pocket still being prepared is waited for, not planned twice.
+                const prepared = inv.prepared ?? (await preparing.current[inv.id]);
+                const entry = await kaja.addManager(shop, { name: inv.name, managerAddress: address, cap: inv.cap, suppliers: inv.supplier ? [inv.supplier.address] : [] }, step, { prepared, noAda: inv.robot });
+                const withInvite = { ...entry, invite: { id: inv.id, ownerToken: inv.ownerToken, ...(inv.robot ? { robot: true } : {}) } };
                 const contacts = [...(shop.contacts ?? []), ...(inv.supplier && !(shop.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])];
                 const next = { ...shop, managers: [...shop.managers, withInvite], contacts, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) };
                 setShop(next);
@@ -543,6 +593,7 @@ export function App() {
                     const inv: PendingInvite = { ...created, name, cap: 50n * USD, supplier: supplier ? { name: supplier.name, address: supplier.address } : undefined, createdAt: Date.now(), robot: true };
                     setShop({ ...shop, invites: [...(shop.invites ?? []), inv] });
                     setTab("home");
+                    prepare(inv);
                   } catch (e) {
                     setToast(explain(e));
                   }
@@ -585,6 +636,7 @@ export function App() {
             const inv: PendingInvite = { ...created, name: m.name, cap: m.cap, supplier: m.supplier, createdAt: Date.now() };
             setShop({ ...shop, invites: [...(shop.invites ?? []), inv], contacts: [...(shop.contacts ?? []), ...(m.supplier && !(shop.contacts ?? []).some((c) => c.address === m.supplier!.address) ? [m.supplier] : [])] });
             setSheet({ kind: "inviteLink", invite: inv });
+            prepare(inv);
           } catch (e) {
             setToast(explain(e));
           }

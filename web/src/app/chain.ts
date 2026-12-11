@@ -46,6 +46,7 @@ import {
   paySubscription,
   periodEndAt,
   planPocket,
+  type PocketPlan,
   planSafe,
   pocketLinkTo,
   pocketRuleScripts,
@@ -245,6 +246,18 @@ export class KajaApp {
     }
     step("waiting", built.txHash);
     await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
+    // An indexer can show the new outputs a moment before it drops the spent
+    // ones; the next transaction must not pick one of those (the safe's, the
+    // wallet's coins): wait until they are gone.
+    const spent = (built.inputs ?? []) as { txHash: string; outputIndex: number; address?: string }[];
+    const at = [...new Set(spent.map((i) => i.address).filter((a): a is string => !!a && a !== scriptStoreAddress(NETWORK)))].slice(0, 3);
+    for (const address of at) {
+      for (let tries = 0; tries < 15; tries++) {
+        const listed = await this.provider.fetchAddressUTxOs(address).catch(() => []);
+        if (!listed.some((u) => spent.some((i) => i.txHash === u.input.txHash && i.outputIndex === u.input.outputIndex))) break;
+        await pause(2_000);
+      }
+    }
     step("done", built.txHash);
     return built.txHash;
   }
@@ -400,31 +413,61 @@ export class KajaApp {
 
 
   /** Give a manager a pocket: a daily budget and the suppliers they may pay. */
-  async addManager(shop: AppShop, m: { name: string; managerAddress: string; cap: bigint; suppliers: string[] }, step: Step): Promise<ManagerEntry> {
+  /** A pocket's plan: its scripts do not name the manager (only the floor's datum does). */
+  private planManagerPocket(shop: AppShop, m: { managerKeyHash: string; cap: bigint; suppliers: string[] }) {
     const pauseRef = settingsRefFor(shop.pause, 0);
-    const pocket = await this.fresh(
-      () =>
-        planPocket(this.input(), {
-          floorApplyDelay: 60_000,
-          rules: {
-            managerKeyHash: deserializeAddress(m.managerAddress).pubKeyHash,
-            suppliers: m.suppliers,
-            ...pocketLinkTo(shop.safe),
-            cap: m.cap,
-            ...DAY_UTC_MINUS_3,
-            pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
-            pendingPauseTtl: 600_000,
-          },
-        }),
-      step,
-    );
+    return planPocket(this.input(), {
+      floorApplyDelay: 60_000,
+      rules: {
+        managerKeyHash: m.managerKeyHash,
+        suppliers: m.suppliers,
+        ...pocketLinkTo(shop.safe),
+        cap: m.cap,
+        ...DAY_UTC_MINUS_3,
+        pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
+        pendingPauseTtl: 600_000,
+      },
+    });
+  }
+
+  /**
+   * Get a pocket ready while the invitation waits: plan it and publish its
+   * scripts, which do not depend on who the manager is. When the manager
+   * accepts, only the transaction that creates the pocket is left.
+   */
+  async preparePocket(shop: AppShop, m: { cap: bigint; suppliers: string[] }): Promise<PocketPlan> {
+    const quiet: Step = () => {};
+    const pocket = await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash: this.keyHash, ...m }), quiet);
+    const input = this.input();
+    for (let built = await publishWalletScripts(input, pocket); built; built = await publishWalletScripts(input, pocket)) await this.send(built, quiet);
+    return pocket;
+  }
+
+  async addManager(
+    shop: AppShop,
+    m: { name: string; managerAddress: string; cap: bigint; suppliers: string[] },
+    step: Step,
+    opts: { prepared?: PocketPlan; noAda?: boolean } = {},
+  ): Promise<ManagerEntry> {
+    const managerKeyHash = deserializeAddress(m.managerAddress).pubKeyHash;
+    // A pocket prepared for this invitation, if its seed is still there and its terms match.
+    const ready =
+      opts.prepared &&
+      opts.prepared.pocket.cap === m.cap &&
+      JSON.stringify(opts.prepared.pocket.suppliers) === JSON.stringify(m.suppliers) &&
+      (await this.seedLeft(opts.prepared))
+        ? { ...opts.prepared, pocket: { ...opts.prepared.pocket, managerKeyHash } }
+        : undefined;
+    const pocket = ready ?? (await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash, cap: m.cap, suppliers: m.suppliers }), step));
     await this.build(pocket, step);
     // The manager pays the network's fees in ADA: give them some to start.
-    const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
-      [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
-      { payer: this.wallet },
-    );
-    await this.send(built, step);
+    if (!opts.noAda) {
+      const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+        [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
+        { payer: this.wallet },
+      );
+      await this.send(built, step);
+    }
     return { name: m.name, address: m.managerAddress, pocket };
   }
 
