@@ -15,6 +15,22 @@ export type PendingInvite = InviteRef & {
   cap: bigint;
   supplier?: { name: string; address: string };
   createdAt: number;
+  /** A test manager run by the faucet (test network only). */
+  robot?: boolean;
+};
+
+/** Someone the business pays. The test network's contacts come with every field. */
+export type Contact = {
+  name: string;
+  address: string;
+  /** Made for the test network: shown with a discreet tag. */
+  test?: boolean;
+  category?: "supplier" | "rent" | "wages" | "other";
+  /** What they do or sell. */
+  trade?: string;
+  /** Their alias, without the `$`. */
+  alias?: string;
+  note?: string;
 };
 
 export type AppShop = {
@@ -25,8 +41,27 @@ export type AppShop = {
   pause: SettingsDeployment;
   managers: ManagerEntry[];
   /** People the owner paid and chose to keep, with a name. */
-  contacts?: { name: string; address: string }[];
+  contacts?: Contact[];
   invites?: PendingInvite[];
+  /** The test contacts were added (test network only), once. */
+  seeded?: boolean;
+  /** The test network's sample schedule was set up, once. */
+  agendaSeeded?: boolean;
+  /** Money sent by link: the link's key stays here so the owner can share it again or take it back. */
+  links?: SentLink[];
+};
+
+/** A payment sent by link. */
+export type SentLink = {
+  /** The link key's hash: where the money waits follows from it and the owner's key. */
+  id: string;
+  key: string;
+  name: string;
+  note: string;
+  /** In the currency's smallest unit, as a decimal string. */
+  amount: string;
+  at: number;
+  state: "waiting" | "received" | "back";
 };
 
 /** What a manager's app keeps: the invitation, and once given, their pocket in the shop. */
@@ -39,7 +74,7 @@ export type ManagerView = {
   contacts: { name: string; address: string }[];
 };
 
-export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet" | "request" | "schedule" | "unschedule" | "installment";
+export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet" | "request" | "schedule" | "unschedule" | "installment" | "link" | "linkback";
 
 /** One operation, one row: its state changes in place. */
 export type Activity = {
@@ -55,6 +90,10 @@ export type Activity = {
   status: "signing" | "waiting" | "done" | "failed";
   tx?: string;
   error?: string;
+  /** For a payment by link: the link's id. */
+  link?: string;
+  /** Who was paid, when it is an address. */
+  to?: string;
 };
 
 const SHOP = "kaja.app.shop.v3";

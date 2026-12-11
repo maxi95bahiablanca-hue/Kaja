@@ -1,0 +1,156 @@
+// A test manager for one person trying the app alone, on the test network
+// only. The owner adds it from the team screen: it accepts the invitation as
+// a real manager does (its 4-digit code shows on the owner's screen), and once
+// it has its pocket and money in it, it pays a supplier within the day's
+// budget and then asks the owner to approve one that goes over. Its keys are
+// derived on the server from the faucet's own recovery phrase and never leave
+// it. The chain side is injected (see robot-chain.mjs), so the steps can be
+// tested without a network.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { BoardError } from "./board.mjs";
+
+/** How long after its pocket has money the robot pays, and then asks. */
+export const PAY_AFTER_MS = 20_000;
+export const ASK_AFTER_MS = 15_000;
+/** A robot that is not given its pocket within this time stops. */
+const LIFETIME_MS = 3 * 3_600_000;
+const MAX_ERRORS = 8;
+const USD = 1_000_000n;
+
+/** The same code the app shows (board.ts `pairingCode`). */
+export function pairingCode(inviteId, address) {
+  const digest = createHash("sha256").update(`kaja:${inviteId}:${address}`).digest();
+  return String(digest.readUInt32BE(0) % 10_000).padStart(4, "0");
+}
+
+const reviver = (_k, v) => (v !== null && typeof v === "object" && typeof v.$bigint === "string" ? BigInt(v.$bigint) : v);
+
+/** What the robot does with its pocket: pay part of the day's budget, then ask for more than is left. */
+export function robotPlan(planText) {
+  const view = JSON.parse(planText, reviver);
+  const pocket = view.manager.pocket;
+  const cap = BigInt(pocket.pocket.cap);
+  const to = pocket.pocket.suppliers[0];
+  if (!to) return null;
+  const toName = (view.contacts ?? []).find((c) => c.address === to)?.name ?? "";
+  // 40 % of the day's budget, in whole dollars, at least one.
+  const pay = cap * 4n / 10n / USD * USD || USD;
+  return { pocket, view, to, toName, pay, ask: cap };
+}
+
+export class Robots {
+  /**
+   * `chain`: { walletFor(index) -> {address, wallet}, fund(address), pocketBalance(view), pay(view, wallet, {to, amount, note}) -> txHash }.
+   */
+  constructor({ board, dir, chain, now = () => Date.now(), maxActive = 10, perIpPerDay = 3, payAfterMs = PAY_AFTER_MS, askAfterMs = ASK_AFTER_MS }) {
+    Object.assign(this, { board, chain, now, maxActive, perIpPerDay, payAfterMs, askAfterMs });
+    this.file = dir ? join(dir, "robots.json") : null;
+    this.data = { next: 0, robots: {} };
+    if (this.file && existsSync(this.file)) this.data = JSON.parse(readFileSync(this.file, "utf-8"));
+    if (dir) mkdirSync(dir, { recursive: true });
+    this.wallets = new Map();
+    this.busy = false;
+  }
+
+  #save() {
+    if (!this.file) return;
+    writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data));
+    renameSync(`${this.file}.tmp`, this.file);
+  }
+
+  /** A robot takes the manager's side of an invitation the owner just made. */
+  start(inviteId, managerToken, ip) {
+    const invite = this.board.getInvite(inviteId, managerToken);
+    if (invite.side !== "manager") throw new BoardError(403, "the manager's link is needed");
+    if (invite.status !== "open") throw new BoardError(409, "the invitation was already answered");
+    if (this.data.robots[inviteId]) return this.status(inviteId, managerToken);
+    const now = this.now();
+    const all = Object.values(this.data.robots);
+    if (all.filter((r) => r.state !== "done").length >= this.maxActive) throw new BoardError(429, "too many test managers at work; try again in a few minutes");
+    if (all.filter((r) => r.ip === ip && now - r.createdAt < 86_400_000).length >= this.perIpPerDay) throw new BoardError(429, "the daily limit of test managers for this connection was reached");
+    this.data.robots[inviteId] = { inviteId, token: managerToken, index: this.data.next++, ip, createdAt: now, state: "new", errors: 0 };
+    this.#save();
+    return this.status(inviteId, managerToken);
+  }
+
+  status(inviteId, managerToken) {
+    const r = this.data.robots[inviteId];
+    if (!r || r.token !== managerToken) throw new BoardError(404, "no such test manager");
+    return { state: r.state, ...(r.address ? { code: pairingCode(inviteId, r.address) } : {}) };
+  }
+
+  async #wallet(r) {
+    if (!this.wallets.has(r.index)) this.wallets.set(r.index, await this.chain.walletFor(r.index));
+    return this.wallets.get(r.index);
+  }
+
+  /** Move every robot one step. One tick at a time. */
+  async tick() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      for (const r of Object.values(this.data.robots)) {
+        if (r.state === "done") continue;
+        try {
+          await this.#step(r);
+        } catch (error) {
+          r.errors += 1;
+          r.lastError = String(error?.message ?? error).slice(0, 200);
+          if (r.errors >= MAX_ERRORS) r.state = "done";
+        }
+        this.#save();
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async #step(r) {
+    const now = this.now();
+    if (now - r.createdAt > LIFETIME_MS) {
+      r.state = "done";
+      return;
+    }
+    if (r.state === "new") {
+      const { address } = await this.#wallet(r);
+      await this.chain.fund(address);
+      const invite = this.board.getInvite(r.inviteId, r.token);
+      this.board.accept(r.inviteId, r.token, { address, name: invite.name });
+      Object.assign(r, { address, state: "accepted" });
+      return;
+    }
+    if (r.state === "accepted") {
+      const invite = this.board.getInvite(r.inviteId, r.token);
+      if (invite.status === "cancelled") r.state = "done";
+      else if (invite.status === "ready" && invite.plan) r.state = "ready";
+      return;
+    }
+    const invite = this.board.getInvite(r.inviteId, r.token);
+    const plan = robotPlan(invite.plan);
+    if (!plan) {
+      r.state = "done";
+      return;
+    }
+    if (r.state === "ready") {
+      const balance = await this.chain.pocketBalance(plan.view);
+      if (balance <= 0n) return;
+      r.fundedAt ??= now;
+      if (now - r.fundedAt < this.payAfterMs) return;
+      const amount = plan.pay < balance ? plan.pay : balance;
+      const note = "Compra de mercadería";
+      const { wallet } = await this.#wallet(r);
+      const tx = await this.chain.pay(plan.view, wallet, { to: plan.to, amount, note });
+      this.board.payment(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: amount.toString(), note, tx });
+      Object.assign(r, { state: "paid", paidAt: now, paid: amount.toString() });
+      return;
+    }
+    if (r.state === "paid") {
+      if (now - r.paidAt < this.askAfterMs) return;
+      this.board.request(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: plan.ask.toString(), note: "Pedido grande: se pasa del tope del día" });
+      r.state = "done";
+    }
+  }
+}

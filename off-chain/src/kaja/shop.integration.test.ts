@@ -5,13 +5,14 @@
 // suppliers, closing the pocket and taking back the ADA of its reference
 // scripts. Then the subscription, with a "month" of a few minutes: a top-up
 // that crosses a lot pays it, a pocket cannot be loaded from outside the safe,
-// the manager is stopped after the grace period, and a top-up reactivates it. Runs only when a devnet is up (INDEXER_URL) and the
+// the manager is stopped after the grace period, and a top-up reactivates it.
+// Scheduled payments, and paying by link. Runs only when a devnet is up (INDEXER_URL) and the
 // blueprint was built, like the gift-card test next to it;
 // CARDANO_INIT_REQUIRE_DEVNET turns that skip into a failure.
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { type BuiltTx, deserializeAddress, MeshWallet, YaciProvider } from "@meshsdk/core";
+import { type BuiltTx, deserializeAddress, MeshWallet, spend, TxBuilder, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { findSettingsUtxo, hasBundledBlueprint } from "../contract.js";
@@ -46,6 +47,7 @@ import {
 } from "./protocol.js";
 import { findReferenceScripts } from "./references.js";
 import { cancelSchedule, createSchedule, executeSchedule, findSchedules, scheduledPaymentScript } from "./schedule.js";
+import { claimLink, LinkGoneError, linkKeyHash, linkScript, linkUtxos, newLinkKey, reclaimLink, sendByLink } from "./link.js";
 import {
   DAY_UTC_MINUS_3,
   periodEndAt,
@@ -60,6 +62,7 @@ import {
   createWallet,
   depositFromSafe,
   mintTusd,
+  paymentKeyHash,
   type PocketPlan,
   pocketLinkTo,
   planPocket,
@@ -160,6 +163,16 @@ async function submit(provider: YaciProvider, built: BuiltTx): Promise<string> {
   await built.sign();
   await built.submit().catch((error: Error & { cause?: unknown; details?: unknown }) => {
     // The ledger's own words are in the cause; Mesh's message alone does not say why.
+    console.error(String(error.cause ?? ""), JSON.stringify(error.details ?? {}).slice(0, 2000));
+    throw error;
+  });
+  await waitForTx(provider, built.txHash);
+  return built.txHash;
+}
+
+/** Submit a transaction that is already signed (a link's claim, signed by the link's key). */
+async function submitSigned(provider: YaciProvider, built: BuiltTx): Promise<string> {
+  await built.submit().catch((error: Error & { cause?: unknown; details?: unknown }) => {
     console.error(String(error.cause ?? ""), JSON.stringify(error.details ?? {}).slice(0, 2000));
     throw error;
   });
@@ -631,5 +644,90 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     const before = await holdings(provider, owner.address, tusd);
     await submit(provider, await cancelSchedule(asOwner, mine[0]!.utxo));
     expect(await holdings(provider, owner.address, tusd)).toBe(before + 150n * TUSD);
+  }, 900_000);
+  it("pays by link: whoever has the link receives it with no wallet of their own; the owner can take it back", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const operator = await fundedWallet(provider, "20");
+    const owner = await fundedWallet(provider, "200");
+    await topup(provider, owner.address, "20");
+    await topup(provider, owner.address, "20");
+    await poll(() => provider.fetchAddressUTxOs(owner.address), (utxos) => utxos.length >= 4);
+    const stranger = await fundedWallet(provider, "20");
+    // The recipient: a new wallet with nothing in it, not even ADA.
+    const recipient = brewWallet(provider);
+    await recipient.init();
+    const recipientAddress = await recipient.getChangeAddress();
+    const network = await resolveNetwork(
+      { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
+      provider,
+    );
+    const asOperator: ShopInput = { provider, network, wallet: operator.wallet };
+    const asOwner: ShopInput = { provider, network, wallet: owner.wallet };
+    const asStranger: ShopInput = { provider, network, wallet: stranger.wallet };
+    const tusd = unitOf(tusdAsset());
+
+    const prices = await launchPrices(asOperator, { prices: KAJA_USD_PRICES, applyDelay: DEVNET_NOTICE_MS });
+    await submit(provider, prices.built);
+    const priceUtxo = (await findPriceUtxo(provider, prices.deployment, network))!;
+    await submit(provider, await mintTusd(asOwner, TUSD_MAX_MINT));
+    const safe = await planSafe(asOwner, {
+      floorApplyDelay: 60_000,
+      subscription: termsFor(prices, operator.address, {
+        periodLength: MONTH_MS,
+        periodOffset: DAY_UTC_MINUS_3.periodOffset,
+        grace: GRACE_MS,
+        ceilings: KAJA_USD_CEILINGS,
+      }),
+    });
+    for (let built = await publishWalletScripts(asOwner, safe); built; built = await publishWalletScripts(asOwner, safe)) {
+      await submit(provider, built);
+    }
+    await submit(provider, await createWallet(asOwner, safe, { now: await chainTime(provider), ttlMs: DEVNET_TTL_MS, initialDeposit: 500n * TUSD }));
+    const safeTusd = async () => holdings(provider, (await findWalletUtxo(provider, safe, network))!.output.address, tusd);
+
+    // The owner sends 30 by link, with a note: it leaves the safe and waits at the link.
+    const key = newLinkKey();
+    const linkHash = await linkKeyHash(key, network);
+    const sent = await sendByLink(asOwner, safe, { linkHash, amount: 30n * TUSD, now: await chainTime(provider), priceUtxo, note: "Alquiler diciembre", ttlMs: DEVNET_TTL_MS });
+    console.log("send by link: %d bytes, fee %s lovelace", sent.built.tx.length / 2, sent.built.fee);
+    await submit(provider, sent.built);
+    expect(await safeTusd()).toBe(470n * TUSD);
+    const script = linkScript(linkHash, paymentKeyHash(owner.address));
+    expect(await linkUtxos(provider, script, network)).toHaveLength(1);
+    expect(await holdings(provider, sent.address, tusd)).toBe(30n * TUSD);
+
+    // Without the link's key, nobody else can take it: the ledger refuses a
+    // spend that only a third party signs.
+    const theft = await new TxBuilder({ network, provider }).build(
+      [spend.native({ utxo: (await linkUtxos(provider, script, network))[0]!, script })],
+      { payer: stranger.wallet },
+    );
+    await expect((async () => {
+      await theft.sign();
+      await theft.submit();
+    })()).rejects.toThrow();
+
+    // The recipient opens the link: it lands in their wallet, the fee paid
+    // from the ADA that waited with it.
+    const claim = await claimLink({ provider, network }, key, paymentKeyHash(owner.address), recipientAddress);
+    console.log("claim a link: %d bytes, fee %s lovelace", claim.tx.length / 2, claim.fee);
+    await submitSigned(provider, claim);
+    expect(await holdings(provider, recipientAddress, tusd)).toBe(30n * TUSD);
+    expect((await holdings(provider, recipientAddress, "lovelace")) > 0n).toBe(true);
+    expect(await linkUtxos(provider, script, network)).toHaveLength(0);
+    await expect(claimLink({ provider, network }, key, paymentKeyHash(owner.address), recipientAddress)).rejects.toBeInstanceOf(LinkGoneError);
+
+    // A second link nobody opens: the owner takes it back into the safe, and
+    // the link stops working.
+    const unused = newLinkKey();
+    const unusedHash = await linkKeyHash(unused, network);
+    await submit(provider, (await sendByLink(asOwner, safe, { linkHash: unusedHash, amount: 10n * TUSD, now: await chainTime(provider), priceUtxo, ttlMs: DEVNET_TTL_MS })).built);
+    expect(await safeTusd()).toBe(460n * TUSD);
+    await expect(reclaimLink(asStranger, safe, unusedHash)).rejects.toBeInstanceOf(LinkGoneError);
+    const back = await reclaimLink(asOwner, safe, unusedHash);
+    console.log("take a link back: %d bytes, fee %s lovelace", back.tx.length / 2, back.fee);
+    await submit(provider, back);
+    expect(await safeTusd()).toBe(470n * TUSD);
+    await expect(claimLink({ provider, network }, unused, paymentKeyHash(owner.address), recipientAddress)).rejects.toBeInstanceOf(LinkGoneError);
   }, 900_000);
 });

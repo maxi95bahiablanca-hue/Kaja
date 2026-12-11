@@ -27,7 +27,14 @@ import {
   type Schedule,
   createWallet,
   DAY_UTC_MINUS_3,
+  claimLink,
   depositToWallet,
+  linkKeyHash,
+  linkScript,
+  linkUtxos,
+  newLinkKey,
+  reclaimLink,
+  sendByLink,
   findPriceUtxo,
   findSettingsUtxo,
   findWalletUtxo,
@@ -214,9 +221,10 @@ export class KajaApp {
   }
 
   /** Sign, submit, and wait until the chain shows it. A failed submission is checked on chain first. */
-  private async send(built: BuiltTx, step: Step): Promise<string> {
+  private async send(built: BuiltTx, step: Step, opts: { signed?: boolean } = {}): Promise<string> {
     step("signing");
-    await built.sign();
+    // A link's claim comes signed by the link's own key.
+    if (!opts.signed) await built.sign();
     // A public provider's submission endpoint can fail on its side (its node
     // socket, a 5xx): check whether the transaction went out, and send the
     // same signed transaction again; it is never rebuilt.
@@ -549,6 +557,54 @@ export class KajaApp {
   // ------------------------------------------------------------ the schedule
 
   /** The owner's scheduled payments, soonest first. */
+  /** A transaction's network fee, in lovelace, when the provider says (null otherwise). */
+  async txFee(txHash: string): Promise<bigint | null> {
+    if (!usesBlockfrost) return null;
+    try {
+      const tx = (await this.provider.get(`txs/${txHash}`)) as { fees?: string };
+      return tx?.fees ? BigInt(tx.fees) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------ paying by link
+
+  /** Send money from the safe to a new link. The key is the link's secret: it travels in the link only. */
+  async newLink(): Promise<{ key: string; linkHash: string }> {
+    const key = newLinkKey();
+    return { key, linkHash: await linkKeyHash(key, NETWORK) };
+  }
+
+  async sendByLink(shop: AppShop, linkHash: string, amount: bigint, note: string, step: Step): Promise<string> {
+    const priceUtxo = await this.priceUtxo();
+    const { built } = await this.retry(async () => sendByLink(this.input(), shop.safe, { linkHash, amount, now: await this.tipTime(), priceUtxo, note }));
+    return this.send(built, step);
+  }
+
+  /** What still waits at one of this owner's links: its amount, or null once it was received or taken back. */
+  async linkWaiting(linkHash: string): Promise<bigint | null> {
+    const utxos = await linkUtxos(this.provider, linkScript(linkHash, this.keyHash), NETWORK);
+    return utxos.length === 0 ? null : sum(utxos, UNIT);
+  }
+
+  /** Take a link's money back into the safe: the link stops working. */
+  async reclaimLink(shop: AppShop, linkHash: string, step: Step): Promise<string> {
+    return this.send(await this.retry(() => reclaimLink(this.input(), shop.safe, linkHash)), step);
+  }
+
+  /** What a link holds, read before entering: its amount, or null if it was already received or taken back. */
+  static async linkOffer(key: string, ownerKeyHash: string): Promise<bigint | null> {
+    const utxos = await linkUtxos(makeProvider(), linkScript(await linkKeyHash(key, NETWORK), ownerKeyHash), NETWORK);
+    return utxos.length === 0 ? null : sum(utxos, UNIT);
+  }
+
+  /** Receive a link into this wallet. Its fee comes out of the link itself. */
+  async claimLink(key: string, ownerKeyHash: string, step: Step): Promise<string> {
+    const built = await this.retry(() => claimLink({ provider: this.provider, network: NETWORK }, key, ownerKeyHash, this.address));
+    return this.send(built, step, { signed: true });
+  }
+
   async schedules(): Promise<{ utxo: UTxO; schedule: Schedule }[]> {
     const mine = await findSchedules(this.provider, NETWORK, this.address);
     return mine.sort((a, b) => a.schedule.due - b.schedule.due);

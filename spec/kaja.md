@@ -623,6 +623,46 @@ on.
 layout they use (`combined`), and the off-chain code reads and writes either.
 Moving an old pocket to `pocket_rules` is a change of its rules (§8.1).
 
+### 7.10 Paying by link (implemented, no validator of ours)
+
+`off-chain/src/kaja/link.ts`. To pay someone who has no wallet, or whose
+only payment address is a bank's (an alias, a CBU or CVU), the owner sends
+the money from the safe to a link. It waits at the address of a **native
+script** that either of two keys unlocks:
+
+```
+any [ sig(link key), sig(owner) ]
+```
+
+The link key is fresh, made in the owner's browser for this one payment;
+its private half travels only inside the link, after the `#`, so it never
+reaches a server. Whoever opens the link signs with it and takes everything
+at that address to their own wallet. Until then, the owner can take it back
+into the safe with their own key, and the link stops working.
+
+| | |
+|---|---|
+| **Send** | A safe `Spend` (the owner signs) with an output at the link's address: the amount and 2 ADA. The subscription counts it as money the safe moves into a script, as it counts a scheduled payment. Optional CIP-20 note. |
+| **Claim** | Spends every output at the link's address, signed by the link key only, to the recipient's address. No Plutus script runs: no collateral, no execution units, and the fee comes out of the 2 ADA. The recipient needs no funds at all, only an address (the app makes one in their browser). |
+| **Take back** | Spends the link's outputs signed by the owner and deposits the amount into the safe (a `Deposit`). |
+
+**Why a native script and not a validator.** "Either of two keys" is exactly
+what native scripts express, and the ledger checks it: there is no code of
+ours to get wrong, and the claim is the cheapest transaction Kaja makes. The
+recipient's own claim signs the whole transaction body with the link key,
+so nobody who sees the claim in flight can redirect it.
+
+**What the link protects, and what it does not.** Whoever has the link can
+take the money: it is a bearer link, like cash in an envelope. The owner
+shares it with one person, by WhatsApp or another channel they trust, and
+can take it back while nobody has used it. Only the owner can send a link,
+and only from the safe: a pocket's rules pay listed suppliers only, and a
+link's address is new every time.
+
+Measured on the devnet with preprod's fee parameters: sending, 1,053 bytes
+and 0.509 ADA (a spend of the safe); claiming, 269 bytes and 0.176 ADA, out
+of the link's 2 ADA; taking back into the safe, 818 bytes and 0.410 ADA.
+
 ## 8. Transactions
 
 Builders exist (`off-chain/src/kaja/`) for every action below except
@@ -639,6 +679,7 @@ which contracts each action touches and who must approve it.
 | Pay anything from a pocket, or beyond its limits | Pocket `Spend`; `pocket_rules` (older pockets: all five `spenders`) | Owner |
 | Pay from the safe | Safe `Spend`; `fee_cap`, `subscription` | Owner (or M-of-N partners) |
 | Scheduled payment (suppliers, rent, wages) | Safe `Spend` into library `linear_vesting`; the payee claims on the due date | Owner; then the payee |
+| Pay by link (anyone, without a wallet or a registration) | Safe `Spend` to a native-script address (§7.10); then the claim, signed by the link's key; or the owner takes it back into the safe | Owner; then whoever holds the link, or the owner |
 | Pause | Pause Settings `Propose` (binds at once), then `Apply` | Owner |
 | Release | Pause Settings `Propose`, then `Apply` (binds when applied) | Owner |
 | Add or remove a supplier | Pocket `Spend` that rewrites R2's list | Owner |
@@ -761,6 +802,9 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   from the UTxO carrying the Settings NFT fixed in its parameters.
 - **K11. Reference scripts stay the owner's.** An output of `script_store`
   is spent only with the approval of the owner its datum names.
+- **K14. A link pays only its holder or goes back.** The money sent by link
+  leaves its address only with a signature of the link's key or of the
+  owner's. The ledger checks it (§7.10).
 - **K13. A scheduled payment goes only where it was set.** Before its date no
   installment can be paid; when it is paid, the beneficiary's exact address
   gets the amount and everything else stays at the script for the next one,
@@ -832,6 +876,7 @@ have no tests yet.
 | K5, K6, the state | `pocket_rules` | `withdraw_rejects_an_understated_count`, `withdraw_rejects_keeping_the_old_count`, `withdraw_rejects_a_count_from_a_later_period`, `withdraw_rejects_a_transaction_that_adds_the_asset`, `withdraw_rejects_a_manager_adding_a_supplier`, `withdraw_rejects_a_manager_removing_a_supplier`, `owner_rejects_a_count_changed_with_the_approval`, `owner_adds_a_supplier`, `owner_writes_the_longest_list`, `owner_rejects_a_list_one_too_long` |
 | The owner's approval, rule by rule | `pocket_rules` | `owner_release_r1_the_manager_is_stopped`, `owner_release_r1_the_owner_passes`, `owner_release_r2_the_manager_is_stopped`, `owner_release_r2_the_owner_passes`, `owner_release_r3_the_manager_is_stopped`, `owner_release_r3_the_owner_passes`, `owner_release_gate_the_manager_is_stopped`, `owner_release_gate_the_owner_passes`, `owner_release_all_at_once`, `owner_needs_neither_settings_nor_safe_nor_bounds`, `owner_script_that_was_invoked_releases`, `owner_script_that_was_not_invoked_does_not_release`, `owner_stranger_signature_does_not_release` |
 | K7, K10, parameters | `pocket_rules` | `publish_accepts_the_initial_state`, `publish_accepts_the_longest_list`, `publish_rejects_a_list_one_supplier_too_long`, `publish_rejects_registration_with_a_count`, `publish_rejects_registration_with_a_period`, `publish_rejects_malformed_state`, `publish_accepts_a_cap_of_zero`, `publish_rejects_a_negative_cap`, `publish_rejects_a_period_offset_as_long_as_the_period`, `publish_rejects_a_negative_period_offset`, `publish_rejects_a_pending_pause_ttl_of_zero`, `publish_accepts_a_grace_of_zero`, `publish_rejects_a_negative_grace`, `publish_rejects_a_fee_bound_of_zero`, `publish_accepts_unregistration_when_the_owner_removes_the_rule`, `publish_rejects_unregistration_while_still_listed`, `withdraw_rejects_a_payment_without_the_pause_settings`, `withdraw_rejects_a_payment_without_the_safe`, `withdraw_rejects_a_transaction_that_does_not_spend_the_pocket` |
+| K14 on a real ledger | native script, through the safe | `shop.integration.test.ts`, "pays by link": sent from the safe; a third party's spend without the link key is refused by the ledger; a recipient with no funds at all receives it, its fee paid from the link; the same link a second time finds nothing; another link is taken back into the safe by the owner, and a stranger cannot |
 | K1, K9 | | None yet |
 
 ### How the tests are checked
@@ -970,6 +1015,9 @@ the devnet (`off-chain/src/kaja/shop.integration.test.ts`).
   every pocket for the hold window, and can repeat it. Stopping the shop is
   meant to be within any one partner's reach. Making a pause last without
   renewing it, and releasing one in force, go through `apply_auth`.
+- **A payment link is a bearer link.** Whoever holds it can receive the
+  money, as with cash in an envelope. The app says so, and the owner can take
+  it back while nobody has used it.
 - **The owner is not bound by the rules.** The rules restrain managers. The
   owner can spend from a pocket freely, change its rules, or close it.
 - **The subscription can be left, not dodged.** An owner who stops paying

@@ -4,10 +4,10 @@ _install:
     @[ -d node_modules ] || npm install --no-audit --no-fund --silent
 
 build: _install
-    @node --check server.mjs && node --check limits.mjs && node --check board.mjs && node --check chain.mjs && echo "faucet: nothing to compile"
+    @node --check server.mjs && node --check limits.mjs && node --check board.mjs && node --check chain.mjs && node --check robot.mjs && node --check robot-chain.mjs && echo "faucet: nothing to compile"
 
 test: _install
-    @node --test limits.test.mjs board.test.mjs chain.test.mjs
+    @node --test limits.test.mjs board.test.mjs chain.test.mjs robot.test.mjs robot.devnet.test.mjs
 
 # Run it (needs FAUCET_WALLET_FILE; see README.md).
 dev: _install

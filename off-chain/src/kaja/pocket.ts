@@ -323,6 +323,13 @@ function depositParts(walletUtxo: UTxO, w: WalletPlan, deposit: Asset[]): PartEn
  * Deposit `amount` of the stablecoin into the safe. Anyone may. (A pocket
  * takes the stablecoin only out of the safe: `topUpPocket`.)
  */
+/** The parts of a deposit of `amount` of the wallet's asset, its reference scripts included. */
+export async function depositIntoWalletParts(input: ShopInput, w: WalletPlan, amount: bigint): Promise<PartEntry[]> {
+  const walletUtxo = await requireWalletUtxo(input, w);
+  const parts = depositParts(walletUtxo, w, [{ unit: unitOf(w.asset), quantity: amount.toString() }]);
+  return withReferenceScripts(parts, await references(input, w));
+}
+
 export async function depositToWallet(
   input: ShopInput,
   w: WalletPlan,

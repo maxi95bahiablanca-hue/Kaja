@@ -2,10 +2,11 @@
 // The chain code (./chain) loads only once the visitor enters.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, pairingCode, type PayRequest } from "./board";
+import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, pairingCode, type PayRequest, robotStatus, startRobot, testContacts } from "./board";
 import type { AppStatus, KajaApp, Step } from "./chain";
 import { ManagerApp } from "./ManagerApp";
 import { GoogleMark, Icon } from "./icons";
+import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
 import {
   type Activity,
   type ActivityKind,
@@ -17,6 +18,8 @@ import {
   managerViewToJson,
   type PendingInvite,
   saveActivity,
+  type Contact,
+  type SentLink,
   saveJoin,
   saveSession,
   saveShop,
@@ -37,18 +40,22 @@ const LANG_KEY = "kaja.lang.v1";
 type Cip30 = { name?: string; icon?: string; enable: () => Promise<never> };
 type Sheet =
   | { kind: "load" }
-  | { kind: "pay" }
+  | { kind: "pay"; to?: string }
   | { kind: "team" }
   | { kind: "addManager" }
   | { kind: "manager"; i: number }
   | { kind: "wallets" }
   | { kind: "inviteLink"; invite: PendingInvite }
   | { kind: "approve"; request: PayRequest; i: number }
-  | { kind: "schedule" }
+  | { kind: "schedule"; to?: string }
+  | { kind: "contact"; address: string }
+  | { kind: "movement"; id: string }
+  | { kind: "link" }
+  | { kind: "linkReady"; link: SentLink }
   | null;
 
 export type TrackFn = <R>(
-  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string },
+  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string },
   task: (step: Step) => Promise<R>,
 ) => Promise<R | undefined>;
 type Tab = "home" | "movements" | "agenda" | "more";
@@ -90,7 +97,9 @@ export function App() {
   });
   const [pendingRequests, setPendingRequests] = useState<{ request: PayRequest; i: number }[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[] | null>(null);
-  const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string }>>({});
+  const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string; robotCode?: string }>>({});
+  // A payment link this page was opened with: the recipient's screen.
+  const [claim] = useState(() => (/cobrar=/.test(window.location.hash) ? { link: payLinkFromHash(window.location.hash) } : null));
 
   useEffect(() => {
     document.documentElement.lang = lang === "es" ? "es-AR" : "en";
@@ -111,6 +120,55 @@ export function App() {
     [kaja],
   );
 
+  // The test network's suppliers, at addresses the faucet keeps: a safe can pay someone on its first tap.
+  useEffect(() => {
+    if (!hasBoard || !shop || shop.seeded) return;
+    let live = true;
+    void testContacts()
+      .then((list) => {
+        if (!live) return;
+        const known = new Set((shop.contacts ?? []).map((c) => c.address));
+        setShop({ ...shop, seeded: true, contacts: [...(shop.contacts ?? []), ...list.filter((c) => !known.has(c.address)).map((c) => ({ ...c, test: true }))] });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [shop, setShop]);
+
+  // The test network's sample schedule, once the safe has its first dollars:
+  // the rent, a salary and a weekly supplier, the supplier's first one due in
+  // a few minutes. Only with the browser's own key, which signs by itself.
+  const seeding = useRef(false);
+  useEffect(() => {
+    if (!hasBoard || !kaja || kaja.kind !== "browser" || !shop?.seeded || shop.agendaSeeded || seeding.current) return;
+    if (!status || status.safe < 500n * USD) return;
+    const by = (alias: string) => (shop.contacts ?? []).find((c) => c.test && c.alias === alias);
+    const bakery = by("donjose");
+    const landlord = by("inmonorte");
+    const employee = by("luciagomez");
+    if (!bakery || !landlord || !employee) return;
+    seeding.current = true;
+    setShop({ ...shop, agendaSeeded: true });
+    const at9 = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9, 0, 0).getTime();
+    const now = new Date();
+    const firstOfNext = at9(new Date(now.getFullYear(), now.getMonth() + 1, 1));
+    const nextHalf = now.getDate() < 15 ? at9(new Date(now.getFullYear(), now.getMonth(), 15)) : firstOfNext;
+    const plans = [
+      { c: bakery, amount: 10n * USD, firstDue: () => Date.now() + 3 * 60_000, every: 7 * DAY, count: 4, note: "Pedido semanal" },
+      { c: landlord, amount: 80n * USD, firstDue: () => firstOfNext, every: 30 * DAY, count: 3, note: "Alquiler del local" },
+      { c: employee, amount: 50n * USD, firstDue: () => nextHalf, every: 15 * DAY, count: 4, note: "Sueldo quincenal" },
+    ];
+    void (async () => {
+      for (const x of plans) {
+        await track({ kind: "schedule", title: x.c.name, amount: -(x.amount * BigInt(x.count)), note: x.note, to: x.c.address, who: t.you }, (step) =>
+          kaja.schedulePayment(shop, { beneficiary: x.c.address, amount: x.amount, firstDue: x.firstDue(), every: x.every, count: x.count, note: x.note }, step),
+        );
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kaja, shop, status]);
+
   /** Turn an error into a sentence the visitor can act on. */
   const explain = useCallback(
     (error: unknown): string => {
@@ -122,6 +180,7 @@ export function App() {
       if (/declin|reject|cancel/i.test(text) && /user|sign/i.test(text)) return t.errors.cancelled;
       for (const [hash, rule] of Object.entries(rules.current)) if (text.includes(hash)) return t.errors.refused(t.errors.rules[rule] ?? rule);
       if (/protocol's own address/.test(text)) return t.errors.protocolAddress;
+      if (/Nothing waits at this link/.test(text)) return t.link.gone;
       if (/ERR_NETWORK|Network Error|Failed to fetch/i.test(text)) return t.errors.network;
       if (/insufficient|not enough|are missing|no ADA-only UTxO/i.test(text)) return t.errors.funds;
       const cause = (error as { cause?: unknown })?.cause;
@@ -189,20 +248,38 @@ export function App() {
   /** The shared board: invitations answered, and managers' requests. */
   const pollBoard = useCallback(async () => {
     if (!hasBoard || !shop) return;
-    const states: Record<string, { status: string; address?: string }> = {};
+    const states: Record<string, { status: string; address?: string; robotCode?: string }> = {};
     for (const inv of shop.invites ?? []) {
       const got = await getInvite(inv.id, inv.ownerToken).catch(() => null);
       if (got) states[inv.id] = { status: got.status, address: got.address };
     }
+    for (const inv of shop.invites ?? []) {
+      if (!inv.robot || !states[inv.id] || states[inv.id]!.status !== "accepted") continue;
+      const robot = await robotStatus(inv.id, inv.managerToken).catch(() => null);
+      if (robot?.code) states[inv.id] = { ...states[inv.id]!, robotCode: robot.code };
+    }
     setInviteState(states);
     const pending: { request: PayRequest; i: number }[] = [];
+    const paid: Activity[] = [];
     for (const [i, m] of shop.managers.entries()) {
       if (!m.invite) continue;
       const list = await listRequests(m.invite.id, m.invite.ownerToken).catch(() => []);
-      for (const r of list) if (r.status === "pending") pending.push({ request: r, i });
+      for (const r of list) {
+        if (r.status === "pending") pending.push({ request: r, i });
+        // What a manager paid within the rules: a row of the money list.
+        if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: r.toName || `${r.to.slice(0, 14)}…`, amount: `-${r.amount}`, note: r.note, who: m.name, to: r.to, status: "done", tx: r.tx });
+      }
     }
     setPendingRequests(pending);
-  }, [shop]);
+    if (paid.length > 0 && kaja)
+      setActivity((list) => {
+        const fresh = paid.filter((p) => !list.some((a) => a.id === p.id));
+        if (fresh.length === 0) return list;
+        const merged = [...fresh, ...list].sort((a, b) => b.at - a.at);
+        saveActivity(kaja.keyHash, merged);
+        return merged;
+      });
+  }, [shop, kaja]);
 
   /**
    * The owner's scheduled payments, and the installments the executor paid
@@ -222,7 +299,7 @@ export function App() {
       if (still || cancelled.has(old.key)) continue;
       if (next || old.remaining === 1) {
         const name = (shop.contacts ?? []).find((c) => c.address === old.beneficiary)?.name ?? `${old.beneficiary.slice(0, 14)}…`;
-        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, status: "done" });
+        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, to: old.beneficiary, status: "done" });
       }
     }
     if (paid.length > 0)
@@ -236,10 +313,21 @@ export function App() {
     setSchedules(now);
   }, [kaja, shop, activity]);
 
+  /** Links still waiting: once nothing waits at one, it was received (or taken back here). */
+  const pollLinks = useCallback(async () => {
+    if (!kaja || !shop) return;
+    const waiting = (shop.links ?? []).filter((l) => l.state === "waiting" && Date.now() - l.at > 60_000);
+    if (waiting.length === 0) return;
+    const gone = new Set<string>();
+    for (const l of waiting) if ((await kaja.linkWaiting(l.id).catch(() => 0n)) === null) gone.add(l.id);
+    if (gone.size > 0) setShop({ ...shop, links: (shop.links ?? []).map((l) => (gone.has(l.id) && l.state === "waiting" ? { ...l, state: "received" } : l)) });
+  }, [kaja, shop, setShop]);
+
   const refresh = useCallback(async () => {
     if (!kaja || !shop) return;
     void pollBoard();
     void pollSchedules();
+    void pollLinks();
     try {
       rules.current = kaja.ruleHashes(shop);
       setStatus(await kaja.status(shop));
@@ -258,7 +346,7 @@ export function App() {
 
   /** Run an operation as one row of the activity list, which changes state in place. */
   const track = useCallback(
-    async <T,>(row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string }, task: (step: Step) => Promise<T>): Promise<T | undefined> => {
+    async <T,>(row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string }, task: (step: Step) => Promise<T>): Promise<T | undefined> => {
       if (!kaja) return undefined;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const owner = kaja.keyHash;
@@ -269,7 +357,7 @@ export function App() {
           return next;
         });
       setActivity((list) => {
-        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, status: "signing" }, ...list];
+        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, link: row.link, to: row.to, status: "signing" }, ...list];
         saveActivity(owner, next);
         return next;
       });
@@ -294,6 +382,7 @@ export function App() {
 
   // ------------------------------------------------------------ screens
 
+  if (claim) return <ClaimApp t={t} lang={lang} link={claim.link} explain={explain} />;
   if (!kaja) return <Entry t={t} lang={lang} setLang={setLang} entering={entering} onEnter={enter} sheet={sheet} setSheet={setSheet} toast={toast} setToast={setToast} join={join} />;
   if (join)
     return (
@@ -358,7 +447,13 @@ export function App() {
                 const next = { ...shop, managers: [...shop.managers, withInvite], contacts, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) };
                 setShop(next);
                 await givePocket(inv.id, inv.ownerToken, managerViewToJson({ version: 1, shopName: shop.name, safe: shop.safe, pause: shop.pause, manager: withInvite, contacts }));
-                return entry;
+                return next;
+              }).then((next) => {
+                // A test manager starts with two days of its budget in its pocket.
+                if (!next || !inv.robot) return;
+                const i = next.managers.length - 1;
+                const amount = 2n * inv.cap < (status?.safe ?? 0n) ? 2n * inv.cap : (status?.safe ?? 0n);
+                if (amount > 0n) void track({ kind: "topup", title: inv.name, amount: -amount, who: t.you }, (step) => kaja.topUp(next, i, amount, step));
               });
             }}
             onBrake={() =>
@@ -369,7 +464,7 @@ export function App() {
         {tab === "movements" && (
           <>
             <h1 className="page-title" style={{ fontSize: 24, margin: "22px 4px 14px" }}>{t.movements.title}</h1>
-            <Movements t={t} lang={lang} list={activity} />
+            <Movements t={t} lang={lang} list={activity} links={shop.links} onLink={(link) => setSheet({ kind: "linkReady", link })} onOpen={(a) => setSheet({ kind: "movement", id: a.id })} />
           </>
         )}
         {tab === "agenda" && (
@@ -420,15 +515,42 @@ export function App() {
         }} />
       )}
       {sheet?.kind === "pay" && (
-        <PaySheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onPay={(p) => {
+        <PaySheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} preset={sheet.to} activity={activity} onClose={() => setSheet(null)} onLink={() => setSheet({ kind: "link" })} onPay={(p) => {
           setSheet(null);
           if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.to)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.to }] });
-          void track({ kind: "pay", title: p.name || `${p.to.slice(0, 14)}…`, amount: -p.amount, note: p.note, who: p.from < 0 ? t.you : shop.managers[p.from]?.name }, (step) =>
+          void track({ kind: "pay", title: p.name || `${p.to.slice(0, 14)}…`, amount: -p.amount, note: p.note, to: p.to, who: p.from < 0 ? t.you : shop.managers[p.from]?.name }, (step) =>
             p.from < 0 ? kaja.payFromSafe(shop, p.to, p.amount, p.note, step) : kaja.payFromPocket(shop, p.from, p.to, p.amount, p.note, step),
           );
         }} />
       )}
-      {sheet?.kind === "team" && <TeamSheet t={t} lang={lang} shop={shop} status={status} onClose={() => setSheet(null)} onSheet={setSheet} />}
+      {sheet?.kind === "team" && (
+        <TeamSheet
+          t={t}
+          lang={lang}
+          shop={shop}
+          status={status}
+          onClose={() => setSheet(null)}
+          onSheet={setSheet}
+          onRobot={
+            hasBoard
+              ? async () => {
+                  setSheet(null);
+                  try {
+                    const name = t.team.robotName;
+                    const supplier = (shop.contacts ?? []).find((c) => c.test);
+                    const created = await createInvite(shop.name, name);
+                    await startRobot(created.id, created.managerToken);
+                    const inv: PendingInvite = { ...created, name, cap: 50n * USD, supplier: supplier ? { name: supplier.name, address: supplier.address } : undefined, createdAt: Date.now(), robot: true };
+                    setShop({ ...shop, invites: [...(shop.invites ?? []), inv] });
+                    setTab("home");
+                  } catch (e) {
+                    setToast(explain(e));
+                  }
+                }
+              : undefined
+          }
+        />
+      )}
       {sheet?.kind === "inviteLink" && <InviteLinkSheet t={t} invite={sheet.invite} onClose={() => setSheet(null)} onCancel={() => { setShop({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== sheet.invite.id) }); setSheet(null); }} />}
       {sheet?.kind === "approve" && (
         <ApproveSheet
@@ -443,7 +565,7 @@ export function App() {
             const { request, i } = sheet;
             setSheet(null);
             const m = shop.managers[i];
-            void track({ kind: "request", title: request.toName || `${request.to.slice(0, 14)}…`, amount: -BigInt(request.amount), note: request.note, who: m.name }, async (step) => {
+            void track({ kind: "request", title: request.toName || `${request.to.slice(0, 14)}…`, amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
               const tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
               await answerRequest(request.id, m.invite!.ownerToken, "approved", tx);
               return tx;
@@ -510,13 +632,76 @@ export function App() {
         />
       )}
       {sheet?.kind === "schedule" && (
-        <ScheduleSheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onSchedule={(p) => {
+        <ScheduleSheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} preset={sheet.to} onClose={() => setSheet(null)} onSchedule={(p) => {
           setSheet(null);
           if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.beneficiary)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.beneficiary }] });
-          void track({ kind: "schedule", title: p.name || `${p.beneficiary.slice(0, 14)}…`, amount: -(p.amount * BigInt(p.count)), note: p.note, who: t.you }, (step) =>
+          void track({ kind: "schedule", title: p.name || `${p.beneficiary.slice(0, 14)}…`, amount: -(p.amount * BigInt(p.count)), note: p.note, to: p.beneficiary, who: t.you }, (step) =>
             kaja.schedulePayment(shop, { beneficiary: p.beneficiary, amount: p.amount, firstDue: p.firstDue, every: p.every, count: p.count, note: p.note }, step),
           );
         }} />
+      )}
+      {sheet?.kind === "contact" && (
+        <ContactSheet
+          t={t}
+          lang={lang}
+          contact={(shop.contacts ?? []).find((c) => c.address === sheet.address) ?? { name: `${sheet.address.slice(0, 14)}…`, address: sheet.address }}
+          activity={activity}
+          schedules={schedules ?? []}
+          onClose={() => setSheet(null)}
+          onPay={() => setSheet({ kind: "pay", to: sheet.address })}
+          onSchedule={() => setSheet({ kind: "schedule", to: sheet.address })}
+          onOpen={(a) => setSheet({ kind: "movement", id: a.id })}
+          onToast={setToast}
+        />
+      )}
+      {sheet?.kind === "movement" && activity.find((a) => a.id === sheet.id) && (
+        <MovementSheet
+          t={t}
+          lang={lang}
+          kaja={kaja}
+          a={activity.find((a) => a.id === sheet.id)!}
+          contact={(() => {
+            const a = activity.find((x) => x.id === sheet.id)!;
+            return (shop.contacts ?? []).find((c) => (a.to ? c.address === a.to : c.name === a.title));
+          })()}
+          onClose={() => setSheet(null)}
+          onContact={(address) => setSheet({ kind: "contact", address })}
+        />
+      )}
+      {sheet?.kind === "link" && (
+        <LinkSheet t={t} lang={lang} available={status?.safe ?? 0n} busy={busy} onClose={() => setSheet(null)} onSend={(x) => {
+          setSheet(null);
+          void (async () => {
+            const { key, linkHash } = await kaja.newLink();
+            const link: SentLink = { id: linkHash, key, name: x.name, note: x.note, amount: x.amount.toString(), at: Date.now(), state: "waiting" };
+            const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
+            if (!tx) return;
+            setShop({ ...shop, links: [link, ...(shop.links ?? [])] });
+            setSheet({ kind: "linkReady", link });
+          })();
+        }} />
+      )}
+      {sheet?.kind === "linkReady" && (
+        <LinkReadySheet
+          t={t}
+          lang={lang}
+          link={(shop.links ?? []).find((l) => l.id === sheet.link.id) ?? sheet.link}
+          url={payLinkUrl(window.location.origin, { key: sheet.link.key, owner: kaja.keyHash, from: shop.name, to: sheet.link.name, note: sheet.link.note, amount: sheet.link.amount })}
+          shopName={shop.name}
+          busy={busy}
+          onClose={() => setSheet(null)}
+          onToast={setToast}
+          onTakeBack={() => {
+            const link = sheet.link;
+            setSheet(null);
+            // Marked first, so the check for received links never reads it as received.
+            const mark = (state: SentLink["state"]) => ({ ...shop, links: (shop.links ?? []).map((l) => (l.id === link.id ? { ...l, state } : l)) });
+            setShop(mark("back"));
+            void track({ kind: "linkback", title: link.name, amount: BigInt(link.amount), who: t.you }, (step) => kaja.reclaimLink(shop, link.id, step)).then((tx) => {
+              if (!tx) setShop(mark("waiting"));
+            });
+          }}
+        />
       )}
       {toast && <Toast text={toast} onClose={() => setToast(null)} />}
     </div>
@@ -602,6 +787,7 @@ function ScheduleSheet(p: {
   shop: AppShop;
   status: AppStatus | null;
   busy: boolean;
+  preset?: string;
   onClose: () => void;
   onSchedule: (x: { beneficiary: string; name: string; amount: bigint; firstDue: number; every: number; count: number; note: string; save: boolean }) => void;
 }) {
@@ -610,7 +796,7 @@ function ScheduleSheet(p: {
   // Dates as the phone shows them: local days, not UTC ones.
   const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const tomorrow = new Date(Date.now() + DAY);
-  const [recipient, setRecipient] = useState<Recipient | null>(null);
+  const [recipient, setRecipient] = useState<Recipient | null>(() => presetRecipient(contacts, p.preset));
   const to = recipient?.address ?? "";
   const [text, setText] = useState("");
   const [date, setDate] = useState(localDay(tomorrow));
@@ -626,7 +812,7 @@ function ScheduleSheet(p: {
   const ok = amount && isTestAddress(to) && Number.isFinite(firstDue) && total <= (status?.safe ?? 0n);
   return (
     <SheetFrame title={t.agenda.add} onClose={p.onClose}>
-      <RecipientPicker t={t} kaja={p.kaja} contacts={contacts} value={recipient} onChange={setRecipient} />
+      <RecipientPicker t={t} lang={lang} kaja={p.kaja} contacts={contacts} value={recipient} onChange={setRecipient} />
       <AmountInput lang={lang} value={text} onChange={setText} />
       <div className="seg" style={{ justifyContent: "center" }}>
         {(["once", "weekly", "monthly"] as const).map((r) => (
@@ -845,7 +1031,7 @@ function Home(p: {
   onSheet: (s: Sheet) => void;
   onTab: (t: Tab) => void;
   onBrake: () => void;
-  invites: { inv: PendingInvite; state?: { status: string; address?: string } }[];
+  invites: { inv: PendingInvite; state?: { status: string; address?: string; robotCode?: string } }[];
   requests: { request: PayRequest; i: number }[];
   onGive: (inv: PendingInvite, address: string) => void;
   onRejectInvite: (inv: PendingInvite) => void;
@@ -895,7 +1081,7 @@ function Home(p: {
       ))}
       {p.invites.map(({ inv, state }) =>
         state?.status === "accepted" && state.address ? (
-          <AcceptedCard key={inv.id} t={t} inv={inv} address={state.address} busy={p.busy} onGive={() => p.onGive(inv, state.address!)} onReject={() => p.onRejectInvite(inv)} />
+          <AcceptedCard key={inv.id} t={t} inv={inv} address={state.address} robotCode={state.robotCode} busy={p.busy} onGive={() => p.onGive(inv, state.address!)} onReject={() => p.onRejectInvite(inv)} />
         ) : state?.status === "cancelled" ? null : (
           <button key={inv.id} className="card row" style={{ marginBottom: 10 }} onClick={() => p.onSheet({ kind: "inviteLink", invite: inv })}>
             <div className="ic"><Icon name="clock" /></div>
@@ -903,6 +1089,20 @@ function Home(p: {
             <Icon name="chev" />
           </button>
         ),
+      )}
+
+      {(p.shop.contacts ?? []).length > 0 && (
+        <>
+          <div className="section-h"><h2>{t.contact.list}</h2></div>
+          <div className="contacts-strip">
+            {(p.shop.contacts ?? []).slice(0, 8).map((c) => (
+              <button key={c.address} className="contact-chip" onClick={() => p.onSheet({ kind: "contact", address: c.address })}>
+                <span className="ic">{initials(c.name)}</span>
+                <span className="n">{c.name.split(" ")[0]}</span>
+              </button>
+            ))}
+          </div>
+        </>
       )}
 
       <div className="section-h"><h2>{t.home.managers}</h2>{p.shop.managers.length > 2 && <button className="linkbtn" onClick={() => p.onSheet({ kind: "team" })}>{t.home.seeAll}</button>}</div>
@@ -930,7 +1130,7 @@ function Home(p: {
       </div>
 
       <div className="section-h"><h2>{t.home.movements}</h2>{p.activity.length > 4 && <button className="linkbtn" onClick={() => p.onTab("movements")}>{t.home.seeAll}</button>}</div>
-      <Movements t={t} lang={lang} list={p.activity.slice(0, 4)} />
+      <Movements t={t} lang={lang} list={p.activity.slice(0, 4)} links={p.shop.links} onLink={(link) => p.onSheet({ kind: "linkReady", link })} onOpen={(a) => p.onSheet({ kind: "movement", id: a.id })} />
 
       <button className={`card brake${p.brakeState === "on" ? " on" : ""}`} onClick={p.onBrake} disabled={p.busy} aria-pressed={p.brakeState === "on"}>
         <div className={`ic${p.brakeState === "on" ? " warn" : ""}`}><Icon name="power" className={p.brakeState === "starting" || p.brakeState === "releasing" ? "spin" : undefined} /></div>
@@ -945,11 +1145,11 @@ function Home(p: {
 }
 
 /** What moves money: everything else is account activity. */
-const MONEY: ActivityKind[] = ["load", "pay", "topup", "request", "schedule", "unschedule", "installment"];
+const MONEY: ActivityKind[] = ["load", "pay", "topup", "request", "schedule", "unschedule", "installment", "link", "linkback"];
 export const moneyOnly = (list: Activity[]) => list.filter((a) => MONEY.includes(a.kind) && a.amount && a.status !== "failed");
 
 /** Money in and out: one row per operation, the amount large, signed and colored. */
-export function Movements({ t, lang, list }: { t: T; lang: Lang; list: Activity[] }) {
+export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang: Lang; list: Activity[]; links?: SentLink[]; onLink?: (link: SentLink) => void; onOpen?: (a: Activity) => void }) {
   const rows = moneyOnly(list);
   if (rows.length === 0) return <div className="card"><p className="empty">{t.movements.empty}</p></div>;
   return (
@@ -958,15 +1158,17 @@ export function Movements({ t, lang, list }: { t: T; lang: Lang; list: Activity[
         const working = a.status === "signing" || a.status === "waiting";
         const amount = BigInt(a.amount!);
         const incoming = amount > 0n;
+        const link = a.link ? links?.find((l) => l.id === a.link) : undefined;
+        const linkState = link ? { waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state] : null;
         return (
-          <div key={a.id} className="row money">
+          <div key={a.id} className="row money" onClick={link && onLink ? () => onLink(link) : onOpen ? () => onOpen(a) : undefined} style={(link && onLink) || onOpen ? { cursor: "pointer" } : undefined}>
             <div className={`ic${incoming ? " ok" : ""}`}>
               <Icon name={working ? "loader" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
             </div>
             <div className="meta">
               <div className="t">{a.title}</div>
               <div className="s">
-                {[a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
@@ -1052,7 +1254,7 @@ type Recipient = { name: string; address: string; isNew: boolean };
  * Handle ($name), a QR code from the camera, or a pasted address, kept with a
  * name for next time. Addresses are never the first thing shown.
  */
-function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; address: string }[]; value: Recipient | null; onChange: (r: Recipient | null) => void }) {
+function RecipientPicker(p: { t: T; lang: Lang; kaja: KajaApp; contacts: Contact[]; value: Recipient | null; onChange: (r: Recipient | null) => void; onLink?: () => void; history?: Activity[] }) {
   const { t } = p;
   const [query, setQuery] = useState("");
   const [other, setOther] = useState<"none" | "handle" | "scan" | "paste">("none");
@@ -1060,6 +1262,7 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
   const [note, setNote] = useState<string | null>(null);
+  const [bank, setBank] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
 
   // The camera, while scanning: the first Cardano address in a QR code is taken.
@@ -1099,17 +1302,24 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
     };
   }, [other, t]);
 
-  if (p.value)
+  if (p.value) {
+    // The recipient's mini card: who, what for, their alias, and the last payment to them.
+    const known = p.contacts.find((c) => c.address === p.value!.address);
+    const last = p.history ? lastPaymentTo(p.history, p.value.address, p.value.name) : undefined;
+    const facts = known ? [known.category && t.contact.categories[known.category], known.trade, known.alias && `$${known.alias}`].filter(Boolean).join(" · ") : "";
     return (
       <div className="card chosen">
         <div className="ic">{initials(p.value.name || "?")}</div>
         <div className="meta" style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>{p.value.name || `${p.value.address.slice(0, 14)}…`}</div>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{p.value.name || `${p.value.address.slice(0, 14)}…`}{known?.test && <span className="tag">{t.team.testTag}</span>}</div>
+          {facts && <div style={{ fontSize: 12.5, color: "var(--soft)" }}>{facts}</div>}
+          {p.history && !p.value.isNew && <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{last ? t.contact.last(money(-BigInt(last.amount!), p.lang), when(last.at, p.lang)) : t.contact.never}</div>}
           {p.value.isNew && <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.pay.save}</div>}
         </div>
         <button className="linkbtn" onClick={() => p.onChange(null)}>{t.contacts.change}</button>
       </div>
     );
+  }
 
   const unique = p.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i);
   const matches = unique.filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()));
@@ -1126,7 +1336,7 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
             {matches.map((c) => (
               <button key={c.address} className="row" onClick={() => pick(c.address)}>
                 <div className="ic">{initials(c.name)}</div>
-                <div className="meta"><div className="t">{c.name}</div></div>
+                <div className="meta"><div className="t">{c.name}</div>{c.test && <div className="s">{t.team.testTag}</div>}</div>
                 <Icon name="chev" />
               </button>
             ))}
@@ -1138,16 +1348,24 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
         <button className={`chipbtn${other === "handle" ? " on" : ""}`} onClick={() => setOther("handle")}>$ {t.contacts.handle.replace(/ \(.*\)/, "")}</button>
         <button className={`chipbtn${other === "scan" ? " on" : ""}`} onClick={() => setOther("scan")}>{t.contacts.scan}</button>
         <button className={`chipbtn${other === "paste" ? " on" : ""}`} onClick={() => setOther("paste")}>{t.contacts.paste}</button>
+        {p.onLink && <button className="chipbtn" onClick={p.onLink}><Icon name="send" small />{t.link.option}</button>}
       </div>
       {note && <p className="err">{note}</p>}
       {other === "handle" && (
         <div style={{ display: "flex", gap: 8 }}>
-          <label className="field" style={{ flex: 1 }}><span className="k">{t.contacts.handle}</span><input value={handle} onChange={(e) => setHandle(e.target.value.trim())} placeholder="$nombre" autoCapitalize="off" /></label>
+          <label className="field" style={{ flex: 1 }}><span className="k">{t.contacts.handle}</span><input value={handle} onChange={(e) => { setHandle(e.target.value.trim()); setBank(false); setNote(null); }} placeholder="$nombre" autoCapitalize="off" /></label>
           <button
             className="btn sm"
             style={{ width: "auto", alignSelf: "center" }}
             disabled={handle.replace(/^\$/, "").length < 1}
             onClick={async () => {
+              // A bank's alias, CBU or CVU is not on Cardano: offer a link instead.
+              if (looksLikeBankAlias(handle)) {
+                setNote(null);
+                return setBank(true);
+              }
+              const mine = p.contacts.find((c) => c.alias && c.alias.toLowerCase() === handle.replace(/^\$/, "").toLowerCase());
+              if (mine) return p.onChange({ name: mine.name, address: mine.address, isNew: false });
               const found = await p.kaja.resolveHandle(handle);
               if (!found) return setNote(t.contacts.handleNotFound);
               setNote(null);
@@ -1158,6 +1376,12 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
           >
             <Icon name="chev" />
           </button>
+        </div>
+      )}
+      {bank && other === "handle" && (
+        <div className="card" style={{ padding: 16, marginTop: 10 }}>
+          <p style={{ margin: "0 0 12px", fontSize: 14.5, lineHeight: 1.45 }}>{t.link.bank}</p>
+          {p.onLink && <button className="btn accent sm" onClick={p.onLink}><Icon name="send" small />{t.link.option}</button>}
         </div>
       )}
       {other === "scan" && <video ref={video} playsInline muted style={{ width: "100%", borderRadius: 12, background: "#000", aspectRatio: "1" }} />}
@@ -1179,20 +1403,23 @@ function PaySheet(p: {
   shop: AppShop;
   status: AppStatus | null;
   busy: boolean;
+  preset?: string;
+  activity: Activity[];
   onClose: () => void;
+  onLink: () => void;
   onPay: (x: { from: number; to: string; name: string; amount: bigint; note: string; save: boolean }) => void;
 }) {
   const { t, lang, shop, status } = p;
   const contacts = shop.contacts ?? [];
   const [from, setFrom] = useState(-1);
-  const [to, setTo] = useState<Recipient | null>(null);
+  const [to, setTo] = useState<Recipient | null>(() => presetRecipient(contacts, p.preset));
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const amount = parseMoney(text, lang);
   const available = from < 0 ? (status?.safe ?? 0n) : (status?.managers[from]?.balance ?? 0n);
   return (
     <SheetFrame title={t.pay.title} onClose={p.onClose}>
-      <RecipientPicker t={t} kaja={p.kaja} contacts={contacts} value={to} onChange={setTo} />
+      <RecipientPicker t={t} lang={lang} kaja={p.kaja} contacts={contacts} value={to} onChange={setTo} onLink={p.onLink} history={p.activity} />
       {to && (
         <>
           <AmountInput lang={lang} value={text} onChange={setText} autoFocus />
@@ -1219,7 +1446,7 @@ function PaySheet(p: {
   );
 }
 
-function TeamSheet({ t, lang, shop, status, onClose, onSheet }: { t: T; lang: Lang; shop: AppShop; status: AppStatus | null; onClose: () => void; onSheet: (s: Sheet) => void }) {
+function TeamSheet({ t, lang, shop, status, onClose, onSheet, onRobot }: { t: T; lang: Lang; shop: AppShop; status: AppStatus | null; onClose: () => void; onSheet: (s: Sheet) => void; onRobot?: () => void }) {
   return (
     <SheetFrame title={t.team.title} onClose={onClose}>
       <div className="card">
@@ -1236,6 +1463,7 @@ function TeamSheet({ t, lang, shop, status, onClose, onSheet }: { t: T; lang: La
         {shop.managers.length === 0 && <p className="empty">{t.home.noManagers}</p>}
       </div>
       <button className="btn accent" style={{ marginTop: 12 }} onClick={() => onSheet({ kind: "addManager" })}><Icon name="plus" />{t.team.add}</button>
+      {onRobot && <button className="btn ghost" style={{ marginTop: 10 }} onClick={onRobot}><Icon name="plus" />{t.team.robot}</button>}
     </SheetFrame>
   );
 }
@@ -1373,7 +1601,7 @@ function ManagerSheet(p: {
 }
 
 /** "Lucía accepted": the code both phones show, to give the pocket only to the right person. */
-function AcceptedCard({ t, inv, address, busy, onGive, onReject }: { t: T; inv: PendingInvite; address: string; busy: boolean; onGive: () => void; onReject: () => void }) {
+function AcceptedCard({ t, inv, address, robotCode, busy, onGive, onReject }: { t: T; inv: PendingInvite; address: string; robotCode?: string; busy: boolean; onGive: () => void; onReject: () => void }) {
   const [code, setCode] = useState("····");
   useEffect(() => {
     void pairingCode(inv.id, address).then(setCode);
@@ -1385,6 +1613,7 @@ function AcceptedCard({ t, inv, address, busy, onGive, onReject }: { t: T; inv: 
         <div className="meta"><div style={{ fontSize: 14.5, fontWeight: 600 }}>{t.invite.codeTitle(inv.name)}</div><div style={{ fontSize: 12.5, color: "var(--soft)" }}>{t.invite.codeText}</div></div>
       </div>
       <div className="code" aria-label={code.split("").join(" ")}>{code}</div>
+      {inv.robot && robotCode && <p className="legal" style={{ margin: "-4px 0 12px" }}>{t.team.robotCode(robotCode)}</p>}
       <div style={{ display: "flex", gap: 10 }}>
         <button className="btn ghost sm" disabled={busy} onClick={onReject}>{t.invite.noMatch}</button>
         <button className="btn accent sm" disabled={busy} onClick={onGive}>{t.invite.match}</button>
@@ -1525,6 +1754,236 @@ function More(p: {
         }}
       />
     </>
+  );
+}
+
+/** Send by link: amount, to whom (a free name) and a note. The money leaves the safe. */
+function LinkSheet(p: { t: T; lang: Lang; available: bigint; busy: boolean; onClose: () => void; onSend: (x: { name: string; amount: bigint; note: string }) => void }) {
+  const { t, lang } = p;
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  const [note, setNote] = useState("");
+  const amount = parseMoney(text, lang);
+  return (
+    <SheetFrame title={t.link.title} lede={t.link.lede} onClose={p.onClose}>
+      <label className="field"><span className="k">{t.link.to}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.link.toPh} maxLength={40} autoFocus /></label>
+      <AmountInput lang={lang} value={text} onChange={setText} />
+      <p className="hint">{t.pay.fromSafe} · {t.pay.left(money(p.available, lang))}</p>
+      <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
+      <p className="legal">{t.link.hint}</p>
+      <button className="btn accent" disabled={p.busy || !name.trim() || !amount || amount > p.available} onClick={() => amount && p.onSend({ name: name.trim(), amount, note: note.trim() })}>
+        <Icon name="send" />{t.link.button(amount ? money(amount, lang) : "")}
+      </button>
+    </SheetFrame>
+  );
+}
+
+/** A link sent: share it (the phone's own share sheet, WhatsApp, or copy), see its state, take it back. */
+function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shopName: string; busy: boolean; onClose: () => void; onToast: (text: string) => void; onTakeBack: () => void }) {
+  const { t, lang, link } = p;
+  const text = t.link.message(p.shopName, money(BigInt(link.amount), lang), link.note, p.url);
+  const canShare = typeof navigator.share === "function";
+  const state = { waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state];
+  return (
+    <SheetFrame title={link.state === "waiting" ? t.link.readyTitle : t.kinds.link} onClose={p.onClose}>
+      <div className="card" style={{ padding: 18, textAlign: "center" }}>
+        <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.02em" }}>{money(BigInt(link.amount), lang)}</div>
+        <div style={{ fontSize: 15, marginTop: 4 }}>{link.name}{link.note ? ` · ${link.note}` : ""}</div>
+        <div className="label" style={{ marginTop: 10 }}>{state}</div>
+      </div>
+      {link.state === "waiting" && (
+        <>
+          <p className="hint" style={{ textAlign: "center" }}>{t.link.ready(link.name)}</p>
+          {canShare && <button className="btn accent" onClick={() => void navigator.share({ title: t.link.title, text }).catch(() => {})}><Icon name="send" />{t.link.share}</button>}
+          <a className={`btn${canShare ? "" : " accent"}`} style={{ marginTop: 10, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center" }} href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">{t.link.whatsapp}</a>
+          <button className="btn" style={{ marginTop: 10 }} onClick={() => void navigator.clipboard?.writeText(p.url).then(() => p.onToast(t.link.copied)).catch(() => {})}>{t.link.copy}</button>
+          <p className="legal" style={{ marginTop: 18 }}>{t.link.takeBackText}</p>
+          <button className="linkbtn" disabled={p.busy} onClick={p.onTakeBack}>{t.link.takeBack}</button>
+        </>
+      )}
+    </SheetFrame>
+  );
+}
+
+/**
+ * The recipient's screen, opened from a payment link: who sent how much, and
+ * one button. Receiving makes a wallet in this browser by itself (as entering
+ * without an account does); the claim's fee comes out of the link.
+ */
+function ClaimApp(p: { t: T; lang: Lang; link: PayLink | null; explain: (e: unknown) => string }) {
+  const { t, lang, link } = p;
+  const [amount, setAmount] = useState<bigint | null | undefined>(undefined);
+  const [phase, setPhase] = useState<"ready" | "claiming" | "done">("ready");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!link) return;
+    void import("./chain").then(({ KajaApp }) => KajaApp.linkOffer(link.key, link.owner)).then(setAmount).catch((e) => setError(p.explain(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [link]);
+  const receive = async () => {
+    if (!link) return;
+    setPhase("claiming");
+    setError(null);
+    try {
+      const { KajaApp } = await import("./chain");
+      const kaja = await KajaApp.connectBrowser();
+      saveSession({ kind: "browser" });
+      await kaja.claimLink(link.key, link.owner, () => {});
+      setPhase("done");
+    } catch (e) {
+      setError(p.explain(e));
+      setPhase("ready");
+    }
+  };
+  const shown = amount ?? (link ? BigInt(link.amount) : 0n);
+  const [whole, dec] = splitMoney(shown, lang);
+  const openApp = () => {
+    window.history.replaceState(null, "", window.location.pathname);
+    window.location.reload();
+  };
+  return (
+    <div className="app">
+      <header className="top"><div className="brand"><div className="logo"><i /></div><span className="name">Kaja</span></div></header>
+      <div className="testnet"><span className="dot" />{t.testnet}</div>
+      <main className="content" style={{ paddingBottom: 32 }}>
+        {!link ? (
+          <div className="card" style={{ padding: 20, marginTop: 24 }}><p className="lede" style={{ margin: 0 }}>{t.link.bad}</p></div>
+        ) : phase === "done" ? (
+          <section className="balance" style={{ marginTop: 24 }}>
+            <div className="ic ok" style={{ margin: "0 auto 12px" }}><Icon name="check" /></div>
+            <div className="label">{t.link.claimed}</div>
+            <div className="big">{whole}<small>{dec} USD</small></div>
+            <div className="sub">{t.link.claimedText(money(shown, lang))}</div>
+            <button className="btn accent" style={{ marginTop: 22 }} onClick={openApp}>{t.link.openApp}</button>
+          </section>
+        ) : (
+          <>
+            <section className="balance" style={{ marginTop: 24 }}>
+              <div className="label">{t.link.claimFrom(link.from)}</div>
+              <div className="big">{amount === undefined && !error ? <span className="skeleton" /> : <>{whole}<small>{dec} USD</small></>}</div>
+              {link.note && <div className="sub">{link.note}</div>}
+            </section>
+            {amount === null ? (
+              <p className="err" style={{ margin: "18px 4px 0" }}>{t.link.gone}</p>
+            ) : (
+              <>
+                <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={phase === "claiming" || amount === undefined} onClick={() => void receive()}>
+                  {phase === "claiming" ? <><Icon name="loader" className="spin" />{t.link.claiming}</> : <><Icon name="down" />{t.link.claimButton}</>}
+                </button>
+                <p className="legal">{t.link.claimText}</p>
+              </>
+            )}
+            {error && <p className="err">{error}</p>}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function presetRecipient(contacts: Contact[], address?: string): Recipient | null {
+  const c = address ? contacts.find((x) => x.address === address) : undefined;
+  return c ? { name: c.name, address: c.address, isNew: false } : null;
+}
+
+/** Money that went to this address (or, for older rows, to this name). */
+const paidTo = (list: Activity[], address: string, name: string) =>
+  moneyOnly(list).filter((a) => BigInt(a.amount!) < 0n && a.status === "done" && (a.to ? a.to === address : a.title === name) && ["pay", "request", "installment", "link"].includes(a.kind));
+
+const lastPaymentTo = (list: Activity[], address: string, name: string) => paidTo(list, address, name).sort((a, b) => b.at - a.at)[0];
+
+/** A contact's own card: who they are, pay or schedule, and everything paid to them. */
+function ContactSheet(p: {
+  t: T;
+  lang: Lang;
+  contact: Contact;
+  activity: Activity[];
+  schedules: ScheduleItem[];
+  onClose: () => void;
+  onPay: () => void;
+  onSchedule: () => void;
+  onOpen: (a: Activity) => void;
+  onToast: (text: string) => void;
+}) {
+  const { t, lang, contact: c } = p;
+  const paid = paidTo(p.activity, c.address, c.name).sort((a, b) => b.at - a.at);
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
+  const month = paid.filter((a) => a.at >= monthStart).reduce((t0, a) => t0 - BigInt(a.amount!), 0n);
+  const upcoming = p.schedules.filter((x) => x.schedule.beneficiary === c.address).sort((a, b) => a.schedule.due - b.schedule.due);
+  return (
+    <SheetFrame title={c.name} onClose={p.onClose}>
+      <div style={{ display: "flex", gap: 14, alignItems: "center", marginBottom: 14 }}>
+        <div className="ic" style={{ width: 52, height: 52, fontSize: 18 }}>{initials(c.name)}</div>
+        <div className="meta">
+          <div style={{ fontSize: 14, color: "var(--soft)" }}>{[c.category && t.contact.categories[c.category], c.trade].filter(Boolean).join(" · ")}{c.test && <span className="tag">{t.team.testTag}</span>}</div>
+        </div>
+      </div>
+      <div className="card">
+        {c.alias && <div className="row"><div className="meta"><div className="s">{t.contact.alias}</div><div className="t">${c.alias}</div></div></div>}
+        <div className="row">
+          <div className="meta"><div className="s">{t.contact.address}</div><div className="t" style={{ fontFamily: "var(--mono, monospace)", fontSize: 13 }}>{c.address.slice(0, 16)}…{c.address.slice(-6)}</div></div>
+          <button className="linkbtn" onClick={() => void navigator.clipboard?.writeText(c.address).then(() => p.onToast(t.contact.copied)).catch(() => {})}>{t.contact.copy}</button>
+        </div>
+        {c.note && <div className="row"><div className="meta"><div className="s">{t.contact.note}</div><div className="t" style={{ whiteSpace: "normal" }}>{c.note}</div></div></div>}
+      </div>
+      <div style={{ display: "flex", gap: 10, margin: "14px 0 4px" }}>
+        <button className="btn accent" onClick={p.onPay}><Icon name="send" />{t.contact.pay}</button>
+        <button className="btn" onClick={p.onSchedule}><Icon name="calendar" />{t.contact.schedule}</button>
+      </div>
+      <div className="section-h"><h2>{t.contact.history}</h2>{month > 0n && <span className="label">{t.contact.month(money(month, lang))}</span>}</div>
+      <div className="card">
+        {upcoming.map((x) => (
+          <div key={`${x.utxo.input.txHash}#${x.utxo.input.outputIndex}`} className="row money">
+            <div className="ic warn"><Icon name="calendar" /></div>
+            <div className="meta"><div className="t">{t.contact.scheduled}</div><div className="s">{day(x.schedule.due, lang)} · {x.schedule.remaining}×</div></div>
+            <div className="amt">{money(x.schedule.amount, lang)}</div>
+          </div>
+        ))}
+        {paid.map((a) => (
+          <button key={a.id} className="row money" onClick={() => p.onOpen(a)}>
+            <div className="ic"><Icon name="up" /></div>
+            <div className="meta"><div className="t">{a.note || t.kinds[a.kind]}</div><div className="s">{when(a.at, lang)}{a.who && a.who !== t.you ? ` · ${a.who}` : ""}</div></div>
+            <div className="amt">{money(BigInt(a.amount!), lang, { sign: true })}</div>
+          </button>
+        ))}
+        {upcoming.length === 0 && paid.length === 0 && <p className="empty">{t.contact.none}</p>}
+      </div>
+      <a className="linkbtn" style={{ display: "block", textAlign: "center", marginTop: 14 }} href={`${EXPLORER}/address/${c.address}`} target="_blank" rel="noreferrer">{t.seeTx}</a>
+    </SheetFrame>
+  );
+}
+
+/** One movement in full: what happened in a sentence, and its details. */
+function MovementSheet(p: { t: T; lang: Lang; kaja: KajaApp; a: Activity; contact?: Contact; onClose: () => void; onContact: (address: string) => void }) {
+  const { t, lang, a } = p;
+  const [fee, setFee] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (a.tx && a.status === "done") void p.kaja.txFee(a.tx).then(setFee);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [a.tx, a.status]);
+  const amount = a.amount ? BigInt(a.amount) : 0n;
+  const shown = money(amount < 0n ? -amount : amount, lang);
+  const sentence = a.who && a.who !== t.you && (a.kind === "pay" || a.kind === "request") ? t.movement.by(a.who, shown, a.title) : (t.movement.sentence[a.kind] ?? t.movement.sentence.pay!)(shown, a.title);
+  const name = p.contact ? (
+    <button className="linkbtn" style={{ fontSize: "inherit", padding: 0 }} onClick={() => p.onContact(p.contact!.address)}>{a.title}</button>
+  ) : (
+    a.title
+  );
+  const [before, after] = sentence.split(a.title);
+  const full = new Date(a.at).toLocaleString(lang === "es" ? "es-AR" : "en-US", { dateStyle: "long", timeStyle: "short", hourCycle: "h23" });
+  return (
+    <SheetFrame title={t.kinds[a.kind] ?? a.title} onClose={p.onClose}>
+      <div className={`amount-big${amount > 0n ? " in" : ""}`} style={{ fontSize: 34, fontWeight: 700, letterSpacing: "-0.02em", textAlign: "center", margin: "6px 0 4px" }}>{money(amount, lang, { sign: true })}</div>
+      <p style={{ textAlign: "center", fontSize: 15.5, margin: "0 0 16px" }}>{after !== undefined ? <>{before}{name}{after}</> : sentence}</p>
+      <div className="card">
+        {a.note && <div className="row"><div className="meta"><div className="s">{t.movement.note}</div><div className="t" style={{ whiteSpace: "normal" }}>{a.note}</div></div></div>}
+        <div className="row"><div className="meta"><div className="s">{t.movement.when}</div><div className="t">{full}</div></div></div>
+        {a.who && <div className="row"><div className="meta"><div className="s">{t.movement.who}</div><div className="t">{a.who}</div></div></div>}
+        <div className="row"><div className="meta"><div className="s">{t.movement.state}</div><div className="t">{t.movement.states[a.status]}</div></div></div>
+        {fee !== null && <div className="row"><div className="meta"><div className="s">{t.movement.fee}</div><div className="t">{(Number(fee) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 3 })} ADA</div></div></div>}
+      </div>
+      {a.tx && <a className="linkbtn" style={{ display: "block", textAlign: "center", marginTop: 14 }} href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a>}
+    </SheetFrame>
   );
 }
 

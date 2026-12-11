@@ -13,6 +13,7 @@ export * from "./kaja/scripts.js";
 export * from "./kaja/shop.js";
 export * from "./kaja/pocket.js";
 export * from "./kaja/schedule.js";
+export * from "./kaja/link.js";
 export * from "./kaja/references.js";
 export * from "./kaja/protocol.js";
 export * from "./kaja/deployment.js";
