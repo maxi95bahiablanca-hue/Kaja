@@ -67,6 +67,8 @@ import {
   pocketLinkTo,
   planPocket,
   planSafe,
+  pocketRuleFor,
+  type PocketRuleName,
   pocketRuleScripts,
   publishWalletScripts,
   type ShopInput,
@@ -443,7 +445,11 @@ async function demo(): Promise<void> {
     );
   }
 
-  const rules = pocketRuleScripts(pocket);
+  // The script that refuses each attempt, and its name for the record.
+  const ruleOf = (rule: PocketRuleName, name: string): [string, string] => [
+    scriptHashOf(pocketRuleFor(pocket, rule)),
+    pocket.pocket.combined ? `pocket_rules (${name})` : name,
+  ];
   const pauseSettingsUtxo = async () => (await findSettingsUtxo(provider, pauseRef))!;
   const safeUtxo = async () => (await findWalletUtxo(provider, safe, network))!;
   const pay = async (as: ShopInput, to: string, amount: bigint, extra: object = {}) =>
@@ -457,8 +463,8 @@ async function demo(): Promise<void> {
     });
 
   await run("Manager pays the supplier 30 tUSD (within the 50 tUSD daily cap)", await pay(asManager, supplier, 30n * TUSD), managerAddress);
-  await refused("Manager tries 30 tUSD more the same day", pay(asManager, supplier, 30n * TUSD, { checkCap: false }), scriptHashOf(rules.dailyCap), "daily_cap_token");
-  await refused("Manager tries to pay 5 tUSD to an unlisted address", pay(asManager, stranger, 5n * TUSD, { checkSupplier: false }), scriptHashOf(rules.suppliers), "suppliers_only");
+  await refused("Manager tries 30 tUSD more the same day", pay(asManager, supplier, 30n * TUSD, { checkCap: false }), ...ruleOf("dailyCap", "daily_cap_token"));
+  await refused("Manager tries to pay 5 tUSD to an unlisted address", pay(asManager, stranger, 5n * TUSD, { checkSupplier: false }), ...ruleOf("suppliers", "suppliers_only"));
   await refused(
     "Owner tries to put 10 tUSD into the pocket from outside the safe (it would not be counted)",
     depositToWallet(asOwner, pocket, 10n * TUSD, { allowPocket: true }),
@@ -468,12 +474,12 @@ async function demo(): Promise<void> {
 
   const paused = await brake.proposePaused(true);
   await run("Owner pulls the brake (pause proposed: binds at once)", paused.built);
-  await refused("Manager tries to pay 19 tUSD while the pause is proposed", pay(asManager, supplier, 19n * TUSD), scriptHashOf(rules.brake), "brake");
+  await refused("Manager tries to pay 19 tUSD while the pause is proposed", pay(asManager, supplier, 19n * TUSD), ...ruleOf("brake", "brake"));
   await untilChain(provider, paused.applyAfter);
   await run("Owner applies the pause", await brake.apply());
   const released = await brake.proposePaused(false);
   await run("Owner proposes the release", released.built);
-  await refused("Manager tries to pay 19 tUSD while only the release is proposed", pay(asManager, supplier, 19n * TUSD), scriptHashOf(rules.brake), "brake");
+  await refused("Manager tries to pay 19 tUSD while only the release is proposed", pay(asManager, supplier, 19n * TUSD), ...ruleOf("brake", "brake"));
   await untilChain(provider, released.applyAfter);
   await run("Owner applies the release", await brake.apply());
   await run("Manager pays the supplier 19 tUSD", await pay(asManager, supplier, 19n * TUSD), managerAddress);

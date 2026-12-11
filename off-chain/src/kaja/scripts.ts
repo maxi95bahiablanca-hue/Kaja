@@ -187,6 +187,52 @@ export function suppliersToData(addresses: string[]): Data {
   return addresses.map(addressToData);
 }
 
+// --------------------------------------------- pocket_rules (R1, R2, R3, gate)
+
+/**
+ * Every rule of a pocket in one script: the fee bound, R1, R2, R3 and the
+ * subscription gate, checked in one run. Its state holds R1's count and R2's
+ * list.
+ */
+export type PocketRulesParams = {
+  wallet: WalletRef;
+  asset: AssetId;
+  cap: bigint;
+  periodLength: number;
+  periodOffset: number;
+  pauseSettings: SettingsNft;
+  pendingPauseTtl: number;
+  safe: WalletRef;
+  subscriptionHash: string;
+  grace: number;
+  maxFee: number;
+  owner: Credential;
+};
+
+export function pocketRulesScript(p: PocketRulesParams): PlutusScript {
+  return parameterised("kaja/pocket_rules.pocket_rules.withdraw", [
+    ...walletParams(p.wallet),
+    p.asset.policyId,
+    p.asset.assetName,
+    p.cap,
+    p.periodLength,
+    p.periodOffset,
+    p.pauseSettings.policyId,
+    p.pauseSettings.tokenName,
+    p.pendingPauseTtl,
+    p.safe.walletHash,
+    p.safe.walletTokenName,
+    p.subscriptionHash,
+    p.grace,
+    p.maxFee,
+    credentialToData(p.owner),
+  ]);
+}
+
+/** The combined rule's state: R1's count and R2's list. */
+export const pocketStateToData = (cap: CapState, suppliers: string[]): Data =>
+  mConStr0([capStateToData(cap), suppliersToData(suppliers)]);
+
 // ------------------------------------------------- the subscription (K12)
 
 /**

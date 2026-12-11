@@ -9,16 +9,14 @@
 //// Stateless: the rule's entry in the pocket's `spenders` map is `0`.
 //// Specified in `spec/kaja.md`.
 
-use aiken/collection/list
-use aiken/collection/pairs
 use cardano/address.{Credential, Script}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/certificate.{Certificate}
-use cardano/transaction.{InlineDatum, Transaction}
+use cardano/transaction.{Transaction}
 use contracts_library/authorization
-use contracts_library/smart_wallet/types.{WalletDatum}
 use contracts_library/smart_wallet/withdrawal
-use kaja/billing.{SubState, last_instant}
+use kaja/billing.{last_instant}
+use kaja/rules.{paid_until}
 
 /// - `wallet` / `wallet_token_name`: the pocket.
 /// - `safe_hash` / `safe_token_name`: the shop's safe (its script hash, which
@@ -76,29 +74,4 @@ validator subscription_gate(
   else(_) {
     fail
   }
-}
-
-/// The safe's subscription state, from the reference input that carries the
-/// safe's NFT at the safe's address. Fails without it.
-fn paid_until(
-  self: Transaction,
-  safe_hash: PolicyId,
-  safe_token_name: AssetName,
-  subscription_hash: PolicyId,
-) -> SubState {
-  expect Some(safe) = list.find(
-    self.reference_inputs,
-    fn(input) {
-      input.output.address.payment_credential == Script(safe_hash) && assets.has_nft(
-        input.output.value,
-        safe_hash,
-        safe_token_name,
-      )
-    },
-  )
-  expect InlineDatum(raw) = safe.output.datum
-  expect datum: WalletDatum = raw
-  expect Some(data) = pairs.get_first(datum.spenders, subscription_hash)
-  expect state: SubState = data
-  state
 }

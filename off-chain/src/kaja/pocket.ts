@@ -159,9 +159,48 @@ function spenderJson(walletUtxo: UTxO, scriptHash: string): PlutusJson | undefin
   return json.fields?.[0]?.map?.find((e) => e.k.bytes === scriptHash)?.v;
 }
 
+/** The pocket's R1 count and R2 list, as Plutus JSON, in either layout. */
+function pocketStateJson(pocketUtxo: UTxO, p: PocketPlan): { cap?: PlutusJson; suppliers?: PlutusJson } {
+  const scripts = pocketRuleScripts(p);
+  if ("rules" in scripts) {
+    const [cap, suppliers] = spenderJson(pocketUtxo, scriptHashOf(scripts.rules))?.fields ?? [];
+    return { cap, suppliers };
+  }
+  return {
+    cap: spenderJson(pocketUtxo, scriptHashOf(scripts.dailyCap)),
+    suppliers: spenderJson(pocketUtxo, scriptHashOf(scripts.suppliers)),
+  };
+}
+
+/**
+ * The same datum with the pocket's count and/or list replaced, in either
+ * layout (in the combined one, the part not given stays as it is).
+ */
+function withPocketState(datum: WalletDatum, p: PocketPlan, change: { cap?: CapState; suppliers?: string[] }): WalletDatum {
+  const scripts = pocketRuleScripts(p);
+  if ("rules" in scripts) {
+    const hash = scriptHashOf(scripts.rules);
+    const current = datum.spenders.find((e) => e.scriptHash === hash)?.data as { fields?: Data[] } | undefined;
+    const [cap, suppliers] = current?.fields ?? [];
+    if (cap === undefined || suppliers === undefined) throw new Error("The pocket's datum carries no rules state");
+    return withSpenderData(
+      datum,
+      hash,
+      mConStr(0, [
+        change.cap ? capStateToData(change.cap) : cap,
+        change.suppliers ? suppliersToData(change.suppliers) : suppliers,
+      ]),
+    );
+  }
+  let next = datum;
+  if (change.cap) next = withSpenderData(next, scriptHashOf(scripts.dailyCap), capStateToData(change.cap));
+  if (change.suppliers) next = withSpenderData(next, scriptHashOf(scripts.suppliers), suppliersToData(change.suppliers));
+  return next;
+}
+
 /** The daily cap's state, as recorded in the pocket's datum. */
 export function readCapState(pocketUtxo: UTxO, p: PocketPlan): CapState {
-  const v = spenderJson(pocketUtxo, scriptHashOf(pocketRuleScripts(p).dailyCap));
+  const v = pocketStateJson(pocketUtxo, p).cap;
   const [periodEnd, spent] = v?.fields ?? [];
   if (periodEnd?.int === undefined || spent?.int === undefined) {
     throw new Error("The pocket's datum carries no daily-cap state");
@@ -192,7 +231,7 @@ export function paidUntilOf(safeUtxo: UTxO, p: PocketPlan): number {
 
 /** The addresses the pocket's supplier rule lists, as Plutus JSON (one per supplier). */
 export function readSupplierCount(pocketUtxo: UTxO, p: PocketPlan): number {
-  const list = spenderJson(pocketUtxo, scriptHashOf(pocketRuleScripts(p).suppliers))?.list;
+  const list = pocketStateJson(pocketUtxo, p).suppliers?.list;
   if (list === undefined) throw new Error("The pocket's datum carries no supplier list");
   return list.length;
 }
@@ -243,14 +282,11 @@ function largestDatum(w: WalletPlan, current: WalletDatum): WalletDatum {
     );
   }
   if (!isPocket(w)) return current;
-  const { dailyCap, suppliers } = pocketRuleScripts(w);
   const longest = w.pocket.suppliers.find((a) => deserializeAddress(a).stakeCredentialHash) ?? LONGEST_ADDRESS;
-  const datum = withSpenderData(
-    current,
-    scriptHashOf(dailyCap),
-    capStateToData({ periodEnd: far, spent: w.pocket.cap }),
-  );
-  return withSpenderData(datum, scriptHashOf(suppliers), suppliersToData(Array(MAX_SUPPLIERS).fill(longest)));
+  return withPocketState(current, w, {
+    cap: { periodEnd: far, spent: w.pocket.cap },
+    suppliers: Array(MAX_SUPPLIERS).fill(longest),
+  });
 }
 
 const isPocket = (w: WalletPlan): w is PocketPlan => w.pocket !== undefined;
@@ -587,8 +623,7 @@ export async function payFromPocket(
     ? current
     : { periodEnd, spent: (periodEnd === current.periodEnd ? current.spent : 0n) + leaving };
 
-  const { dailyCap } = pocketRuleScripts(p);
-  const datum = withSpenderData(walletDatumOf(walletUtxo), scriptHashOf(dailyCap), capStateToData(cap));
+  const datum = withPocketState(walletDatumOf(walletUtxo), p, { cap });
 
   const parts = [
     walletSpendParts({
@@ -629,11 +664,7 @@ export async function setSuppliers(
   const signer = paymentKeyHash(changeAddress);
   if (signer !== p.ownerKeyHash) throw new Error("Only the owner edits the suppliers");
   const walletUtxo = await requireWalletUtxo(input, p);
-  const datum = withSpenderData(
-    walletDatumOf(walletUtxo),
-    scriptHashOf(pocketRuleScripts(p).suppliers),
-    suppliersToData(list),
-  );
+  const datum = withPocketState(walletDatumOf(walletUtxo), p, { suppliers: list });
   const parts = flatten(
     walletSpendParts({
       script: walletScript(p),
