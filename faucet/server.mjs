@@ -2,7 +2,7 @@
 // HTTP service that sends test ADA on preprod from a wallet dedicated to it.
 //
 //   POST /grifo  {"address": "addr_test1..."}  ->  {"txHash": "..."}
-//   GET  /grifo/health                         ->  {"ok": true, "balanceAda": 1234}
+//   GET  /grifo/health                         ->  {"ok": true, "balanceAda": 1234, "visitorsLeft": 4, "low": true}
 //   GET  /grifo/contacts                       ->  the test contacts a new safe starts with
 //   POST /grifo/robots {"invite", "token"}     ->  a test manager takes the invitation
 //
@@ -21,12 +21,15 @@ import { Board, BoardError } from "./board.mjs";
 import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits } from "./limits.mjs";
 import { Robots } from "./robot.mjs";
-import { robotChain, testContacts } from "./robot-chain.mjs";
+import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
 
 const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
 const PORT = Number(env("FAUCET_PORT", "3071"));
 const HOST = env("FAUCET_HOST", "127.0.0.1");
-const AMOUNT_ADA = BigInt(env("FAUCET_AMOUNT_ADA", "500"));
+// Measured on preprod (11 December): the whole trial (the safe, the sample
+// schedule, a test manager's pocket, a payment and a link) uses 234 tADA,
+// most of it set aside in the wallets' reference scripts and deposits.
+const AMOUNT_ADA = BigInt(env("FAUCET_AMOUNT_ADA", "260"));
 const MIN_BALANCE_ADA = BigInt(env("FAUCET_MIN_BALANCE_ADA", "200"));
 /** Test dollars minted for each visitor (6 decimals; the tUSD policy allows up to 1,000 a transaction). */
 const USD_AMOUNT = BigInt(env("FAUCET_USD", "1000")) * 1_000_000n;
@@ -96,7 +99,7 @@ async function balance() {
 let queue = Promise.resolve();
 function pay(address) {
   const job = queue.then(async () => {
-    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA) * ADA) throw Object.assign(new Error("the faucet is low on test ADA; try again later"), { status: 503 });
+    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
     // Everything a new business needs, in one transaction: its test ADA, split
     // so that its first transactions can go out at the same time (two coins
@@ -231,7 +234,12 @@ const server = createServer(async (req, res) => {
   const ip = ipOf(req);
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
-    if (req.method === "GET" && route === "/health") return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
+    if (req.method === "GET" && route === "/health") {
+      const ada = (await balance()) / ADA;
+      // How many more visitors it can fund now; `low` when only a few.
+      const visitorsLeft = ada > MIN_BALANCE_ADA ? Number((ada - MIN_BALANCE_ADA) / AMOUNT_ADA) : 0;
+      return send(res, 200, { ok: true, balanceAda: Number(ada), amountAda: Number(AMOUNT_ADA), visitorsLeft, low: visitorsLeft < LOW_VISITORS }, origin);
+    }
 
     if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);
     if (parts[0] === "robots") {
@@ -287,6 +295,8 @@ const server = createServer(async (req, res) => {
 // due is executed, paid from this wallet's ADA for the network fee only. The
 // script lets the money reach the beneficiary and nowhere else.
 const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
+/** Below this many visitors left, the faucet says it is low (/health) and the app warns. */
+const LOW_VISITORS = Number(env("FAUCET_LOW_VISITORS", "5"));
 const KEEPER_MIN_ADA_EACH = 1_500_000n;
 async function keep() {
   const { executeSchedule, findSchedules } = await import("kaja-off-chain");
@@ -315,6 +325,23 @@ async function tipTime() {
   const tip = await provider.get("tip");
   return Number((Array.isArray(tip) ? tip[0] : tip).block_time) * 1000;
 }
+// What comes back: every 10 minutes the faucet takes back what its own test
+// contacts were paid and what finished test managers still hold, so the
+// helpers for one person alone cost it only network fees.
+async function recycle() {
+  const accounts = [...TEST_CONTACTS.map((_, i) => ({ account: contactAccount(i) })), ...robots.finished().map((index) => ({ account: robotAccount(index), index }))];
+  for (const { account, index } of accounts) {
+    const job = enqueue(() => sweep({ provider, network: "preprod", words, account, to: faucetAddress }));
+    const done = await job.catch((error) => console.error(`${new Date().toISOString()} recycle: ${String(error?.message ?? error).slice(0, 200)}`));
+    if (index !== undefined && done !== undefined) robots.swept(index);
+    if (done) console.log(`${new Date().toISOString()} took back ${Number(done.lovelace) / 1e6} tADA from account ${account} in ${done.txHash}`);
+  }
+}
+if (env("RECYCLE", "on") === "on") {
+  const tick = () => recycle().finally(() => setTimeout(tick, 10 * 60_000));
+  setTimeout(tick, 60_000);
+}
+
 if (KEEPER) {
   const tick = () => keep().catch((error) => console.error(`${new Date().toISOString()} keeper: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(tick, 60_000));
   setTimeout(tick, 10_000);

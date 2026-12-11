@@ -38,7 +38,7 @@ import { resolveNetwork } from "kaja-off-chain/node";
 
 import { Board } from "./board.mjs";
 import { Robots } from "./robot.mjs";
-import { robotChain, testContacts } from "./robot-chain.mjs";
+import { contactAccount, robotAccount, robotChain, sweep, testContacts } from "./robot-chain.mjs";
 
 const INDEXER_URL = (process.env.INDEXER_URL ?? "").trim();
 const ADMIN_URL = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
@@ -174,4 +174,19 @@ test("a test manager accepts, pays within its budget and asks for more; the owne
   const approved = await payFromPocket(asOwner, pocket, { to: pending.to, amount: BigInt(pending.amount), now: await chainTime(provider), pauseSettingsUtxo, safeUtxo, ttlMs: TTL });
   board.answer(pending.id, invite.ownerToken, { status: "approved", tx: await submit(provider, approved) });
   assert.equal(await holdings(provider, supplier.address, tusd), 70n * USD);
+
+  // The faucet takes back what its test contact was paid and what the
+  // finished test manager still holds.
+  assert.deepEqual(robots.finished(), [0]);
+  const before = await holdings(provider, faucet.address, "lovelace");
+  const fromSupplier = await sweep({ provider, network, words, account: contactAccount(0), to: faucet.address, minAda: 1_000_000n });
+  const fromRobot = await sweep({ provider, network, words, account: robotAccount(0), to: faucet.address });
+  robots.swept(0);
+  assert.ok(fromSupplier && fromRobot);
+  assert.equal(await holdings(provider, supplier.address, tusd), 0n);
+  assert.equal(await holdings(provider, faucet.address, tusd), 70n * USD);
+  assert.ok((await holdings(provider, faucet.address, "lovelace")) > before + 5_000_000n);
+  assert.deepEqual(robots.finished(), []);
+  // Nothing left to take: no transaction.
+  assert.equal(await sweep({ provider, network, words, account: contactAccount(0), to: faucet.address, minAda: 1_000_000n }), null);
 });

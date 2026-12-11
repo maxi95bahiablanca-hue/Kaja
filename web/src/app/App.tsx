@@ -34,7 +34,8 @@ const REPO = "https://github.com/maxi95bahiablanca-hue/Kaja";
 const FAUCET_URL = (import.meta.env.VITE_FAUCET_URL ?? "").trim();
 const UTXOS_PROJECT_ID = (import.meta.env.VITE_UTXOS_PROJECT_ID ?? "").trim();
 /** What a new business needs in test ADA to open its safe and give pockets. */
-const START_ADA = 450_000_000n;
+/** Below this, a new business asks the faucet for test ADA (it gives 260; the whole trial uses about 234). */
+const START_ADA = 200_000_000n;
 const USD = 1_000_000n;
 const LANG_KEY = "kaja.lang.v1";
 
@@ -907,6 +908,15 @@ function Entry(p: {
     const id = setTimeout(() => setWallets(installed()), 1200);
     return () => clearTimeout(id);
   }, []);
+  // When the faucet can fund only a few more visitors, say so before entering.
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!FAUCET_URL) return;
+    void fetch(`${FAUCET_URL.replace(/\/+$/, "")}/health`)
+      .then((r) => r.json())
+      .then((h: { low?: boolean }) => setBusy(!!h.low))
+      .catch(() => {});
+  }, []);
   return (
     <div className="app">
       <div className="entry">
@@ -915,6 +925,7 @@ function Entry(p: {
         </div>
         <div className="mark"><i /></div>
         <h1>{p.join ? t.manager.invitedTitle(invitedBy ?? "Kaja") : t.entry.title}</h1>
+        {busy && <p className="err" role="status" style={{ margin: "0 0 12px" }}>{t.errors.faucetEmpty}</p>}
         <p className="lede">{p.join ? t.manager.invitedText : t.entry.lede}</p>
         <div className="stack">
           {UTXOS_PROJECT_ID ? (

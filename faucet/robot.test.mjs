@@ -133,3 +133,22 @@ test("a robot that keeps failing gives up", async () => {
   for (let i = 0; i < 8; i++) await robots.tick();
   assert.equal(robots.status(invite.id, invite.managerToken).state, "done");
 });
+
+test("finished test managers are listed until the faucet takes back what they hold", async () => {
+  const { robots, invite, board, chain, advance } = setup();
+  robots.start(invite.id, invite.managerToken, "1.2.3.4");
+  await robots.tick();
+  assert.deepEqual(robots.finished(), []);
+  board.setPocket(invite.id, invite.ownerToken, plan(50n * USD));
+  await robots.tick();
+  chain.state.balance = 100n * USD;
+  await robots.tick();
+  advance(20_000);
+  await robots.tick();
+  advance(15_000);
+  await robots.tick();
+  assert.deepEqual(robots.finished(), [0]);
+  robots.swept(0);
+  assert.deepEqual(robots.finished(), []);
+});
+

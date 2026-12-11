@@ -76,6 +76,20 @@ export class Robots {
     return this.status(inviteId, managerToken);
   }
 
+  /** Test managers that finished and still hold the faucet's ADA: their account indexes. */
+  finished() {
+    return Object.values(this.data.robots).filter((r) => r.state === "done" && r.address && !r.swept).map((r) => r.index);
+  }
+
+  /** The faucet took back what a finished test manager held. */
+  swept(index) {
+    const r = Object.values(this.data.robots).find((x) => x.index === index);
+    if (r) {
+      r.swept = true;
+      this.#save();
+    }
+  }
+
   status(inviteId, managerToken) {
     const r = this.data.robots[inviteId];
     if (!r || r.token !== managerToken) throw new BoardError(404, "no such test manager");

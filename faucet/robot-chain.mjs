@@ -42,6 +42,26 @@ export async function testContacts(provider, words) {
 }
 
 /**
+ * Bring back to the faucet what a wallet of its phrase holds (a test contact
+ * that was paid, a test manager that finished): all its ADA and tokens, in
+ * one transaction it pays for. Nothing when it holds less than `minAda`.
+ */
+export async function sweep({ provider, network, words, account, to, minAda = 3n * ADA }) {
+  const { wallet, address } = await derived(provider, words, account);
+  const utxos = await provider.fetchAddressUTxOs(address).catch(() => []);
+  const lovelace = utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((t, a) => t + BigInt(a.quantity), 0n);
+  if (lovelace < minAda) return null;
+  const built = await new TxBuilder({ network, provider }).build([], { payer: wallet, sendAllTo: to });
+  await built.sign();
+  await built.submit();
+  await waitForTx(provider, built.txHash);
+  return { txHash: built.txHash, lovelace };
+}
+
+export const contactAccount = (i) => CONTACTS_ACCOUNT + i;
+export const robotAccount = (index) => ROBOTS_ACCOUNT + index;
+
+/**
  * What a test manager needs from the chain. `enqueue` runs a job that spends
  * the faucet's wallet after the previous one (the faucet's own queue).
  */
@@ -53,7 +73,7 @@ export function robotChain({ provider, network, words, faucetWallet, enqueue, ti
     fund: (address) =>
       enqueue(async () => {
         const built = await new TxBuilder({ network, provider }).build(
-          [output({ address, value: { lovelace: 10n * ADA } }), output({ address, value: { lovelace: 5n * ADA } })],
+          [output({ address, value: { lovelace: 6n * ADA } }), output({ address, value: { lovelace: 5n * ADA } })],
           { payer: faucetWallet },
         );
         await built.sign();

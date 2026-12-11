@@ -41,7 +41,7 @@ reads are cached for 5 seconds (an hour for scripts), and each visitor gets
 faucet itself reads the chain through Koios. The web uses it when built with
 `VITE_CHAIN_URL=/grifo/chain`.
 
-Each payment is one transaction: 500 tADA (one large coin, two of 20 and
+Each payment is one transaction: 260 tADA (one large coin, two of 20 and
 one of 10, so the app's first transactions can go out at the same time) and
 1,000 test dollars minted from the open tUSD policy (`FAUCET_USD`). The
 visitor gets the answer as soon as it is sent.
@@ -84,7 +84,10 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 |---|---|---|
 | `FAUCET_WALLET_FILE` | (required) | The wallet's JSON file, mode 600 |
 | `FAUCET_PORT` / `FAUCET_HOST` | `3071` / `127.0.0.1` | Where it listens; put a reverse proxy in front |
-| `FAUCET_AMOUNT_ADA` | `500` | Per request: enough for the whole trial (it sets aside about 400) |
+| `FAUCET_AMOUNT_ADA` | `260` | Per request: the whole trial (the safe, the sample schedule, a test manager's pocket, a payment and a link) used 234 on preprod, most of it set aside in reference scripts and deposits |
+| `FAUCET_LOW_VISITORS` | `5` | `/health` says `low` (and the app warns before entering) when it can fund fewer visitors than this |
+| `ROBOTS_ACTIVE`, `ROBOTS_PER_IP_PER_DAY` | `10`, `3` | Test managers at work at once, and per connection a day |
+| `RECYCLE` | `on` | Every 10 minutes, take back what the test contacts were paid and what finished test managers hold |
 | `FAUCET_MIN_BALANCE_ADA` | `200` | It stops paying when a payment would leave less than this |
 | `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `60` | Limits |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
