@@ -1033,7 +1033,7 @@ function Preparing(p: {
             <div className={`ic${failed ? " warn" : " ok"}`}><Icon name={failed ? "alert" : "loader"} className={failed ? undefined : "spin"} /></div>
             <div className="meta">
               <div className="t">{failed ? t.onboarding.failed : t.onboarding.preparing}</div>
-              <div className="s">{failed ? t.onboarding.failedText : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
+              <div className="s">{failed ? (p.toast ?? t.onboarding.failedText) : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
             </div>
             {failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
           </div>
