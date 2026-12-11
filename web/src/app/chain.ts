@@ -536,6 +536,16 @@ export class KajaApp {
     if (reclaim) await this.send(reclaim, step);
   }
 
+  /** The address of an ADA Handle ($name), or null when there is none. */
+  async resolveHandle(handle: string): Promise<string | null> {
+    try {
+      const address = await this.provider.fetchHandleAddress(handle.replace(/^\$/, "").toLowerCase());
+      return address?.startsWith("addr_test1") ? address : null;
+    } catch {
+      return null;
+    }
+  }
+
   // ------------------------------------------------------------ the schedule
 
   /** The owner's scheduled payments, soonest first. */

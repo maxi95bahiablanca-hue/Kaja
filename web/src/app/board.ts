@@ -60,3 +60,17 @@ export function joinFromHash(): { id: string; token: string } | null {
   const m = /join=([\w-]+)\.([\w-]+)/.exec(window.location.hash);
   return m ? { id: m[1]!, token: m[2]! } : null;
 }
+
+export const cancelInvite = (id: string, token: string) =>
+  call<Invite>(`/invites/${encodeURIComponent(id)}/cancel`, { method: "POST", body: { token } });
+
+/**
+ * A 4-digit code both phones show once the manager accepts: derived from the
+ * invitation and the address that accepted it, so the owner can check that
+ * the right person did before giving the pocket.
+ */
+export async function pairingCode(inviteId: string, address: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`kaja:${inviteId}:${address}`)));
+  const n = ((digest[0]! << 24) | (digest[1]! << 16) | (digest[2]! << 8) | digest[3]!) >>> 0;
+  return String(n % 10_000).padStart(4, "0");
+}

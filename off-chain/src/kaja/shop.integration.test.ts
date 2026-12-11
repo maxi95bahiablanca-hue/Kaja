@@ -24,7 +24,9 @@ import {
   findWalletUtxo,
   NotASupplierError,
   payFromPocket,
+  payFromSafe,
   paySubscription,
+  ProtocolAddressError,
   readCapState,
   readSubState,
   readSupplierCount,
@@ -545,8 +547,20 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
         ceilings: KAJA_USD_CEILINGS,
       }),
     });
-    await create(asOwner, safe);
-    await submit(provider, await depositToWallet(asOwner, safe, 500n * TUSD));
+    // The safe the app's way: created with its first dollars in it.
+    for (let built = await publishWalletScripts(asOwner, safe); built; built = await publishWalletScripts(asOwner, safe)) {
+      await submit(provider, built);
+    }
+    await submit(provider, await createWallet(asOwner, safe, { now: await chainTime(provider), ttlMs: DEVNET_TTL_MS, initialDeposit: 500n * TUSD }));
+    expect(await holdings(provider, (await findWalletUtxo(provider, safe, network))!.output.address, tusd)).toBe(500n * TUSD);
+
+    // The owner pays someone from the safe, with a note: not loading, nothing due.
+    const direct = await payFromSafe(asOwner, safe, { to: landlordAddress, amount: 20n * TUSD, now: await chainTime(provider), priceUtxo, note: "Factura 1", ttlMs: DEVNET_TTL_MS });
+    expect(direct.spend.due).toBe(0n);
+    await submit(provider, direct.built);
+    expect(await holdings(provider, landlordAddress, tusd)).toBe(20n * TUSD);
+    // The protocol's own address is refused up front: the subscription would read it as its payment.
+    await expect(payFromSafe(asOwner, safe, { to: operator.address, amount: 1n * TUSD, now: await chainTime(provider), priceUtxo })).rejects.toBeInstanceOf(ProtocolAddressError);
 
     // Rent: two installments of 120, the first due now, the next a minute later.
     const start = await chainTime(provider);
@@ -569,7 +583,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
 
     // Anyone executes the first installment: the landlord is paid, the rest waits.
     await submit(provider, await executeSchedule(asExecutor, mine[0]!.utxo, await chainTime(provider), DEVNET_TTL_MS));
-    expect(await holdings(provider, landlordAddress, tusd)).toBe(120n * TUSD);
+    expect(await holdings(provider, landlordAddress, tusd)).toBe(140n * TUSD);
     mine = await findSchedules(provider, network, owner.address);
     expect(mine[0]!.schedule.remaining).toBe(1);
 
@@ -580,7 +594,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     await untilChainTime(provider, mine[0]!.schedule.due);
     const ownerAda = await holdings(provider, owner.address, "lovelace");
     await submit(provider, await executeSchedule(asExecutor, mine[0]!.utxo, await chainTime(provider), DEVNET_TTL_MS));
-    expect(await holdings(provider, landlordAddress, tusd)).toBe(240n * TUSD);
+    expect(await holdings(provider, landlordAddress, tusd)).toBe(260n * TUSD);
     expect(await findSchedules(provider, network, owner.address)).toHaveLength(0);
     expect((await holdings(provider, owner.address, "lovelace")) > ownerAda).toBe(true);
 

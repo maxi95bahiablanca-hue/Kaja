@@ -420,6 +420,18 @@ export async function topUpPocket(
   return { built, spend };
 }
 
+/**
+ * A payment from the safe to the protocol's own address. The subscription
+ * reads every output there as the subscription's payment, which must be
+ * exactly what is due, so such a payment cannot go through: refused here
+ * with a clear reason.
+ */
+export class ProtocolAddressError extends Error {
+  constructor() {
+    super("That is the protocol's own address: the safe pays it only the subscription");
+  }
+}
+
 /** A CIP-20 message part for an optional note, or nothing. */
 const noteParts = (note?: string): PartEntry => (note && note.trim() ? message({ text: note.trim().slice(0, 256) }) : false);
 
@@ -435,6 +447,7 @@ export async function payFromSafe(
   opts: { to: string; amount: bigint; now: number; priceUtxo: UTxO; note?: string; ttlMs?: number },
 ): Promise<{ built: BuiltTx; spend: SafeSpend }> {
   if (opts.amount <= 0n) throw new Error("A payment must be of a positive amount");
+  if (opts.to === safe.subscription.protocolAddress) throw new ProtocolAddressError();
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
   const safeUtxo = await requireWalletUtxo(input, safe);

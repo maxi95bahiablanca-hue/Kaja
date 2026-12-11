@@ -2,7 +2,7 @@
 // The chain code (./chain) loads only once the visitor enters.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { answerRequest, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, type PayRequest } from "./board";
+import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, pairingCode, type PayRequest } from "./board";
 import type { AppStatus, KajaApp, Step } from "./chain";
 import { ManagerApp } from "./ManagerApp";
 import { GoogleMark, Icon } from "./icons";
@@ -89,6 +89,7 @@ export function App() {
     return fromLink ?? loadJoin();
   });
   const [pendingRequests, setPendingRequests] = useState<{ request: PayRequest; i: number }[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleItem[] | null>(null);
   const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string }>>({});
 
   useEffect(() => {
@@ -113,10 +114,12 @@ export function App() {
     (error: unknown): string => {
       const e = error as { kajaCode?: string; status?: number; message?: string; info?: string };
       if (e?.kajaCode === "wrongNetwork") return t.errors.wrongNetwork;
+      if (e?.kajaCode === "board" && e.status === 410) return t.errors.inviteGone;
       if (e?.kajaCode === "faucet") return e.status === 429 ? t.errors.faucetWait : e.status === 503 ? t.errors.faucetEmpty : t.errors.faucetDown;
       const text = typeof error === "string" ? error : String(e?.info ?? e?.message ?? error);
       if (/declin|reject|cancel/i.test(text) && /user|sign/i.test(text)) return t.errors.cancelled;
       for (const [hash, rule] of Object.entries(rules.current)) if (text.includes(hash)) return t.errors.refused(t.errors.rules[rule] ?? rule);
+      if (/protocol's own address/.test(text)) return t.errors.protocolAddress;
       if (/ERR_NETWORK|Network Error|Failed to fetch/i.test(text)) return t.errors.network;
       if (/insufficient|not enough|are missing|no ADA-only UTxO/i.test(text)) return t.errors.funds;
       const cause = (error as { cause?: unknown })?.cause;
@@ -199,9 +202,42 @@ export function App() {
     setPendingRequests(pending);
   }, [shop]);
 
+  /**
+   * The owner's scheduled payments, and the installments the executor paid
+   * since the last look: each becomes a row in the money list.
+   */
+  const pollSchedules = useCallback(async () => {
+    if (!kaja || !shop) return;
+    const now = await kaja.schedules().catch(() => null);
+    if (!now) return;
+    const before = loadSeen(kaja.keyHash);
+    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule").map((a) => a.note ?? ""));
+    const paid: Activity[] = [];
+    for (const old of before) {
+      const same = (x: ScheduleItem) => x.schedule.beneficiary === old.beneficiary && String(x.schedule.amount) === old.amount && x.schedule.every === old.every;
+      const next = now.find((x) => same(x) && x.schedule.due >= old.due + old.every);
+      const still = now.find((x) => same(x) && x.schedule.due === old.due);
+      if (still || cancelled.has(old.key)) continue;
+      if (next || old.remaining === 1) {
+        const name = (shop.contacts ?? []).find((c) => c.address === old.beneficiary)?.name ?? `${old.beneficiary.slice(0, 14)}…`;
+        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, status: "done" });
+      }
+    }
+    if (paid.length > 0)
+      setActivity((list) => {
+        const fresh = paid.filter((p) => !list.some((a) => a.id === p.id));
+        const merged = [...fresh, ...list].sort((a, b) => b.at - a.at);
+        saveActivity(kaja.keyHash, merged);
+        return merged;
+      });
+    saveSeen(kaja.keyHash, now);
+    setSchedules(now);
+  }, [kaja, shop, activity]);
+
   const refresh = useCallback(async () => {
     if (!kaja || !shop) return;
     void pollBoard();
+    void pollSchedules();
     try {
       rules.current = kaja.ruleHashes(shop);
       setStatus(await kaja.status(shop));
@@ -303,7 +339,15 @@ export function App() {
             onSheet={setSheet}
             onTab={setTab}
             invites={(shop.invites ?? []).map((inv) => ({ inv, state: inviteState[inv.id] }))}
+            soon={(schedules ?? []).filter((x) => x.schedule.due - Date.now() < 24 * 3_600_000)}
+            onCancelScheduled={(item, title) =>
+              void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
+            }
             requests={pendingRequests}
+            onRejectInvite={(inv) => {
+              void cancelInvite(inv.id, inv.ownerToken).catch(() => {});
+              setShop({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) });
+            }}
             onGive={(inv, address) => {
               void track({ kind: "manager", title: inv.name, who: t.you }, async (step) => {
                 const entry = await kaja.addManager(shop, { name: inv.name, managerAddress: address, cap: inv.cap, suppliers: inv.supplier ? [inv.supplier.address] : [] }, step);
@@ -330,12 +374,14 @@ export function App() {
           <Agenda
             t={t}
             lang={lang}
-            kaja={kaja}
             shop={shop}
             busy={busy}
-            activity={activity}
+            items={schedules}
+            paid={activity.filter((a) => a.kind === "installment")}
             onAdd={() => setSheet({ kind: "schedule" })}
-            onCancel={(utxo, title) => void track({ kind: "unschedule", title, who: t.you }, (step) => kaja.cancelScheduled(utxo, step))}
+            onCancel={(item, title) =>
+              void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
+            }
           />
         )}
         {tab === "more" && (
@@ -350,6 +396,7 @@ export function App() {
             onPayAhead={() => void track({ kind: "subscription", title: t.more.subscription, amount: -(status?.base ?? 0n) }, (step) => kaja.payAhead(shop, 1, step))}
             onOpenFile={(s) => setShop(s)}
             onRename={(name) => setShop({ ...shop, name })}
+            activity={activity}
             onSignOut={signOut}
           />
         )}
@@ -371,7 +418,7 @@ export function App() {
         }} />
       )}
       {sheet?.kind === "pay" && (
-        <PaySheet t={t} lang={lang} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onPay={(p) => {
+        <PaySheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onPay={(p) => {
           setSheet(null);
           if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.to)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.to }] });
           void track({ kind: "pay", title: p.name || `${p.to.slice(0, 14)}…`, amount: -p.amount, note: p.note, who: p.from < 0 ? t.you : shop.managers[p.from]?.name }, (step) =>
@@ -461,7 +508,7 @@ export function App() {
         />
       )}
       {sheet?.kind === "schedule" && (
-        <ScheduleSheet t={t} lang={lang} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onSchedule={(p) => {
+        <ScheduleSheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onSchedule={(p) => {
           setSheet(null);
           if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.beneficiary)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.beneficiary }] });
           void track({ kind: "schedule", title: p.name || `${p.beneficiary.slice(0, 14)}…`, amount: -(p.amount * BigInt(p.count)), note: p.note, who: t.you }, (step) =>
@@ -478,54 +525,70 @@ type T = (typeof TEXT)["es"];
 
 const DAY = 86_400_000;
 
+type ScheduleItem = Awaited<ReturnType<KajaApp["schedules"]>>[number];
+type Seen = { key: string; beneficiary: string; amount: string; every: number; due: number; remaining: number };
+const SEEN = "kaja.app.schedules.v1";
+const seenKey = (x: ScheduleItem) => `${x.schedule.beneficiary}:${x.schedule.amount}:${x.schedule.every}:${x.schedule.due}`;
+function loadSeen(owner: string): Seen[] {
+  try {
+    return JSON.parse(localStorage.getItem(`${SEEN}.${owner}`) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+function saveSeen(owner: string, items: ScheduleItem[]) {
+  try {
+    localStorage.setItem(
+      `${SEEN}.${owner}`,
+      JSON.stringify(items.map((x) => ({ key: seenKey(x), beneficiary: x.schedule.beneficiary, amount: String(x.schedule.amount), every: x.schedule.every, due: x.schedule.due, remaining: x.schedule.remaining }))),
+    );
+  } catch {
+    // Not kept: paid installments show up only while this page is open.
+  }
+}
+
 function Agenda(p: {
   t: T;
   lang: Lang;
-  kaja: KajaApp;
   shop: AppShop;
   busy: boolean;
-  activity: Activity[];
+  items: ScheduleItem[] | null;
+  paid: Activity[];
   onAdd: () => void;
-  onCancel: (utxo: import("@meshsdk/core").UTxO, title: string) => void;
+  onCancel: (item: ScheduleItem, title: string) => void;
 }) {
-  const { t, lang, kaja, shop } = p;
-  type Item = Awaited<ReturnType<KajaApp["schedules"]>>[number];
-  const [items, setItems] = useState<Item[] | null>(null);
-  const changes = p.activity.filter((a) => a.kind === "schedule" || a.kind === "unschedule").map((a) => a.status).join();
-  useEffect(() => {
-    let live = true;
-    const load = () => void kaja.schedules().then((x) => live && setItems(x)).catch(() => live && setItems((v) => v ?? []));
-    load();
-    const id = setInterval(load, 30_000);
-    return () => {
-      live = false;
-      clearInterval(id);
-    };
-  }, [kaja, changes]);
+  const { t, lang, shop, items } = p;
   const nameOf = (a: string) => (shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…${a.slice(-6)}`;
   return (
     <>
       <h1 className="page-title" style={{ fontSize: 24, margin: "22px 4px 8px" }}>{t.agenda.title}</h1>
-      <p className="lede" style={{ fontSize: 14.5, margin: "0 4px 16px" }}>{t.agenda.lede}</p>
-      <button className="btn accent" onClick={p.onAdd} disabled={p.busy}><Icon name="plus" />{t.agenda.add}</button>
-      <div className="section-h"><h2>{t.agenda.title}</h2></div>
+      <p className="lede" style={{ fontSize: 14.5, margin: "0 4px 6px" }}>{t.agenda.lede}</p>
+      <p className="legal" style={{ textAlign: "left", margin: "0 4px 4px" }}>{t.agenda.noticeText}</p>
+      <div className="section-h"><h2>{t.agenda.upcoming}</h2></div>
       <div className="card">
         {items === null && <p className="empty"><Icon name="loader" className="spin" /></p>}
         {items?.length === 0 && <p className="empty">{t.agenda.empty}</p>}
-        {items?.map(({ utxo, schedule }) => (
-          <div key={`${utxo.input.txHash}#${utxo.input.outputIndex}`} className="row">
+        {items?.map((item) => (
+          <div key={`${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`} className="row">
             <div className="ic"><Icon name="calendar" /></div>
             <div className="meta">
-              <div className="t">{nameOf(schedule.beneficiary)}</div>
-              <div className="s">{t.agenda.next(when(schedule.due, lang))} · {t.agenda.left(schedule.remaining)}</div>
+              <div className="t">{nameOf(item.schedule.beneficiary)}</div>
+              <div className="s">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}</div>
             </div>
             <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
-              <div className="amt">{money(schedule.amount, lang)}</div>
-              <button className="linkbtn" disabled={p.busy} onClick={() => p.onCancel(utxo, nameOf(schedule.beneficiary))}>{t.agenda.cancel}</button>
+              <div className="amt">{money(item.schedule.amount, lang)}</div>
+              <button className="linkbtn" disabled={p.busy} onClick={() => p.onCancel(item, nameOf(item.schedule.beneficiary))}>{t.agenda.cancel}</button>
             </div>
           </div>
         ))}
       </div>
+      {p.paid.length > 0 && (
+        <>
+          <div className="section-h"><h2>{t.agenda.paid}</h2></div>
+          <Movements t={t} lang={lang} list={p.paid} />
+        </>
+      )}
+      <button className="fab" onClick={p.onAdd} disabled={p.busy} aria-label={t.agenda.add} title={t.agenda.add}><Icon name="plus" /></button>
     </>
   );
 }
@@ -533,6 +596,7 @@ function Agenda(p: {
 function ScheduleSheet(p: {
   t: T;
   lang: Lang;
+  kaja: KajaApp;
   shop: AppShop;
   status: AppStatus | null;
   busy: boolean;
@@ -542,8 +606,8 @@ function ScheduleSheet(p: {
   const { t, lang, shop, status } = p;
   const contacts = shop.contacts ?? [];
   const tomorrow = new Date(Date.now() + DAY);
-  const [name, setName] = useState("");
-  const [to, setTo] = useState("");
+  const [recipient, setRecipient] = useState<Recipient | null>(null);
+  const to = recipient?.address ?? "";
   const [text, setText] = useState("");
   const [date, setDate] = useState(tomorrow.toISOString().slice(0, 10));
   const [repeat, setRepeat] = useState<"once" | "weekly" | "monthly">("monthly");
@@ -558,15 +622,7 @@ function ScheduleSheet(p: {
   const ok = amount && isTestAddress(to) && Number.isFinite(firstDue) && total <= (status?.safe ?? 0n);
   return (
     <SheetFrame title={t.agenda.add} onClose={p.onClose}>
-      {contacts.length > 0 && (
-        <div className="seg">
-          {contacts.map((c) => (
-            <button key={c.address} className={`chipbtn${to === c.address ? " on" : ""}`} onClick={() => { setTo(c.address); setName(c.name); }}>{c.name}</button>
-          ))}
-        </div>
-      )}
-      <label className="field"><span className="k">{t.pay.to}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.pay.toPh} maxLength={40} /></label>
-      <label className={`field${to && !isTestAddress(to) ? " bad" : ""}`}><span className="k">{t.pay.address}</span><input value={to} onChange={(e) => setTo(e.target.value.trim())} placeholder={t.pay.addressPh} spellCheck={false} autoCapitalize="off" /></label>
+      <RecipientPicker t={t} kaja={p.kaja} contacts={contacts} value={recipient} onChange={setRecipient} />
       <AmountInput lang={lang} value={text} onChange={setText} />
       <div className="seg" style={{ justifyContent: "center" }}>
         {(["once", "weekly", "monthly"] as const).map((r) => (
@@ -577,7 +633,7 @@ function ScheduleSheet(p: {
       {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
       {amount ? <p className="hint">{t.agenda.total(money(total, lang))}</p> : null}
-      <button className="btn accent" disabled={p.busy || !ok} onClick={() => amount && p.onSchedule({ beneficiary: to, name: name.trim(), amount, firstDue, every, count, note: note.trim(), save: !contacts.some((c) => c.address === to) && name.trim().length > 0 })}>
+      <button className="btn accent" disabled={p.busy || !ok} onClick={() => amount && recipient && p.onSchedule({ beneficiary: to, name: recipient.name, amount, firstDue, every, count, note: note.trim(), save: recipient.isNew && recipient.name.length > 0 })}>
         {t.agenda.schedule(amount ? money(amount, lang) : "")}
       </button>
     </SheetFrame>
@@ -788,8 +844,12 @@ function Home(p: {
   invites: { inv: PendingInvite; state?: { status: string; address?: string } }[];
   requests: { request: PayRequest; i: number }[];
   onGive: (inv: PendingInvite, address: string) => void;
+  onRejectInvite: (inv: PendingInvite) => void;
+  soon: ScheduleItem[];
+  onCancelScheduled: (item: ScheduleItem, title: string) => void;
 }) {
   const { t, lang, status } = p;
+  const nameOf = (a: string) => (p.shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…`;
   const [whole, dec] = status ? splitMoney(status.safe, lang) : ["", ""];
   return (
     <>
@@ -806,6 +866,19 @@ function Home(p: {
         <button className="action" onClick={() => p.onSheet({ kind: "team" })}><span className="circle"><Icon name="users" /></span>{t.home.actions.team}</button>
       </div>
 
+      {p.soon.map((item) => {
+        const today = new Date(item.schedule.due).toDateString() === new Date().toDateString() || item.schedule.due < Date.now();
+        const who = nameOf(item.schedule.beneficiary);
+        return (
+          <div key={`${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`} className="card notice">
+            <div className="ic warn"><Icon name="calendar" /></div>
+            <div className="meta" style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14.5, fontWeight: 500 }}>{(today ? t.notice.today : t.notice.tomorrow)(who, money(item.schedule.amount, lang))}</div>
+              <button className="linkbtn" disabled={p.busy} onClick={() => p.onCancelScheduled(item, who)}>{t.notice.cancel}</button>
+            </div>
+          </div>
+        );
+      })}
       {p.requests.map(({ request, i }) => (
         <button key={request.id} className="card row" style={{ marginBottom: 10 }} onClick={() => p.onSheet({ kind: "approve", request, i })}>
           <div className="ic warn"><Icon name="alert" /></div>
@@ -818,12 +891,8 @@ function Home(p: {
       ))}
       {p.invites.map(({ inv, state }) =>
         state?.status === "accepted" && state.address ? (
-          <div key={inv.id} className="card row" style={{ marginBottom: 10 }}>
-            <div className="ic ok"><Icon name="check" /></div>
-            <div className="meta"><div className="t">{t.invite.accepted(inv.name)}</div><div className="s">{t.team.perDay(money(inv.cap, lang))}</div></div>
-            <button className="btn accent sm" style={{ width: "auto" }} disabled={p.busy} onClick={() => p.onGive(inv, state.address!)}>{t.invite.give}</button>
-          </div>
-        ) : (
+          <AcceptedCard key={inv.id} t={t} inv={inv} address={state.address} busy={p.busy} onGive={() => p.onGive(inv, state.address!)} onReject={() => p.onRejectInvite(inv)} />
+        ) : state?.status === "cancelled" ? null : (
           <button key={inv.id} className="card row" style={{ marginBottom: 10 }} onClick={() => p.onSheet({ kind: "inviteLink", invite: inv })}>
             <div className="ic"><Icon name="clock" /></div>
             <div className="meta"><div className="t">{t.invite.waiting(inv.name)}</div><div className="s">{t.invite.resend}</div></div>
@@ -871,28 +940,59 @@ function Home(p: {
   );
 }
 
+/** What moves money: everything else is account activity. */
+const MONEY: ActivityKind[] = ["load", "pay", "topup", "request", "schedule", "unschedule", "installment"];
+export const moneyOnly = (list: Activity[]) => list.filter((a) => MONEY.includes(a.kind) && a.amount && a.status !== "failed");
+
+/** Money in and out: one row per operation, the amount large, signed and colored. */
 export function Movements({ t, lang, list }: { t: T; lang: Lang; list: Activity[] }) {
-  if (list.length === 0) return <div className="card"><p className="empty">{t.home.noMovements}</p></div>;
+  const rows = moneyOnly(list);
+  if (rows.length === 0) return <div className="card"><p className="empty">{t.movements.empty}</p></div>;
   return (
     <div className="card">
-      {list.map((a) => {
+      {rows.map((a) => {
         const working = a.status === "signing" || a.status === "waiting";
-        const amount = a.amount ? BigInt(a.amount) : null;
+        const amount = BigInt(a.amount!);
+        const incoming = amount > 0n;
         return (
-          <div key={a.id} className="row">
-            <div className={`ic${a.status === "failed" ? " warn" : amount !== null && amount > 0n ? " ok" : ""}`}>
-              <Icon name={working ? "loader" : a.status === "failed" ? "alert" : amount !== null && amount > 0n ? "down" : amount !== null ? "up" : a.kind === "brake" ? "power" : "check"} className={working ? "spin" : undefined} />
+          <div key={a.id} className="row money">
+            <div className={`ic${incoming ? " ok" : ""}`}>
+              <Icon name={working ? "loader" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
             </div>
             <div className="meta">
               <div className="t">{a.title}</div>
               <div className="s">
-                {[t.kinds[a.kind] !== a.title ? t.kinds[a.kind] : null, a.who, a.note ? `«${a.note}»` : null, when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : when(a.at, lang)].filter(Boolean).join(" · ")}
+                {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
+              </div>
+            </div>
+            <div className={`amt big-amt${incoming ? " in" : ""}`}>{money(amount, lang, { sign: true })}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Everything the account did, money or not, with its state: under More. */
+export function AccountActivity({ t, lang, list }: { t: T; lang: Lang; list: Activity[] }) {
+  if (list.length === 0) return <div className="card"><p className="empty">{t.home.noMovements}</p></div>;
+  return (
+    <div className="card">
+      {list.slice(0, 50).map((a) => {
+        const working = a.status === "signing" || a.status === "waiting";
+        return (
+          <div key={a.id} className="row">
+            <div className={`ic${a.status === "failed" ? " warn" : ""}`}><Icon name={working ? "loader" : a.status === "failed" ? "alert" : "check"} className={working ? "spin" : undefined} /></div>
+            <div className="meta">
+              <div className="t">{t.kinds[a.kind] ?? a.title}{t.kinds[a.kind] !== a.title ? ` · ${a.title}` : ""}</div>
+              <div className="s">
+                {when(a.at, lang)}
                 {working && ` · ${t.status[a.status]}`}
                 {a.status === "failed" && ` · ${a.error ?? t.status.failed}`}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
-            {amount !== null && <div className={`amt${amount > 0n ? " in" : ""}`}>{money(amount, lang, { sign: true, currency: "" }).trim()}</div>}
           </div>
         );
       })}
@@ -941,9 +1041,136 @@ function LoadSheet({ t, lang, busy, onClose, onLoad }: { t: T; lang: Lang; busy:
   );
 }
 
+type Recipient = { name: string; address: string; isNew: boolean };
+
+/**
+ * "To whom": a contact found by name first; then, as another way, an ADA
+ * Handle ($name), a QR code from the camera, or a pasted address, kept with a
+ * name for next time. Addresses are never the first thing shown.
+ */
+function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; address: string }[]; value: Recipient | null; onChange: (r: Recipient | null) => void }) {
+  const { t } = p;
+  const [query, setQuery] = useState("");
+  const [other, setOther] = useState<"none" | "handle" | "scan" | "paste">("none");
+  const [handle, setHandle] = useState("");
+  const [address, setAddress] = useState("");
+  const [name, setName] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const video = useRef<HTMLVideoElement>(null);
+
+  // The camera, while scanning: the first Cardano address in a QR code is taken.
+  useEffect(() => {
+    if (other !== "scan") return;
+    const Detector = (window as unknown as { BarcodeDetector?: new (o: { formats: string[] }) => { detect: (v: HTMLVideoElement) => Promise<{ rawValue: string }[]> } }).BarcodeDetector;
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setNote(t.contacts.scanUnsupported);
+      setOther("paste");
+      return;
+    }
+    let stream: MediaStream | null = null;
+    let live = true;
+    const detector = new Detector({ formats: ["qr_code"] });
+    void navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(async (s) => {
+      stream = s;
+      if (!video.current) return;
+      video.current.srcObject = s;
+      await video.current.play();
+      while (live) {
+        const found = await detector.detect(video.current).catch(() => []);
+        const raw = found[0]?.rawValue.replace(/^web\+cardano:/, "").split("?")[0] ?? "";
+        if (isTestAddress(raw)) {
+          setAddress(raw);
+          setOther("paste");
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }).catch(() => {
+      setNote(t.contacts.scanUnsupported);
+      setOther("paste");
+    });
+    return () => {
+      live = false;
+      stream?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, [other, t]);
+
+  if (p.value)
+    return (
+      <div className="card chosen">
+        <div className="ic">{initials(p.value.name || "?")}</div>
+        <div className="meta" style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{p.value.name || `${p.value.address.slice(0, 14)}…`}</div>
+          {p.value.isNew && <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.pay.save}</div>}
+        </div>
+        <button className="linkbtn" onClick={() => p.onChange(null)}>{t.contacts.change}</button>
+      </div>
+    );
+
+  const matches = p.contacts.filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const pick = (addr: string) => {
+    const known = p.contacts.find((c) => c.address === addr);
+    p.onChange({ name: known?.name ?? name.trim(), address: addr, isNew: !known });
+  };
+  return (
+    <div style={{ marginBottom: 6 }}>
+      {p.contacts.length > 0 && (
+        <>
+          <label className="field"><span className="k">{t.pay.to}</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t.contacts.search} autoFocus /></label>
+          <div className="card picker">
+            {matches.map((c) => (
+              <button key={c.address} className="row" onClick={() => pick(c.address)}>
+                <div className="ic">{initials(c.name)}</div>
+                <div className="meta"><div className="t">{c.name}</div></div>
+                <Icon name="chev" />
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="seg" style={{ marginTop: 10 }}>
+        {p.contacts.length > 0 && <span className="label" style={{ alignSelf: "center", marginRight: 4 }}>{t.contacts.other}:</span>}
+        <button className={`chipbtn${other === "handle" ? " on" : ""}`} onClick={() => setOther("handle")}>$ {t.contacts.handle.replace(/ \(.*\)/, "")}</button>
+        <button className={`chipbtn${other === "scan" ? " on" : ""}`} onClick={() => setOther("scan")}>{t.contacts.scan}</button>
+        <button className={`chipbtn${other === "paste" ? " on" : ""}`} onClick={() => setOther("paste")}>{t.contacts.paste}</button>
+      </div>
+      {note && <p className="err">{note}</p>}
+      {other === "handle" && (
+        <div style={{ display: "flex", gap: 8 }}>
+          <label className="field" style={{ flex: 1 }}><span className="k">{t.contacts.handle}</span><input value={handle} onChange={(e) => setHandle(e.target.value.trim())} placeholder="$nombre" autoCapitalize="off" /></label>
+          <button
+            className="btn sm"
+            style={{ width: "auto", alignSelf: "center" }}
+            disabled={handle.replace(/^\$/, "").length < 1}
+            onClick={async () => {
+              const found = await p.kaja.resolveHandle(handle);
+              if (!found) return setNote(t.contacts.handleNotFound);
+              setNote(null);
+              setName(name || handle.replace(/^\$/, ""));
+              setAddress(found);
+              setOther("paste");
+            }}
+          >
+            <Icon name="chev" />
+          </button>
+        </div>
+      )}
+      {other === "scan" && <video ref={video} playsInline muted style={{ width: "100%", borderRadius: 12, background: "#000", aspectRatio: "1" }} />}
+      {other === "paste" && (
+        <>
+          <label className={`field${address && !isTestAddress(address) ? " bad" : ""}`}><span className="k">{t.pay.address}</span><input value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder={t.pay.addressPh} spellCheck={false} autoCapitalize="off" /></label>
+          <label className="field"><span className="k">{t.contacts.newName}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.pay.toPh} maxLength={40} /></label>
+          <button className="btn sm" disabled={!isTestAddress(address) || !name.trim()} onClick={() => pick(address)}>{t.done}</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function PaySheet(p: {
   t: T;
   lang: Lang;
+  kaja: KajaApp;
   shop: AppShop;
   status: AppStatus | null;
   busy: boolean;
@@ -953,45 +1180,36 @@ function PaySheet(p: {
   const { t, lang, shop, status } = p;
   const contacts = shop.contacts ?? [];
   const [from, setFrom] = useState(-1);
-  const [name, setName] = useState("");
-  const [to, setTo] = useState("");
+  const [to, setTo] = useState<Recipient | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const amount = parseMoney(text, lang);
   const available = from < 0 ? (status?.safe ?? 0n) : (status?.managers[from]?.balance ?? 0n);
-  const badTo = to.length > 0 && !isTestAddress(to);
-  const known = contacts.some((c) => c.address === to.trim());
   return (
     <SheetFrame title={t.pay.title} onClose={p.onClose}>
-      {contacts.length > 0 && (
-        <div className="seg" aria-label={t.pay.contacts}>
-          {contacts.map((c) => (
-            <button key={c.address} className={`chipbtn${to === c.address ? " on" : ""}`} onClick={() => { setTo(c.address); setName(c.name); }}>{c.name}</button>
-          ))}
-        </div>
+      <RecipientPicker t={t} kaja={p.kaja} contacts={contacts} value={to} onChange={setTo} />
+      {to && (
+        <>
+          <AmountInput lang={lang} value={text} onChange={setText} autoFocus />
+          <p className="hint">{from < 0 ? t.pay.fromSafe : t.pay.fromPocket(shop.managers[from].name)} · {t.pay.left(money(available, lang))}</p>
+          {shop.managers.length > 0 && (
+            <div className="seg" style={{ justifyContent: "center" }}>
+              <button className={`chipbtn${from < 0 ? " on" : ""}`} onClick={() => setFrom(-1)}>{t.pay.fromSafe}</button>
+              {shop.managers.map((m, i) => status?.managers[i]?.open !== false && (
+                <button key={i} className={`chipbtn${from === i ? " on" : ""}`} onClick={() => setFrom(i)}>{t.pay.fromPocket(m.name)}</button>
+              ))}
+            </div>
+          )}
+          <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
+          <button
+            className="btn accent"
+            disabled={p.busy || !amount || amount > available}
+            onClick={() => amount && p.onPay({ from, to: to.address, name: to.name, amount, note: note.trim(), save: to.isNew && to.name.length > 0 })}
+          >
+            {t.pay.button(amount ? money(amount, lang) : "")}
+          </button>
+        </>
       )}
-      <label className="field"><span className="k">{t.pay.to}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.pay.toPh} maxLength={40} /></label>
-      <label className={`field${badTo ? " bad" : ""}`}><span className="k">{t.pay.address}</span><input value={to} onChange={(e) => setTo(e.target.value.trim())} placeholder={t.pay.addressPh} spellCheck={false} autoCapitalize="off" /></label>
-      {badTo && <p className="err">{t.pay.badAddress}</p>}
-      <AmountInput lang={lang} value={text} onChange={setText} />
-      <p className="hint">{from < 0 ? t.pay.fromSafe : t.pay.fromPocket(shop.managers[from].name)} · {t.pay.left(money(available, lang))}</p>
-      {shop.managers.length > 0 && (
-        <div className="seg" style={{ justifyContent: "center" }}>
-          <button className={`chipbtn${from < 0 ? " on" : ""}`} onClick={() => setFrom(-1)}>{t.pay.fromSafe}</button>
-          {shop.managers.map((m, i) => status?.managers[i]?.open !== false && (
-            <button key={i} className={`chipbtn${from === i ? " on" : ""}`} onClick={() => setFrom(i)}>{t.pay.fromPocket(m.name)}</button>
-          ))}
-        </div>
-      )}
-      <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
-      <button
-        className="btn accent"
-        disabled={p.busy || !amount || !isTestAddress(to) || amount > available}
-        onClick={() => amount && p.onPay({ from, to: to.trim(), name: name.trim(), amount, note: note.trim(), save: !known && name.trim().length > 0 })}
-      >
-        {t.pay.button(amount ? money(amount, lang) : "")}
-      </button>
-      {!known && name.trim() && <p className="legal">{t.pay.save}</p>}
     </SheetFrame>
   );
 }
@@ -1149,6 +1367,27 @@ function ManagerSheet(p: {
   );
 }
 
+/** "Lucía accepted": the code both phones show, to give the pocket only to the right person. */
+function AcceptedCard({ t, inv, address, busy, onGive, onReject }: { t: T; inv: PendingInvite; address: string; busy: boolean; onGive: () => void; onReject: () => void }) {
+  const [code, setCode] = useState("····");
+  useEffect(() => {
+    void pairingCode(inv.id, address).then(setCode);
+  }, [inv.id, address]);
+  return (
+    <div className="card" style={{ padding: 14, marginBottom: 10 }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+        <div className="ic ok"><Icon name="check" /></div>
+        <div className="meta"><div style={{ fontSize: 14.5, fontWeight: 600 }}>{t.invite.codeTitle(inv.name)}</div><div style={{ fontSize: 12.5, color: "var(--soft)" }}>{t.invite.codeText}</div></div>
+      </div>
+      <div className="code" aria-label={code.split("").join(" ")}>{code}</div>
+      <div style={{ display: "flex", gap: 10 }}>
+        <button className="btn ghost sm" disabled={busy} onClick={onReject}>{t.invite.noMatch}</button>
+        <button className="btn accent sm" disabled={busy} onClick={onGive}>{t.invite.match}</button>
+      </div>
+    </div>
+  );
+}
+
 function InviteLinkSheet({ t, invite, onClose, onCancel }: { t: T; invite: PendingInvite; onClose: () => void; onCancel: () => void }) {
   const link = inviteLink(invite.id, invite.managerToken);
   const [copied, setCopied] = useState(false);
@@ -1156,6 +1395,11 @@ function InviteLinkSheet({ t, invite, onClose, onCancel }: { t: T; invite: Pendi
   return (
     <SheetFrame title={t.invite.linkTitle(invite.name)} lede={t.invite.linkText} onClose={onClose}>
       <label className="field"><span className="k">Link</span><input readOnly value={link} onFocus={(e) => e.currentTarget.select()} /></label>
+      <p className="legal" style={{ textAlign: "left", margin: "0 2px 12px" }}>{t.invite.expires}</p>
+      <div className="card row" style={{ marginBottom: 12, alignItems: "flex-start" }}>
+        <div className="ic ok"><Icon name="shield" /></div>
+        <div className="meta"><div style={{ fontSize: 13.5, color: "var(--soft)", whiteSpace: "normal" }}>{t.invite.safety}</div></div>
+      </div>
       <div style={{ display: "flex", gap: 10 }}>
         <button className="btn accent" onClick={() => void navigator.clipboard?.writeText(link).then(() => setCopied(true))}>{copied ? <><Icon name="check" />{t.invite.copied}</> : t.invite.copy}</button>
         {canShare && <button className="btn" onClick={() => void navigator.share({ title: "Kaja", url: link }).catch(() => {})}><Icon name="send" />{t.invite.share}</button>}
@@ -1204,6 +1448,7 @@ function More(p: {
   onOpenFile: (s: AppShop) => void;
   onRename: (name: string) => void;
   onSignOut: () => void;
+  activity: Activity[];
 }) {
   const { t, lang, status, kaja } = p;
   const [name, setName] = useState(p.shop.name);
@@ -1257,6 +1502,8 @@ function More(p: {
         <a className="row" href={REPO} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}><div className="ic"><Icon name="code" /></div><div className="meta"><div className="t">{t.more.inside}</div></div></a>
         <button className="row" onClick={p.onSignOut}><div className="ic"><Icon name="logout" /></div><div className="meta"><div className="t">{t.more.signOut}</div></div></button>
       </div>
+      <div className="section-h"><h2>{t.movements.activity}</h2></div>
+      <AccountActivity t={t} lang={lang} list={p.activity} />
       <input
         ref={fileInput}
         type="file"

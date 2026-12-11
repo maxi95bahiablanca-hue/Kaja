@@ -11,6 +11,8 @@ import { join } from "node:path";
 const MAX_INVITES = 5_000;
 const MAX_REQUESTS = 20_000;
 const MAX_PLAN = 20_000;
+/** An invitation can be accepted for a day after it is made, and only once. */
+const INVITE_TTL_MS = 24 * 3_600_000;
 const token = () => randomBytes(18).toString("base64url");
 const id = () => randomBytes(9).toString("base64url");
 const text = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -67,12 +69,24 @@ export class Board {
   }
 
   /** The manager accepts, with the address their payments will be signed from. */
-  accept(inviteId, tokenValue, { address, name }) {
+  accept(inviteId, tokenValue, { address, name }, now = Date.now()) {
     const { invite, side } = this.#invite(inviteId, tokenValue);
     if (side !== "manager") throw new BoardError(403, "only the invited manager accepts");
+    if (invite.status === "cancelled") throw new BoardError(410, "the invitation was cancelled");
+    if (invite.status === "open" && now - invite.createdAt > INVITE_TTL_MS) throw new BoardError(410, "the invitation expired");
     if (!isTestAddress(address)) throw new BoardError(400, "a preprod address is needed");
     if (invite.status !== "open" && invite.address !== address) throw new BoardError(409, "already accepted");
     Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: invite.status === "open" ? "accepted" : invite.status });
+    this.#save();
+    return this.#view(invite);
+  }
+
+  /** The owner cancels an invitation (the code did not match, or a change of mind). */
+  cancel(inviteId, tokenValue) {
+    const { invite, side } = this.#invite(inviteId, tokenValue);
+    if (side !== "owner") throw new BoardError(403, "only the owner cancels");
+    if (invite.status === "ready") throw new BoardError(409, "the pocket was already given");
+    invite.status = "cancelled";
     this.#save();
     return this.#view(invite);
   }
@@ -81,6 +95,7 @@ export class Board {
   setPocket(inviteId, tokenValue, plan) {
     const { invite, side } = this.#invite(inviteId, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner gives the pocket");
+    if (invite.status !== "accepted") throw new BoardError(409, "the invitation was not accepted");
     if (typeof plan !== "string" || plan.length > MAX_PLAN) throw new BoardError(400, "the plan is missing or too large");
     JSON.parse(plan);
     Object.assign(invite, { plan, status: "ready" });

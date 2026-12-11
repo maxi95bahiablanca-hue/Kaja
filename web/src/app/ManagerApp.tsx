@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from "./App";
-import { acceptInvite, askApproval, getInvite, listRequests, type PayRequest } from "./board";
+import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
 import { type Activity, type AppShop, loadManagerView, managerViewFromJson, type ManagerView, saveManagerView } from "./store";
@@ -29,6 +29,10 @@ export function ManagerApp(p: {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [requests, setRequests] = useState<PayRequest[]>([]);
   const [paying, setPaying] = useState(false);
+  const [code, setCode] = useState("");
+  useEffect(() => {
+    void pairingCode(join.id, kaja.address).then(setCode);
+  }, [join.id, kaja.address]);
 
   const shop: AppShop | null = view
     ? { version: 3, network: "preprod", name: view.shopName, safe: view.safe, pause: view.pause, managers: [view.manager], contacts: view.contacts }
@@ -89,6 +93,9 @@ export function ManagerApp(p: {
             <div className="ic"><Icon name="clock" /></div>
             <h1 className="page-title" style={{ fontSize: 22, margin: "14px 0 8px" }}>{t.manager.waitTitle(shopName)}</h1>
             <p className="lede" style={{ fontSize: 14.5 }}>{t.manager.waitText}</p>
+            <p className="label" style={{ marginTop: 18 }}>{t.invite.yourCode}</p>
+            <div className="code">{code || "····"}</div>
+            <p className="legal">{t.invite.yourCodeText}</p>
           </div>
         ) : (
           <>

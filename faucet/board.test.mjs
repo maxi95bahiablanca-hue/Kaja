@@ -35,3 +35,16 @@ test("a manager asks, only the owner answers, once", () => {
   assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "ab".repeat(32) }).tx, "ab".repeat(32));
   assert.throws(() => board.answer(r.id, ownerToken, { status: "rejected" }), /already answered/);
 });
+
+test("an invitation expires after a day, can be cancelled, and is given only once accepted", () => {
+  const board = new Board();
+  const t0 = Date.UTC(2026, 11, 10, 12);
+  const a = board.createInvite({ shop: "Café", name: "Lucía" }, t0);
+  assert.throws(() => board.accept(a.id, a.managerToken, { address: manager }, t0 + 24 * 3_600_000 + 1), /expired/);
+  const b = board.createInvite({ shop: "Café", name: "Martín" }, t0);
+  assert.throws(() => board.setPocket(b.id, b.ownerToken, "{}"), /not accepted/);
+  board.accept(b.id, b.managerToken, { address: manager }, t0 + 60_000);
+  assert.equal(board.cancel(b.id, b.ownerToken).status, "cancelled");
+  assert.throws(() => board.accept(b.id, b.managerToken, { address: manager }), /cancelled/);
+  assert.throws(() => board.cancel(b.id, b.managerToken), /only the owner/);
+});

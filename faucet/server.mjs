@@ -225,6 +225,7 @@ const server = createServer(async (req, res) => {
       if (parts[0] === "invites" && parts.length === 1) return send(res, 200, board.createInvite(b), origin);
       if (parts[0] === "invites" && parts[2] === "accept") return send(res, 200, board.accept(parts[1], b.token, b), origin);
       if (parts[0] === "invites" && parts[2] === "pocket") return send(res, 200, board.setPocket(parts[1], b.token, b.plan), origin);
+      if (parts[0] === "invites" && parts[2] === "cancel") return send(res, 200, board.cancel(parts[1], b.token), origin);
       if (parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.request(parts[1], b.token, b), origin);
       if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);
       throw new BoardError(404, "not found");
