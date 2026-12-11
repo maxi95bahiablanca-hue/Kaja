@@ -64,7 +64,8 @@ import {
   pocketLinkTo,
   planPocket,
   planSafe,
-  pocketRuleScripts,
+  pocketRuleFor,
+  type PocketRuleName,
   publishWalletScripts,
   type SafePlan,
   type ShopInput,
@@ -311,7 +312,10 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
         ttlMs: DEVNET_TTL_MS,
         ...extra,
       });
-    const rules = pocketRuleScripts(pocket);
+    // New pockets run their rules as one script: every refusal below comes
+    // from it.
+    expect(pocket.pocket.combined).toBe(true);
+    const ruleHash = (rule: PocketRuleName) => scriptHashOf(pocketRuleFor(pocket, rule));
 
     // The manager pays the supplier 30 tUSD, alone: accepted and counted.
     const pay30 = await pay(asManager, supplierAddress, 30n * TUSD);
@@ -334,27 +338,27 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     // and by the cap's script when that check is skipped.
     await expect(pay(asManager, supplierAddress, 30n * TUSD)).rejects.toBeInstanceOf(CapExceededError);
     await expect(pay(asManager, supplierAddress, 30n * TUSD, { checkCap: false })).rejects.toThrow(
-      scriptHashOf(rules.dailyCap),
+      ruleHash("dailyCap"),
     );
 
     // A payment to an address that is not a supplier: refused by the library,
     // and by the suppliers' script when that check is skipped.
     await expect(pay(asManager, strangerAddress, 5n * TUSD)).rejects.toBeInstanceOf(NotASupplierError);
     await expect(pay(asManager, strangerAddress, 5n * TUSD, { checkSupplier: false })).rejects.toThrow(
-      scriptHashOf(rules.suppliers),
+      ruleHash("suppliers"),
     );
 
     // The owner pulls the brake with one transaction: the manager is stopped
     // at once, before the pause is even applied.
     const paused = await brake.proposePaused(true, undefined, DEVNET_PROPOSE_TTL_MS);
     await submit(provider, paused.built);
-    await expect(pay(asManager, supplierAddress, 19n * TUSD)).rejects.toThrow(scriptHashOf(rules.brake));
+    await expect(pay(asManager, supplierAddress, 19n * TUSD)).rejects.toThrow(ruleHash("brake"));
     // Applied, it holds until a release is applied: propose it, then apply it.
     await untilChainTime(provider, paused.applyAfter);
     await submit(provider, await brake.apply());
     const released = await brake.proposePaused(false, undefined, DEVNET_PROPOSE_TTL_MS);
     await submit(provider, released.built);
-    await expect(pay(asManager, supplierAddress, 19n * TUSD)).rejects.toThrow(scriptHashOf(rules.brake));
+    await expect(pay(asManager, supplierAddress, 19n * TUSD)).rejects.toThrow(ruleHash("brake"));
     await untilChainTime(provider, released.applyAfter);
     await submit(provider, await brake.apply());
 
@@ -376,12 +380,21 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     pocketUtxo = (await findWalletUtxo(provider, pocket, network))!;
     expect(readCapState(pocketUtxo, pocket).spent).toBe(49n * TUSD);
 
+    // With the brake pulled, the manager is stopped and the owner is not:
+    // the owner's approval releases the brake as it releases the cap and the
+    // list.
+    const pulled = await brake.proposePaused(true, undefined, DEVNET_PROPOSE_TTL_MS);
+    await submit(provider, pulled.built);
+    await expect(pay(asManager, supplierAddress, 1n * TUSD)).rejects.toThrow(ruleHash("brake"));
+    await submit(provider, await pay(asOwner, strangerAddress, 5n * TUSD));
+    expect(await holdings(provider, strangerAddress, tusd)).toBe(15n * TUSD);
+
     // The owner closes the pocket and takes what is left, then the ADA of its
     // reference scripts.
     const ownerTusd = await holdings(provider, owner.address, tusd);
     await submit(provider, await closeWallet(asOwner, pocket));
     expect(await findWalletUtxo(provider, pocket, network)).toBeUndefined();
-    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n) * TUSD);
+    expect(await holdings(provider, owner.address, tusd)).toBe(ownerTusd + (100n - 49n - 10n - 5n) * TUSD);
     const beforeReclaim = await ownerAda();
     await submit(provider, (await reclaimReferenceScripts(asOwner, pocket))!);
     console.log("reference scripts reclaimed: owner got back %s lovelace", (await ownerAda()) - beforeReclaim);
@@ -443,6 +456,9 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
         ...DAY_UTC_MINUS_3,
         pauseSettings: { policyId: pauseRef.policyId, tokenName: pauseRef.tokenName },
         pendingPauseTtl: 600_000,
+        // The older layout, five separate rules: pockets made before the
+        // combined script keep working.
+        combined: false,
       },
     });
     await create(asOwner, pocket);
@@ -486,7 +502,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     await untilChainTime(provider, free + grace);
     await expect(pay(10n * TUSD)).rejects.toBeInstanceOf(SubscriptionLapsedError);
     await expect(pay(10n * TUSD, { checkSubscription: false })).rejects.toThrow(
-      scriptHashOf(pocketRuleScripts(pocket).gate),
+      scriptHashOf(pocketRuleFor(pocket, "gate")),
     );
 
     // The owner's next operation pays the base and reactivates the shop for a

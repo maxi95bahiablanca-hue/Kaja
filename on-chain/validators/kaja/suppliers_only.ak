@@ -18,15 +18,16 @@
 //// Specified in `spec/kaja.md`.
 
 use aiken/collection/list
-use cardano/address.{Address, Credential, Script, VerificationKey}
-use cardano/assets.{AssetName, Assets}
+use cardano/address.{Address, Credential, Script}
+use cardano/assets.{AssetName}
 use cardano/certificate.{Certificate}
-use cardano/transaction.{Output, Transaction}
+use cardano/transaction.{Transaction}
 use contracts_library/authorization
 use contracts_library/smart_wallet/withdrawal
 use contracts_library/smart_wallet/withdrawal_scripts/hidden_outflow_logic.{
   no_hidden_outflows,
 }
+use kaja/rules.{only_outside_funds_leave_unlisted}
 
 /// The most suppliers a pocket lists. The list is copied into every pocket
 /// UTxO and walked on every spend, so it stays short.
@@ -100,68 +101,4 @@ validator suppliers_only(
   else(_) {
     fail
   }
-}
-
-/// For every asset: what goes to outputs that are neither the pocket nor a
-/// listed supplier, plus what is burned, is at most what the key-locked inputs
-/// bring in.
-///
-/// Why this protects the pocket: whatever the pocket loses goes to the pocket
-/// output, a supplier, an unlisted output, a burn, or the fee. Unlisted
-/// outputs and burns are paid for by key-locked inputs first, so the pocket's
-/// own value can only reach a supplier or the fee. Script-locked inputs do not
-/// count as outside funds: two pockets spent together cannot each claim the
-/// other's value. Minting does not count either.
-pub fn only_outside_funds_leave_unlisted(
-  self: Transaction,
-  wallet: Credential,
-  wallet_token_name: AssetName,
-  suppliers: List<Address>,
-) -> Bool {
-  expect Script(wallet_hash) = wallet
-  let unlisted = list.foldl(
-    self.outputs,
-    assets.zero,
-    fn(output: Output, total: Assets) {
-      if or {
-        and {
-          output.address.payment_credential == wallet,
-          assets.has_nft(output.value, wallet_hash, wallet_token_name),
-        },
-        list.has(suppliers, output.address),
-      } {
-        total
-      } else {
-        assets.merge(total, output.value)
-      }
-    },
-  )
-  let leaving = assets.reduce(
-    self.mint,
-    unlisted,
-    fn(policy, name, quantity, total) {
-      if quantity < 0 {
-        assets.add(total, policy, name, -quantity)
-      } else {
-        total
-      }
-    },
-  )
-  let outside = list.foldl(
-    self.inputs,
-    assets.zero,
-    fn(input, total) {
-      when input.output.address.payment_credential is {
-        VerificationKey(_) -> assets.merge(total, input.output.value)
-        Script(_) -> total
-      }
-    },
-  )
-  list.all(
-    assets.flatten(leaving),
-    fn(asset) {
-      let (policy, name, quantity) = asset
-      quantity <= assets.quantity_of(outside, policy, name)
-    },
-  )
 }

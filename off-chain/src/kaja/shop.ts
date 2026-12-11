@@ -74,6 +74,8 @@ import {
   depositFromSafeScript,
   INITIAL_CAP_STATE,
   initialSubState,
+  pocketRulesScript,
+  pocketStateToData,
   scriptHashOf,
   type SettingsNft,
   subscriptionGateScript,
@@ -180,6 +182,11 @@ export type PocketRules = {
   pauseSettings: SettingsNft;
   /** How long an unapplied pause proposal holds, past its `next_apply` (ms). */
   pendingPauseTtl: number;
+  /**
+   * The rules as one script (`pocket_rules`), cheaper to run. Pockets made
+   * before it existed run the five separate rules: absent means separate.
+   */
+  combined?: boolean;
 };
 
 export type PocketPlan = WalletPlan & { pocket: PocketRules };
@@ -234,13 +241,25 @@ export const pocketSupplierList = (p: PocketPlan, suppliers = p.pocket.suppliers
   ...new Set(suppliers),
 ];
 
-export type PocketRuleScripts = {
+export type SeparateRuleScripts = {
   feeCap: PlutusScript;
   dailyCap: PlutusScript;
   suppliers: PlutusScript;
   brake: PlutusScript;
   gate: PlutusScript;
 };
+
+/** A pocket's rules: one combined script, or (older pockets) five separate ones. */
+export type PocketRuleScripts = SeparateRuleScripts | { rules: PlutusScript };
+
+/** Which rule a check belongs to, in a pocket's separate layout. */
+export type PocketRuleName = keyof SeparateRuleScripts;
+
+/** The script that enforces `rule` in this pocket: the combined one, or that rule's own. */
+export function pocketRuleFor(p: PocketPlan, rule: PocketRuleName): PlutusScript {
+  const scripts = pocketRuleScripts(p);
+  return "rules" in scripts ? scripts.rules : scripts[rule];
+}
 
 /** The safe's `subscription` rule. */
 export const subscriptionOf = (safe: SafePlan): PlutusScript =>
@@ -256,6 +275,24 @@ export const pocketLinkTo = (safe: SafePlan): Pick<PocketRules, "safe" | "subscr
 /** A pocket's rules, in the order they sit in its `spenders` map. */
 export function pocketRuleScripts(p: PocketPlan): PocketRuleScripts {
   const wallet = walletRef(p);
+  if (p.pocket.combined) {
+    return {
+      rules: pocketRulesScript({
+        wallet,
+        asset: p.asset,
+        cap: p.pocket.cap,
+        periodLength: p.pocket.periodLength,
+        periodOffset: p.pocket.periodOffset,
+        pauseSettings: p.pocket.pauseSettings,
+        pendingPauseTtl: p.pocket.pendingPauseTtl,
+        safe: p.pocket.safe,
+        subscriptionHash: p.pocket.subscriptionHash,
+        grace: p.pocket.grace,
+        maxFee: MAX_TX_FEE,
+        owner: ownerOf(p),
+      }),
+    };
+  }
   return {
     feeCap: feeCap(p),
     dailyCap: dailyCapScript({
@@ -321,14 +358,20 @@ const entry = (script: PlutusScript, data: DelegatedScript["data"]): DelegatedSc
  * `paidUntil` (at most one period after the creating transaction).
  */
 export function initialDatum(w: WalletPlan, paidUntil = 0): WalletDatum {
+  const pocketSpenders = (p: PocketPlan) => {
+    const scripts = pocketRuleScripts(p);
+    if ("rules" in scripts) return [entry(scripts.rules, pocketStateToData(INITIAL_CAP_STATE, pocketSupplierList(p)))];
+    const { feeCap, dailyCap, suppliers, brake, gate } = scripts;
+    return [
+      entry(feeCap, 0),
+      entry(dailyCap, capStateToData(INITIAL_CAP_STATE)),
+      entry(suppliers, suppliersToData(pocketSupplierList(p))),
+      entry(brake, BRAKE_DATA),
+      entry(gate, 0),
+    ];
+  };
   const spenders = isPocket(w)
-    ? (({ feeCap, dailyCap, suppliers, brake, gate }) => [
-        entry(feeCap, 0),
-        entry(dailyCap, capStateToData(INITIAL_CAP_STATE)),
-        entry(suppliers, suppliersToData(pocketSupplierList(w))),
-        entry(brake, BRAKE_DATA),
-        entry(gate, 0),
-      ])(pocketRuleScripts(w))
+    ? pocketSpenders(w)
     : isSafe(w)
       ? [entry(feeCap(w), 0), entry(subscriptionOf(w), subStateToData(initialSubState(paidUntil)))]
       : [entry(feeCap(w), 0)];
@@ -383,7 +426,8 @@ export async function planPocket(
   input: ShopInput,
   opts: { asset?: AssetId; floorApplyDelay: number; rules: PocketRules },
 ): Promise<PocketPlan> {
-  return { ...(await plan(input, "kaja-pocket", opts)), pocket: opts.rules };
+  // New pockets run their rules as one script unless asked otherwise.
+  return { ...(await plan(input, "kaja-pocket", opts)), pocket: { ...opts.rules, combined: opts.rules.combined ?? true } };
 }
 
 /**

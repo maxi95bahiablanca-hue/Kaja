@@ -9,15 +9,13 @@
 //// Stateless: the rule's own entry in the pocket's `spenders` map is the
 //// canonical marker `0` and must stay `0`. Specified in `spec/kaja.md`.
 
-use aiken/interval
 use cardano/address.{Credential, Script}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{Transaction}
 use contracts_library/authorization
-use contracts_library/settings/utils.{get_settings_datum}
 use contracts_library/smart_wallet/withdrawal
-use protocol_settings.{ProtocolSettings}
+use kaja/rules.{paused}
 
 /// - `wallet` / `wallet_token_name`: the pocket this instance guards (its
 ///   payment credential and the asset name of its NFT).
@@ -75,49 +73,5 @@ validator brake(
 
   else(_) {
     fail
-  }
-}
-
-/// Whether the shop is paused for this transaction.
-///
-/// - The Settings value in force says so: paused until a release is applied.
-/// - Or a pause is proposed and not applied yet: the brake holds from the
-///   proposal on, without waiting for the Settings apply step. That hold is
-///   temporary. It lapses `pending_pause_ttl` after the proposal became
-///   applicable (`next_apply`), so a proposal nobody applies cannot hold the
-///   pocket forever. A transaction proves the hold has lapsed with its
-///   validity range: the lower bound must be past the deadline, and the ledger
-///   only accepts a lower bound that is not in the future.
-///
-/// A proposed release never counts: releasing takes a full propose and apply.
-///
-/// Fails when no reference input carries the Settings NFT, or when a value in
-/// its datum is not a `ProtocolSettings`.
-fn paused(
-  self: Transaction,
-  pause_settings_policy: PolicyId,
-  pause_settings_token_name: AssetName,
-  pending_pause_ttl: Int,
-) -> Bool {
-  let settings = get_settings_datum(
-    self,
-    pause_settings_policy,
-    pause_settings_token_name,
-  )
-  expect current: ProtocolSettings = settings.current
-  current.pause_protocol || when settings.next is {
-    None -> False
-    Some(proposed) -> {
-      expect next: ProtocolSettings = proposed
-      if next.pause_protocol {
-        expect Some(next_apply) = settings.next_apply
-        !interval.is_entirely_after(
-          self.validity_range,
-          next_apply + pending_pause_ttl,
-        )
-      } else {
-        False
-      }
-    }
   }
 }

@@ -71,8 +71,9 @@ const OWNER_APPROVES =
   "if authorization.is_authorized(\n      owner,\n      self.extra_signatories,\n      self.withdrawals,\n    ) {";
 
 // Each rule: the validator file, the test module to run, and its mutants.
-// A mutant is { name, find, replace, append?, killedBy }: `find` must occur
-// exactly once in the file and is replaced by `replace`; `append`, if given, is
+// A mutant is { name, find, replace, append?, file?, killedBy }: `find` must
+// occur exactly once in the file (the rule's, or `file` when given, for code
+// the rules share in a library module) and is replaced by `replace`; `append`, if given, is
 // added at the end of the file (a helper the replacement calls); `killedBy`
 // lists tests that must fail under the mutant.
 const RULES = {
@@ -123,6 +124,7 @@ const RULES = {
       },
       {
         name: "a pause in force does not hold",
+        file: "lib/kaja/rules.ak",
         find: "current.pause_protocol || when settings.next is {",
         replace: "when settings.next is {",
         killedBy: [
@@ -133,6 +135,7 @@ const RULES = {
       },
       {
         name: "a proposed pause does not hold",
+        file: "lib/kaja/rules.ak",
         find: "if next.pause_protocol {",
         replace: "if False {",
         killedBy: [
@@ -142,30 +145,35 @@ const RULES = {
       },
       {
         name: "a proposed release counts as a pause",
+        file: "lib/kaja/rules.ak",
         find: "if next.pause_protocol {",
         replace: "if !next.pause_protocol {",
         killedBy: ["withdraw_rejects_a_manager_spend_once_a_pause_is_proposed"],
       },
       {
         name: "a proposed pause never lapses",
+        file: "lib/kaja/rules.ak",
         find: "!interval.is_entirely_after(\n          self.validity_range,\n          next_apply + pending_pause_ttl,\n        )",
         replace: "True",
         killedBy: ["withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed"],
       },
       {
         name: "the hold ends without the hold window",
+        file: "lib/kaja/rules.ak",
         find: "next_apply + pending_pause_ttl,",
         replace: "next_apply,",
         killedBy: ["withdraw_rejects_a_manager_spend_at_the_hold_deadline"],
       },
       {
         name: "the hold ends one millisecond early",
+        file: "lib/kaja/rules.ak",
         find: "next_apply + pending_pause_ttl,",
         replace: "next_apply + pending_pause_ttl - 1,",
         killedBy: ["withdraw_rejects_a_manager_spend_at_the_hold_deadline"],
       },
       {
         name: "the hold ends one millisecond late",
+        file: "lib/kaja/rules.ak",
         find: "next_apply + pending_pause_ttl,",
         replace: "next_apply + pending_pause_ttl + 1,",
         killedBy: ["withdraw_accepts_a_manager_spend_after_an_unapplied_pause_lapsed"],
@@ -346,30 +354,35 @@ const RULES = {
       },
       {
         name: "the period ignores the shop's offset",
+        file: "lib/kaja/rules.ak",
         find: "( ( time - period_offset ) / period_length + 1 ) * period_length + period_offset",
         replace: "( time / period_length + 1 ) * period_length",
         killedBy: ["period_is_cut_at_the_shops_midnight"],
       },
       {
         name: "an exclusive lower bound is read as inclusive",
+        file: "lib/kaja/rules.ak",
         find: "lower + 1",
         replace: "lower",
         killedBy: ["withdraw_reads_an_exclusive_lower_bound_as_the_next_instant"],
       },
       {
         name: "an exclusive upper bound is read as inclusive",
+        file: "lib/kaja/rules.ak",
         find: "upper - 1",
         replace: "upper",
         killedBy: ["withdraw_accepts_a_range_that_ends_with_the_day"],
       },
       {
         name: "the range may reach the first instant of the next day",
+        file: "lib/kaja/rules.ak",
         find: "expect last < period_end",
         replace: "expect last <= period_end",
         killedBy: ["withdraw_rejects_an_inclusive_upper_bound_at_midnight"],
       },
       {
         name: "the range may cross midnight",
+        file: "lib/kaja/rules.ak",
         find: "expect last < period_end",
         replace: "expect last < period_end + period_length",
         killedBy: [
@@ -379,6 +392,7 @@ const RULES = {
       },
       {
         name: "the cap counts lovelace instead of the token",
+        file: "lib/kaja/rules.ak",
         find: "assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(\n    after,\n    asset_policy,\n    asset_name,\n  )",
         replace: "assets.lovelace_of(before) - assets.lovelace_of(after)",
         killedBy: [
@@ -388,6 +402,7 @@ const RULES = {
       },
       {
         name: "tokens minted in the transaction offset what left the pocket",
+        file: "lib/kaja/rules.ak",
         find: "asset_policy,\n    asset_name,\n  )\n}",
         replace:
           "asset_policy,\n    asset_name,\n  ) - assets.quantity_of(self.mint, asset_policy, asset_name)\n}",
@@ -395,6 +410,7 @@ const RULES = {
       },
       {
         name: "the asset is identified by name only",
+        file: "lib/kaja/rules.ak",
         find: "assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(\n    after,\n    asset_policy,\n    asset_name,\n  )",
         replace: "named(before, asset_name) - named(after, asset_name)",
         append: NAMED,
@@ -640,12 +656,14 @@ const RULES = {
       },
       {
         name: "any output at the pocket's address is the pocket",
+        file: "lib/kaja/rules.ak",
         find: "assets.has_nft(output.value, wallet_hash, wallet_token_name),",
         replace: "True,",
         killedBy: ["withdraw_rejects_an_output_at_the_pockets_address_without_the_nft"],
       },
       {
         name: "suppliers are matched by payment key only",
+        file: "lib/kaja/rules.ak",
         find: "list.has(suppliers, output.address),",
         replace:
           "list.any(\n          suppliers,\n          fn(a) { a.payment_credential == output.address.payment_credential },\n        ),",
@@ -653,18 +671,21 @@ const RULES = {
       },
       {
         name: "script inputs count as outside funds",
+        file: "lib/kaja/rules.ak",
         find: "Script(_) -> total",
         replace: "Script(_) -> assets.merge(total, input.output.value)",
         killedBy: ["withdraw_does_not_count_a_script_input_as_outside_funds"],
       },
       {
         name: "burns are not counted",
+        file: "lib/kaja/rules.ak",
         find: "if quantity < 0 {",
         replace: "if False {",
         killedBy: ["withdraw_rejects_burning_the_pockets_tokens"],
       },
       {
         name: "minting counts as outside funds",
+        file: "lib/kaja/rules.ak",
         find: "      } else {\n        total\n      }\n    },\n  )\n  let outside",
         replace:
           "      } else {\n        assets.add(total, policy, name, -quantity)\n      }\n    },\n  )\n  let outside",
@@ -672,6 +693,7 @@ const RULES = {
       },
       {
         name: "one unit of the pocket may leave unlisted",
+        file: "lib/kaja/rules.ak",
         find: "quantity <= assets.quantity_of(outside, policy, name)",
         replace: "quantity <= assets.quantity_of(outside, policy, name) + 1",
         killedBy: [
@@ -681,6 +703,7 @@ const RULES = {
       },
       {
         name: "the manager's own funds are one unit short",
+        file: "lib/kaja/rules.ak",
         find: "quantity <= assets.quantity_of(outside, policy, name)",
         replace: "quantity < assets.quantity_of(outside, policy, name)",
         killedBy: ["withdraw_accepts_change_of_everything_the_manager_brought_in"],
@@ -739,9 +762,209 @@ const RULES = {
       { name: "a day more of grace", find: "<= state.paid_until + grace", replace: "<= state.paid_until + grace + 1", killedBy: ["gate_stops_a_manager_one_ms_after_grace"] },
       { name: "the owner is gated too", find: "authorization.is_authorized(owner, tx.extra_signatories, tx.withdrawals) || {", replace: "False || {", killedBy: ["gate_lets_the_owner_pay_when_lapsed", "gate_lets_a_script_owner_that_was_invoked_pay_when_lapsed"] },
       { name: "a script owner cannot lift it", find: "authorization.is_authorized(owner, tx.extra_signatories, tx.withdrawals) || {", replace: "authorization.is_authorized(owner, tx.extra_signatories, []) || {", killedBy: ["gate_lets_a_script_owner_that_was_invoked_pay_when_lapsed"] },
-      { name: "any reference input with the NFT", find: "input.output.address.payment_credential == Script(safe_hash) && assets.has_nft(", replace: "True && assets.has_nft(", killedBy: ["gate_ignores_the_nft_at_another_address"] },
-      { name: "any reference input at the safe's address", find: "== Script(safe_hash) && assets.has_nft(\n        input.output.value,\n        safe_hash,\n        safe_token_name,\n      )", replace: "== Script(safe_hash)", killedBy: ["gate_ignores_a_decoy_safe_without_the_nft"] },
+      { file: "lib/kaja/rules.ak", name: "any reference input with the NFT", find: "input.output.address.payment_credential == Script(safe_hash) && assets.has_nft(", replace: "True && assets.has_nft(", killedBy: ["gate_ignores_the_nft_at_another_address"] },
+      { file: "lib/kaja/rules.ak", name: "any reference input at the safe's address", find: "== Script(safe_hash) && assets.has_nft(\n        input.output.value,\n        safe_hash,\n        safe_token_name,\n      )", replace: "== Script(safe_hash)", killedBy: ["gate_ignores_a_decoy_safe_without_the_nft"] },
       { name: "the marker is not checked", find: "    withdrawal.reference_withdraw(\n      self,", replace: "    rule_only(\n      self,", append: RULE_ONLY, killedBy: ["gate_rejects_a_rewritten_marker"] },
+    ],
+  },
+  pocket_rules: {
+    file: "validators/kaja/pocket_rules.ak",
+    tests: "kaja/pocket_rules",
+    mutants: [
+      {
+        name: "registration accepts a negative cap",
+        find: "(cap >= 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_negative_cap"],
+      },
+      {
+        name: "registration accepts a negative offset",
+        find: "(period_offset >= 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_negative_period_offset"],
+      },
+      {
+        name: "registration accepts an offset outside the period",
+        find: "(period_offset < period_length)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_period_offset_as_long_as_the_period"],
+      },
+      {
+        name: "registration accepts a pending pause that never holds",
+        find: "(pending_pause_ttl > 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_pending_pause_ttl_of_zero"],
+      },
+      {
+        name: "registration accepts a negative grace",
+        find: "(grace >= 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_negative_grace"],
+      },
+      {
+        name: "registration accepts a fee bound of zero",
+        find: "(max_fee > 0)?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_a_fee_bound_of_zero"],
+      },
+      {
+        name: "registration accepts any count",
+        find: "(state.cap == CapState { period_end: 0, spent: 0 })?,",
+        replace: "True,",
+        killedBy: ["publish_rejects_registration_with_a_count", "publish_rejects_registration_with_a_period"],
+      },
+      {
+        name: "registration accepts any list",
+        find: "(list.length(state.suppliers) <= max_suppliers)?",
+        replace: "True",
+        killedBy: ["publish_rejects_a_list_one_supplier_too_long"],
+      },
+      {
+        name: "registration reads any data",
+        find: "expect state: PocketState = data",
+        replace: "let state = PocketState { cap: CapState { period_end: 0, spent: 0 }, suppliers: [] }",
+        killedBy: ["publish_rejects_malformed_state", "publish_rejects_registration_with_a_count"],
+      },
+      {
+        name: "the fee is not bounded",
+        find: "(self.fee <= max_fee)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_fee_over_the_bound", "owner_rejects_a_fee_over_the_bound"],
+      },
+      {
+        name: "the largest fee is refused",
+        find: "(self.fee <= max_fee)?",
+        replace: "(self.fee < max_fee)?",
+        killedBy: ["withdraw_accepts_the_largest_fee"],
+      },
+      {
+        name: "the owner never releases",
+        find: "if authorization.is_authorized(\n        owner,\n        self.extra_signatories,\n        self.withdrawals,\n      ) {",
+        replace: "if False {",
+        killedBy: ["owner_release_r1_the_owner_passes", "owner_release_r2_the_owner_passes", "owner_release_r3_the_owner_passes", "owner_release_gate_the_owner_passes", "owner_release_all_at_once"],
+      },
+      {
+        name: "a script owner cannot release",
+        find: "        self.withdrawals,\n      ) {",
+        replace: "        [],\n      ) {",
+        killedBy: ["owner_script_that_was_invoked_releases"],
+      },
+      {
+        name: "the owner may rewrite the count",
+        find: "(next.cap == current.cap)?,",
+        replace: "True,",
+        killedBy: ["owner_rejects_a_count_changed_with_the_approval"],
+      },
+      {
+        name: "the owner's list is unbounded",
+        find: "(list.length(next.suppliers) <= max_suppliers)?",
+        replace: "True",
+        killedBy: ["owner_rejects_a_list_one_too_long"],
+      },
+      {
+        name: "the manager may change the list",
+        find: "(next.suppliers == current.suppliers)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_manager_adding_a_supplier", "withdraw_rejects_a_manager_removing_a_supplier"],
+      },
+      {
+        name: "hidden outflows are allowed",
+        find: "no_hidden_outflows(self)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_deposit_taking_certificate"],
+      },
+      {
+        name: "unlisted payees are allowed",
+        find: "only_outside_funds_leave_unlisted(",
+        replace: "anything_goes(",
+        append: "\nfn anything_goes(_s: Transaction, _w: Credential, _n: AssetName, _l: List<Address>) -> Bool {\n  True\n}\n",
+        killedBy: ["withdraw_rejects_a_payment_to_an_unlisted_address", "withdraw_rejects_an_output_at_the_pockets_address_without_the_nft", "owner_release_r2_the_manager_is_stopped"],
+      },
+      {
+        name: "the brake is ignored",
+        find: "!paused(",
+        replace: "True || paused(",
+        killedBy: ["withdraw_rejects_a_payment_while_the_brake_is_on", "withdraw_rejects_a_payment_while_a_pause_is_pending", "owner_release_r3_the_manager_is_stopped"],
+      },
+      {
+        name: "a pending pause never holds",
+        find: "pending_pause_ttl,\n          )?",
+        replace: "0,\n          )?",
+        killedBy: ["withdraw_rejects_a_payment_while_a_pause_is_pending"],
+      },
+      {
+        name: "the subscription is ignored",
+        find: "(last_instant(self.validity_range) <= paid_until(",
+        replace: "(0 <= paid_until(",
+        killedBy: ["withdraw_rejects_a_payment_after_the_grace", "withdraw_rejects_a_payment_one_instant_past_the_grace", "owner_release_gate_the_manager_is_stopped"],
+      },
+      {
+        name: "an instant more of grace",
+        find: ".paid_until + grace)?",
+        replace: ".paid_until + grace + 1)?",
+        killedBy: ["withdraw_rejects_a_payment_one_instant_past_the_grace"],
+      },
+      {
+        name: "no grace",
+        find: ".paid_until + grace)?",
+        replace: ".paid_until)?",
+        killedBy: ["withdraw_accepts_a_payment_ending_on_the_last_instant_of_the_grace"],
+      },
+      {
+        name: "the count may move to an earlier period",
+        find: "(period_end >= current.cap.period_end)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_count_from_a_later_period"],
+      },
+      {
+        name: "the asset coming in lowers the count",
+        find: "(leaving >= 0)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_a_transaction_that_adds_the_asset"],
+      },
+      {
+        name: "the cap is not enforced",
+        find: "(spent <= cap)?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_one_unit_above_the_cap", "withdraw_rejects_going_over_the_cap_with_earlier_spends", "owner_release_r1_the_manager_is_stopped"],
+      },
+      {
+        name: "one unit more than the cap",
+        find: "(spent <= cap)?",
+        replace: "(spent <= cap + 1)?",
+        killedBy: ["withdraw_rejects_one_unit_above_the_cap", "withdraw_rejects_going_over_the_cap_with_earlier_spends"],
+      },
+      {
+        name: "the new count is not checked",
+        find: "(next.cap == CapState { period_end, spent })?,",
+        replace: "True,",
+        killedBy: ["withdraw_rejects_an_understated_count", "withdraw_rejects_keeping_the_old_count"],
+      },
+      {
+        name: "earlier spends are forgotten",
+        find: "current.cap.spent + leaving",
+        replace: "leaving",
+        killedBy: ["withdraw_adds_to_what_was_spent_today"],
+      },
+      {
+        name: "the count never starts over",
+        find: "        } else {\n          leaving\n        }",
+        replace: "        } else {\n          current.cap.spent + leaving\n        }",
+        killedBy: ["withdraw_starts_a_new_count_the_next_day"],
+      },
+      {
+        name: "the current state is read from the output",
+        find: "expect current: PocketState = withdrawal.own_withdrawal_data_in(",
+        replace: "expect current: PocketState = withdrawal.own_withdrawal_data(",
+        killedBy: ["withdraw_accepts_a_payment_to_a_listed_supplier_within_the_cap"],
+      },
+      {
+        name: "publish approves every certificate",
+        find: "withdrawal.reference_publish(",
+        replace: "approve_all(",
+        append: APPROVE_ALL,
+        killedBy: ["publish_rejects_unregistration_while_still_listed", "publish_rejects_registration_with_a_count"],
+      },
     ],
   },
   deposit_from_safe: {
@@ -851,7 +1074,12 @@ function scratchCopy() {
 }
 
 async function checkRule(ruleName, rule, dirs) {
-  const original = readFileSync(join(componentDir, rule.file), "utf-8");
+  // A mutant may break a shared library file instead of the rule's own (`file`).
+  const sources = new Map();
+  const sourceOf = (file) => {
+    if (!sources.has(file)) sources.set(file, readFileSync(join(componentDir, file), "utf-8"));
+    return sources.get(file);
+  };
   const results = [];
 
   const baseline = await failingTests(dirs[0], rule.tests);
@@ -865,14 +1093,16 @@ async function checkRule(ruleName, rule, dirs) {
   const queue = rule.mutants.map((mutant, index) => ({ mutant, index }));
   await Promise.all(
     dirs.map(async (dir) => {
-      const target = join(dir, rule.file);
       for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
         const { mutant, index } = next;
+        const file = mutant.file ?? rule.file;
+        const target = join(dir, file);
+        const original = sourceOf(file);
         const occurrences = original.split(mutant.find).length - 1;
         if (occurrences !== 1) {
           results[index] = {
             mutant,
-            error: `its text occurs ${occurrences} times in ${rule.file}; update the mutant`,
+            error: `its text occurs ${occurrences} times in ${file}; update the mutant`,
           };
           continue;
         }

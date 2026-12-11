@@ -13,15 +13,13 @@
 //// Stateful: the rule's entry in the pocket's `spenders` map is a `CapState`.
 //// Specified in `spec/kaja.md`.
 
-use aiken/collection/list
-use aiken/interval.{Finite, Interval}
 use cardano/address.{Credential, Script}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{Transaction}
 use contracts_library/authorization
-use contracts_library/smart_wallet/checks.{sum_at_credential}
 use contracts_library/smart_wallet/withdrawal
+use kaja/rules.{net_outflow, period_end_of}
 
 /// What the rule remembers between spends.
 pub type CapState {
@@ -131,61 +129,8 @@ validator daily_cap_token(
   }
 }
 
-/// The end of the period that contains `time`: the first period boundary
-/// strictly after it.
+/// The end of the period that contains `time` (kept here for the tests that
+/// import it; the logic lives in `kaja/rules`).
 pub fn period_end_at(time: Int, period_length: Int, period_offset: Int) -> Int {
-  ( ( time - period_offset ) / period_length + 1 ) * period_length + period_offset
-}
-
-/// The end of the one period the whole validity range falls in. The ledger
-/// only accepts a transaction inside its validity range, so that period is the
-/// one the transaction actually runs in: a spend cannot be charged to
-/// yesterday's budget or to tomorrow's.
-///
-/// Fails unless both bounds are finite and the first and last instants of the
-/// range are in the same period.
-fn period_end_of(
-  validity_range: Interval,
-  period_length: Int,
-  period_offset: Int,
-) -> Int {
-  expect Finite(lower) = validity_range.lower_bound.bound_type
-  expect Finite(upper) = validity_range.upper_bound.bound_type
-  let first = if validity_range.lower_bound.is_inclusive {
-    lower
-  } else {
-    lower + 1
-  }
-  let last = if validity_range.upper_bound.is_inclusive {
-    upper
-  } else {
-    upper - 1
-  }
-  let period_end = period_end_at(first, period_length, period_offset)
-  expect last < period_end
-  period_end
-}
-
-/// How much of the asset leaves the pocket in this transaction: what the
-/// NFT-bearing pocket input holds minus what the NFT-bearing pocket output
-/// holds. Where it goes does not matter: a payment, a burn, or an output at the
-/// pocket's address without the NFT all count as leaving.
-fn net_outflow(
-  self: Transaction,
-  wallet: Credential,
-  wallet_token_name: AssetName,
-  asset_policy: PolicyId,
-  asset_name: AssetName,
-) -> Int {
-  let before = sum_at_credential(
-    list.map(self.inputs, fn(input) { input.output }),
-    wallet,
-    wallet_token_name,
-  )
-  let after = sum_at_credential(self.outputs, wallet, wallet_token_name)
-  assets.quantity_of(before, asset_policy, asset_name) - assets.quantity_of(
-    after,
-    asset_policy,
-    asset_name,
-  )
+  rules.period_end_at(time, period_length, period_offset)
 }
