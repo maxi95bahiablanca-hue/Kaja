@@ -118,6 +118,24 @@ export class Board {
     return r;
   }
 
+  /**
+   * The manager reports a payment made from the pocket within the rules, so
+   * the owner's app lists it: kept as a request already "paid", with its
+   * transaction (the chain is the proof; this is only the name and the note).
+   */
+  payment(inviteId, tokenValue, { to, toName, amount, note, tx }, now = Date.now()) {
+    const { invite, side } = this.#invite(inviteId, tokenValue);
+    if (side !== "manager") throw new BoardError(403, "only the manager reports");
+    if (!isTestAddress(to)) throw new BoardError(400, "a preprod address is needed");
+    if (typeof amount !== "string" || !/^\d{1,18}$/.test(amount) || amount === "0") throw new BoardError(400, "an amount in units is needed");
+    if (typeof tx !== "string" || !/^[0-9a-f]{64}$/.test(tx)) throw new BoardError(400, "the payment's transaction is needed");
+    if (Object.keys(this.data.requests).length >= MAX_REQUESTS) throw new BoardError(507, "the board is full");
+    const r = { id: id(), invite: invite.id, to, toName: text(toName, 40), amount, note: text(note, 120), createdAt: now, status: "paid", tx };
+    this.data.requests[r.id] = r;
+    this.#save();
+    return r;
+  }
+
   /** Either side lists an invitation's requests, newest first. */
   requests(inviteId, tokenValue) {
     const { invite } = this.#invite(inviteId, tokenValue);

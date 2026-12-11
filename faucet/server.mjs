@@ -3,6 +3,8 @@
 //
 //   POST /grifo  {"address": "addr_test1..."}  ->  {"txHash": "..."}
 //   GET  /grifo/health                         ->  {"ok": true, "balanceAda": 1234}
+//   GET  /grifo/contacts                       ->  the test contacts a new safe starts with
+//   POST /grifo/robots {"invite", "token"}     ->  a test manager takes the invitation
 //
 // It also keeps the app's shared board (board.mjs): invitations from an
 // owner to a manager, and a manager's approval requests. Public data only.
@@ -18,6 +20,8 @@ import { BlockfrostProvider, KoiosProvider, mConStr0, MeshWallet, mint, output, 
 import { Board, BoardError } from "./board.mjs";
 import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits } from "./limits.mjs";
+import { Robots } from "./robot.mjs";
+import { robotChain, testContacts } from "./robot-chain.mjs";
 
 const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
 const PORT = Number(env("FAUCET_PORT", "3071"));
@@ -70,7 +74,8 @@ function koios() {
 }
 
 const provider = provider0();
-const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: loadWords() } });
+const words = loadWords();
+const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
 await wallet.init();
 const faucetAddress = await wallet.getChangeAddress();
 const limits = new Limits({
@@ -197,6 +202,26 @@ async function body(req, limit) {
   }
 }
 
+/** Run a job that spends the faucet's wallet after the one before it. */
+function enqueue(task) {
+  const job = queue.then(task);
+  queue = job.catch(() => {});
+  return job;
+}
+
+// The test helpers for one person trying everything alone: test contacts,
+// and test managers (robot.mjs). Test network only, like the faucet.
+const contacts = testContacts(provider, words);
+const robots = new Robots({
+  board,
+  dir: DATA_DIR,
+  chain: robotChain({ provider, network: "preprod", words, faucetWallet: wallet, enqueue, tipTime: () => tipTime() }),
+  maxActive: Number(env("ROBOTS_ACTIVE", "10")),
+  perIpPerDay: Number(env("ROBOTS_PER_IP_PER_DAY", "3")),
+});
+const robotTick = () => robots.tick().catch((error) => console.error(`${new Date().toISOString()} robots: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(robotTick, 10_000));
+setTimeout(robotTick, 5_000);
+
 const server = createServer(async (req, res) => {
   const origin = req.headers.origin;
   const url = new URL(req.url ?? "/", "http://local");
@@ -207,6 +232,15 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
     if (req.method === "GET" && route === "/health") return send(res, 200, { ok: true, balanceAda: Number((await balance()) / ADA), amountAda: Number(AMOUNT_ADA) }, origin);
+
+    if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);
+    if (parts[0] === "robots") {
+      if (req.method === "GET" && parts.length === 2) return send(res, 200, robots.status(parts[1], url.searchParams.get("token") ?? ""), origin);
+      if (req.method !== "POST" || parts.length !== 1) throw new BoardError(405, "not allowed");
+      if (!writeAllowed(ip)) throw new BoardError(429, "too many requests; try again in a minute");
+      const b = await body(req, 2_000);
+      return send(res, 200, robots.start(String(b.invite ?? ""), String(b.token ?? ""), ip), origin);
+    }
 
     // The chain, for the app: an allow-listed pass-through with the key added here.
     if (parts[0] === "chain") {
@@ -227,6 +261,7 @@ const server = createServer(async (req, res) => {
       if (parts[0] === "invites" && parts[2] === "pocket") return send(res, 200, board.setPocket(parts[1], b.token, b.plan), origin);
       if (parts[0] === "invites" && parts[2] === "cancel") return send(res, 200, board.cancel(parts[1], b.token), origin);
       if (parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.request(parts[1], b.token, b), origin);
+      if (parts[0] === "invites" && parts[2] === "payments") return send(res, 200, board.payment(parts[1], b.token, b), origin);
       if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);
       throw new BoardError(404, "not found");
     }

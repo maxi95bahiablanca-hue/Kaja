@@ -23,7 +23,7 @@ export type PayRequest = {
   amount: string;
   note: string;
   createdAt: number;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "paid";
   tx?: string;
 };
 
@@ -60,6 +60,17 @@ export function joinFromHash(): { id: string; token: string } | null {
   const m = /join=([\w-]+)\.([\w-]+)/.exec(window.location.hash);
   return m ? { id: m[1]!, token: m[2]! } : null;
 }
+
+/** The manager reports a payment made within the rules, so the owner's list shows it. */
+export const reportPayment = (id: string, token: string, r: { to: string; toName: string; amount: string; note: string; tx: string }) =>
+  call<PayRequest>(`/invites/${encodeURIComponent(id)}/payments`, { method: "POST", body: { token, ...r } });
+
+/** Test network only: the suppliers a new safe starts with, at addresses the faucet keeps. */
+export const testContacts = () => call<{ name: string; address: string }[]>("/contacts");
+
+/** Test network only: a test manager (run by the faucet) takes the invitation. */
+export const startRobot = (id: string, managerToken: string) => call<{ state: string; code?: string }>("/robots", { method: "POST", body: { invite: id, token: managerToken } });
+export const robotStatus = (id: string, managerToken: string) => call<{ state: string; code?: string }>(`/robots/${encodeURIComponent(id)}?token=${encodeURIComponent(managerToken)}`);
 
 export const cancelInvite = (id: string, token: string) =>
   call<Invite>(`/invites/${encodeURIComponent(id)}/cancel`, { method: "POST", body: { token } });

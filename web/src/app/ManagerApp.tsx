@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from "./App";
-import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest } from "./board";
+import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
 import { type Activity, type AppShop, loadManagerView, managerViewFromJson, type ManagerView, saveManagerView } from "./store";
@@ -122,7 +122,7 @@ export function ManagerApp(p: {
                 <div className="card">
                   {requests.slice(0, 5).map((r) => (
                     <div key={r.id} className="row">
-                      <div className={`ic${r.status === "pending" ? " warn" : r.status === "approved" ? " ok" : ""}`}><Icon name={r.status === "pending" ? "clock" : r.status === "approved" ? "check" : "x"} /></div>
+                      <div className={`ic${r.status === "pending" ? " warn" : r.status === "approved" || r.status === "paid" ? " ok" : ""}`}><Icon name={r.status === "pending" ? "clock" : r.status === "approved" || r.status === "paid" ? "check" : "x"} /></div>
                       <div className="meta"><div className="t">{r.toName || nameOf(r.to)}</div><div className="s">{t.manager.requestState[r.status]} · {when(r.createdAt, lang)}{r.note ? ` · «${r.note}»` : ""}</div></div>
                       <div className="amt">{money(r.amount, lang)}</div>
                     </div>
@@ -147,7 +147,13 @@ export function ManagerApp(p: {
           onClose={() => setPaying(false)}
           onPay={(x) => {
             setPaying(false);
-            void p.track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step)).then(() => void refresh());
+            void p
+              .track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note, to: x.to }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step))
+              .then((tx) => {
+                // The owner's list shows it too, with its name and note.
+                if (tx) void reportPayment(join.id, join.token, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).catch(() => {});
+                void refresh();
+              });
           }}
           onAsk={(x) => {
             setPaying(false);

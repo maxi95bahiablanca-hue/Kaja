@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test limits.test.mjs board.test.mjs chain.test.mjs"
+    "test": "node --test limits.test.mjs board.test.mjs chain.test.mjs robot.test.mjs robot.devnet.test.mjs"
   },
   "dependencies": {
     "@meshsdk/core": "2.0.1",
