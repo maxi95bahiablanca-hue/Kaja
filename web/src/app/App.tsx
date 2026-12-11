@@ -102,7 +102,9 @@ export function App() {
   }, [lang]);
 
   const setShop = useCallback(
-    (next: AppShop | null) => {
+    (given: AppShop | null) => {
+      // One contact per address, whatever path added it.
+      const next = given?.contacts ? { ...given, contacts: given.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i) } : given;
       setShopState(next);
       if (kaja) saveShop(kaja.keyHash, next);
     },
@@ -605,11 +607,13 @@ function ScheduleSheet(p: {
 }) {
   const { t, lang, shop, status } = p;
   const contacts = shop.contacts ?? [];
+  // Dates as the phone shows them: local days, not UTC ones.
+  const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const tomorrow = new Date(Date.now() + DAY);
   const [recipient, setRecipient] = useState<Recipient | null>(null);
   const to = recipient?.address ?? "";
   const [text, setText] = useState("");
-  const [date, setDate] = useState(tomorrow.toISOString().slice(0, 10));
+  const [date, setDate] = useState(localDay(tomorrow));
   const [repeat, setRepeat] = useState<"once" | "weekly" | "monthly">("monthly");
   const [times, setTimes] = useState("12");
   const [note, setNote] = useState("");
@@ -629,7 +633,7 @@ function ScheduleSheet(p: {
           <button key={r} className={`chipbtn${repeat === r ? " on" : ""}`} onClick={() => setRepeat(r)}>{t.agenda.repeats[r]}</button>
         ))}
       </div>
-      <label className="field"><span className="k">{t.agenda.first}</span><input type="date" value={date} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setDate(e.target.value)} /></label>
+      <label className="field"><span className="k">{t.agenda.first}</span><input type="date" value={date} min={localDay(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
       {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
       {amount ? <p className="hint">{t.agenda.total(money(total, lang))}</p> : null}
@@ -1107,7 +1111,8 @@ function RecipientPicker(p: { t: T; kaja: KajaApp; contacts: { name: string; add
       </div>
     );
 
-  const matches = p.contacts.filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const unique = p.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i);
+  const matches = unique.filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()));
   const pick = (addr: string) => {
     const known = p.contacts.find((c) => c.address === addr);
     p.onChange({ name: known?.name ?? name.trim(), address: addr, isNew: !known });
