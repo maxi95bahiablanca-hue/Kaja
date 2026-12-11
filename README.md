@@ -78,6 +78,18 @@ Hosted frontend: https://kaja.metaboss.com.ar
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
 ```
 
+It runs against preprod as it is, through the public site's service (test
+funds, invitations, a chain pass-through). With your own preprod provider
+key, the dev server adds it to every chain request and the browser never
+sees it:
+
+```bash
+cp web/.env.example web/.env.local
+# BLOCKFROST_PROJECT_ID=<your preprod project id>          (Blockfrost)
+# or the same plus BLOCKFROST_URL=https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0   (Demeter)
+just frontend
+```
+
 Two pages, in Spanish (Argentina) and English, marked so browsers do not
 machine-translate them:
 
@@ -130,10 +142,11 @@ writes the chain through its own server (`/grifo/chain`, a Blockfrost-compatible
 pass-through in [`faucet/`](faucet/) that adds the provider key on the server,
 with an allow list, a short cache and a per-visitor budget); without it, it
 falls back to Koios served from its own origin. `just frontend` does the same
-through Vite's proxy. [`web/.env.example`](web/.env.example) lists the build
-settings: `VITE_CHAIN_URL`, `VITE_KOIOS_URL`, `VITE_FAUCET_URL` and, when it is set up,
-`VITE_UTXOS_PROJECT_ID` (sign-in with Google through UTXOS; until then the
-button does not show).
+through Vite's proxy: to your provider with your key (`/chain`), or to the
+public site's service (`/grifo`). [`web/.env.example`](web/.env.example)
+lists both and the build settings: `VITE_CHAIN_URL`, `VITE_KOIOS_URL`,
+`VITE_FAUCET_URL` and, when it is set up, `VITE_UTXOS_PROJECT_ID` (sign-in
+with Google through UTXOS; until then the button does not show).
 
 **Static build** (any static host):
 
