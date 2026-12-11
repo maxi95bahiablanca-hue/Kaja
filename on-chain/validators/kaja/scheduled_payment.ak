@@ -1,0 +1,162 @@
+//// `scheduled_payment`: payments that make themselves on their date (rent,
+//// wages, a regular supplier), without anyone holding the shop's money.
+////
+//// The owner locks, at this script, the stablecoin for a number of equal
+//// installments, with a datum that fixes the beneficiary's exact address, the
+//// amount, the first due date and the period between installments. Once an
+//// installment is due, ANYONE may execute it: the transaction must pay the
+//// beneficiary exactly the amount, and put the rest back here with the next
+//// due date, or, after the last installment, give everything left back to
+//// the owner. So a service can execute payments on time, and it cannot send
+//// the money anywhere else. The owner can cancel at any time and take it all.
+////
+//// No parameters: one address for every shop's scheduled payments, each
+//// output governed by its own datum. Specified in `spec/kaja.md`.
+
+use aiken/collection/list
+use aiken/interval.{Finite}
+use cardano/address.{Address}
+use cardano/assets.{AssetName, PolicyId}
+use cardano/transaction.{InlineDatum, Output, OutputReference, Transaction}
+use contracts_library/authorization
+
+pub type Schedule {
+  /// Who cancels, and where whatever is left goes after the last installment.
+  owner: Address,
+  /// Who is paid: this exact address (payment and stake parts).
+  beneficiary: Address,
+  asset_policy: PolicyId,
+  asset_name: AssetName,
+  /// Each installment, in the asset's smallest unit; positive.
+  amount: Int,
+  /// When the next installment may be paid (POSIX ms).
+  due: Int,
+  /// Between installments (ms); positive when more than one is left.
+  every: Int,
+  /// Installments left, this one included; at least 1.
+  remaining: Int,
+}
+
+pub type Action {
+  /// Pay the installment that is due. Anyone may.
+  Execute
+  /// Take everything back. The owner only.
+  Cancel
+}
+
+validator scheduled_payment {
+  spend(
+    datum: Option<Schedule>,
+    action: Action,
+    own_ref: OutputReference,
+    self: Transaction,
+  ) {
+    expect Some(s) = datum
+    expect Some(own_input) = transaction.find_input(self.inputs, own_ref)
+    let own_address = own_input.output.address
+    when action is {
+      Cancel ->
+        authorization.is_authorized(
+          s.owner.payment_credential,
+          self.extra_signatories,
+          self.withdrawals,
+        )
+      Execute -> {
+        // One scheduled output per transaction: an installment paid to the
+        // beneficiary can never count for two schedules at once.
+        let own_inputs = list.count(
+          self.inputs,
+          fn(i) {
+            i.output.address.payment_credential == own_address.payment_credential
+          },
+        )
+        expect Finite(now) = self.validity_range.lower_bound.bound_type
+        let held = assets.quantity_of(
+          own_input.output.value,
+          s.asset_policy,
+          s.asset_name,
+        )
+        let paid = list.foldl(
+          self.outputs,
+          0,
+          fn(o, total) {
+            if o.address == s.beneficiary {
+              total + assets.quantity_of(o.value, s.asset_policy, s.asset_name)
+            } else {
+              total
+            }
+          },
+        )
+        and {
+          (own_inputs == 1)?,
+          (s.beneficiary != own_address)?,
+          (s.beneficiary != s.owner)?,
+          (s.amount > 0)?,
+          (s.remaining >= 1)?,
+          (now >= s.due)?,
+          (held >= s.amount)?,
+          (paid >= s.amount)?,
+          if s.remaining == 1 {
+            // The last installment: everything left goes back to the owner.
+            gives_back(self.outputs, s.owner, own_input.output, s)
+          } else {
+            continues(self.outputs, own_address, own_input.output, s)
+          }?,
+        }
+      }
+    }
+  }
+
+  else(_) {
+    fail
+  }
+}
+
+/// The rest stays here: one output at this address with at least the ADA
+/// and the rest of the asset, and the same datum but for the next due date
+/// and one installment less.
+fn continues(
+  outputs: List<Output>,
+  own_address: Address,
+  input: Output,
+  s: Schedule,
+) -> Bool {
+  expect [next] = list.filter(outputs, fn(o) { o.address == own_address })
+  expect InlineDatum(raw) = next.datum
+  expect after: Schedule = raw
+  and {
+    (s.every > 0)?,
+    (after == Schedule { ..s, due: s.due + s.every, remaining: s.remaining - 1 })?,
+    (assets.lovelace_of(next.value) >= assets.lovelace_of(input.value))?,
+    (assets.quantity_of(next.value, s.asset_policy, s.asset_name) >= assets.quantity_of(
+      input.value,
+      s.asset_policy,
+      s.asset_name,
+    ) - s.amount)?,
+  }
+}
+
+/// After the last installment, the owner's exact address gets back at least
+/// the ADA and the rest of the asset.
+fn gives_back(
+  outputs: List<Output>,
+  owner: Address,
+  input: Output,
+  s: Schedule,
+) -> Bool {
+  let to_owner = list.filter(outputs, fn(o) { o.address == owner })
+  let lovelace = list.foldl(
+    to_owner,
+    0,
+    fn(o, t) { t + assets.lovelace_of(o.value) },
+  )
+  let rest = list.foldl(
+    to_owner,
+    0,
+    fn(o, t) { t + assets.quantity_of(o.value, s.asset_policy, s.asset_name) },
+  )
+  and {
+    (lovelace >= assets.lovelace_of(input.value))?,
+    (rest >= assets.quantity_of(input.value, s.asset_policy, s.asset_name) - s.amount)?,
+  }
+}

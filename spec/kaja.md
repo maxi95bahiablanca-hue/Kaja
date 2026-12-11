@@ -74,6 +74,7 @@ service, and reuses everything else:
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**, installed in every pocket |
 | **The subscription**: `subscription` (on the safe), `subscription_gate` and `deposit_from_safe` (on every pocket) | Kaja, `on-chain/validators/kaja/`, shared code in `on-chain/lib/kaja/billing.ak` | **Implemented and tested**, installed in every safe and pocket |
+| **`scheduled_payment`** (payments that make themselves on their date) | Kaja, `on-chain/validators/kaja/scheduled_payment.ak` | **Implemented and tested**; executed on preprod by the faucet's executor |
 | **R4 `tusd`, `tars`** (test dollar and test peso) | Kaja, `on-chain/validators/kaja/tusd.ak`, `tars.ak` | **Minting policies implemented and tested** |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
 | **Off-chain: launch the prices; create the safe (with its subscription) and a pocket with all its rules; deposit into the safe; top up a pocket from the safe (paying any lot it crosses, and the base when due); pay the subscription ahead; pay from a pocket; pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet**, the subscription with a "month" of four minutes |
@@ -550,6 +551,40 @@ the shop installed, so no Settings value can exceed them.
 end-to-end test uses a four-minute month, a one-minute grace and a 100 tUSD
 step, so it shows a crossing, a lapse and the reactivation.
 
+### 7.8 `scheduled_payment` (implemented)
+
+`on-chain/validators/kaja/scheduled_payment.ak`. No parameters: one address
+for every shop's scheduled payments, each output governed by its own datum.
+
+| | |
+|---|---|
+| **Datum** | `Schedule { owner, beneficiary, asset_policy, asset_name, amount, due, every, remaining }`: who cancels and gets the rest back (an address), who is paid (an exact address), the asset, each installment, the next due date (POSIX ms), the period between installments, and how many are left. |
+| **Redeemers** | `Execute` (anyone) and `Cancel` (the owner). |
+
+**Execute.** Anyone may, so a service can pay on time; the rule decides where
+the money goes. All of:
+
+1. This is the only input from this script in the transaction (a payment to
+   the beneficiary cannot count for two schedules).
+2. The beneficiary is neither this script nor the owner.
+3. `amount > 0`, `remaining >= 1`, and the transaction's lower validity bound
+   is at or after `due`.
+4. The script output held at least `amount` of the asset, and the outputs at
+   exactly `beneficiary` receive at least `amount`.
+5. With more than one installment left: exactly one output at this script,
+   with at least the input's ADA and the rest of the asset, and the same datum
+   but `due + every` and `remaining - 1` (`every > 0`).
+6. With the last installment: the outputs at exactly `owner` receive at least
+   the input's ADA and whatever asset is left.
+
+**Cancel.** The owner's approval (a key signs, or a script is invoked).
+
+**Where the money comes from.** The owner sets a schedule up with a spend of
+the safe that moves every installment to the script at once; the
+subscription counts it like any loading into a script. The executor (the
+faucet's service, `faucet/server.mjs`) looks every minute for installments
+that are due and executes them, paying only the network fee.
+
 ## 8. Transactions
 
 Builders exist (`off-chain/src/kaja/`) for every action below except
@@ -685,6 +720,11 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   from the UTxO carrying the Settings NFT fixed in its parameters.
 - **K11. Reference scripts stay the owner's.** An output of `script_store`
   is spent only with the approval of the owner its datum names.
+- **K13. A scheduled payment goes only where it was set.** Before its date no
+  installment can be paid; when it is paid, the beneficiary's exact address
+  gets the amount and everything else stays at the script for the next one,
+  or goes back to the owner after the last; only the owner cancels, and then
+  takes everything.
 - **K12. The subscription is exact and bounded.** Every spend of the safe
   counts exactly what it loads into pockets in its volume period, pays the
   protocol exactly the base for the months it extends "paid until" by and
@@ -740,6 +780,10 @@ have no tests yet.
 | K12, the gate | `subscription_gate` | `gate_lets_a_manager_pay_while_paid`, `gate_lets_a_manager_pay_on_the_last_instant_of_grace`, `gate_stops_a_manager_one_ms_after_grace`, `gate_rejects_an_open_validity_range`, `gate_lets_the_owner_pay_when_lapsed`, `gate_lets_a_script_owner_that_was_invoked_pay_when_lapsed`, `gate_publish_accepts_the_marker`, `gate_publish_rejects_a_negative_grace`, `gate_publish_rejects_another_marker` |
 | K5, K10 | `subscription_gate` | `gate_rejects_a_rewritten_marker`, `gate_rejects_a_payment_without_the_safe`, `gate_ignores_a_decoy_safe_without_the_nft`, `gate_ignores_the_nft_at_another_address` |
 | K12, loading only from the safe | `deposit_from_safe` | `deposit_accepts_a_top_up_from_the_safe`, `deposit_rejects_tusd_from_outside_the_safe`, `deposit_rejects_a_transfer_from_another_pocket`, `deposit_rejects_a_transfer_from_another_pocket_beside_a_decoy_safe`, `deposit_rejects_a_safe_giving_one_unit_less`, `deposit_rejects_a_safe_covering_only_one_of_two_pockets`, `deposit_accepts_ada_alone_without_the_safe`, `deposit_rejects_a_decoy_safe`, `deposit_rejects_a_rewritten_marker` |
+| K13, executing | `scheduled_payment` | `execute_pays_a_due_installment_and_keeps_the_rest`, `execute_accepts_a_late_installment`, `execute_rejects_an_installment_before_it_is_due`, `execute_rejects_an_open_lower_bound`, `execute_rejects_paying_one_unit_less`, `execute_rejects_paying_another_address`, `execute_rejects_keeping_part_of_the_rest`, `execute_rejects_taking_ada_from_the_rest`, `execute_rejects_a_wrong_next_date`, `execute_rejects_keeping_the_count`, `execute_rejects_a_new_beneficiary`, `execute_rejects_splitting_the_rest`, `execute_rejects_two_schedules_at_once` |
+| K13, the last installment | `scheduled_payment` | `execute_gives_the_rest_back_after_the_last_installment`, `execute_rejects_keeping_the_deposit_after_the_last`, `execute_rejects_keeping_leftover_tokens_after_the_last` |
+| K13, the schedule | `scheduled_payment` | `execute_rejects_an_amount_of_zero`, `execute_rejects_paying_more_than_is_held`, `execute_rejects_a_period_of_zero`, `execute_rejects_no_installment_left`, `execute_rejects_the_owner_as_beneficiary`, `execute_rejects_this_script_as_beneficiary`, `spend_rejects_an_output_without_a_datum` |
+| K13, cancelling | `scheduled_payment` | `cancel_by_the_owner_takes_everything`, `cancel_rejects_anyone_else`, `cancel_by_a_script_owner_that_was_invoked` |
 | R4, the test tokens | `tusd` (and the same tests for `tars`) | `mint_accepts_an_amount_within_the_maximum`, `mint_accepts_exactly_the_maximum`, `mint_rejects_one_unit_above_the_maximum`, `mint_accepts_a_burn_of_any_size`, `mint_rejects_another_asset_name`, `mint_rejects_a_second_asset_name_next_to_the_right_one`, `mint_ignores_what_other_policies_mint`, `prop_mint_is_approved_iff_within_the_maximum` |
 | K11 | `script_store` | `spend_accepts_the_owner_signature`, `spend_rejects_another_signature`, `spend_rejects_an_output_without_a_datum`, `spend_accepts_a_script_owner_that_was_invoked`, `spend_rejects_a_script_owner_that_was_not_invoked` |
 | K2, K3, K4, K8, K11, K12 on a real ledger | all, through the smart wallet | `off-chain/src/kaja/shop.integration.test.ts` (devnet). A shop: a top-up from the safe in one transaction, free in the first month; a payment within the cap is accepted and counted; one beyond the cap is refused by the cap's script; one to an unlisted address by the suppliers' script; while a pause is proposed, and while it is in force with only a release proposed, by the brake's; the owner edits the list and pays past the cap; the owner closes the pocket, takes what is left, and takes back the reference scripts' ADA. The subscription, with a four-minute month: a top-up that crosses a step pays it in the same transaction; a deposit into the pocket from outside the safe is refused by `deposit_from_safe`; after the grace period the manager is refused by the gate; the owner's next top-up pays the base and the manager pays again; two months paid ahead |
@@ -765,6 +809,7 @@ the tests named for it do not notice, fails the check.
 | `billing` (shared code) | 6 | 6 |
 | `subscription_gate` | 8 | 8 |
 | `deposit_from_safe` | 6 | 6 |
+| `scheduled_payment` | 18 | 18 |
 | `script_store` | 3 | 3 |
 
 The mutants cover each condition of each handler: the parameter and initial
@@ -851,6 +896,11 @@ vulnerability catalogue.
   period, a manager's payment is refused; the gate reads "paid until" only
   from the safe's NFT-bearing UTxO at its address, so a look-alike claiming a
   paid subscription is ignored.
+- **Redirecting a scheduled payment** (`double-satisfaction`, `time-handling`;
+  K13). An executor cannot pay early, pay less, pay another address (the same
+  key under another stake key included), keep part of the rest or of its ADA,
+  change the schedule, split the rest, or make one payment serve two
+  schedules; only the owner cancels.
 - **Faking the passage of time** (`time-handling`; K4). The end of a hold is
   proved only by the transaction's lower validity bound, which the ledger does
   not accept from the future. An upper bound proves nothing.

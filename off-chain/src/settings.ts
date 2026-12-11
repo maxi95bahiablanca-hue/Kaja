@@ -207,17 +207,29 @@ export async function launchSettings(
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
   const seed = utxos[0];
   if (seed === undefined) throw new Error("No UTxOs found in wallet");
+  const { parts, deployment } = launchSettingsParts(input, toMeshUtxo(seed), changeAddress);
+  const built = await builder.build(parts, { payer: input.wallet });
+  return { built, deployment };
+}
 
-  const authKeyHash = paymentKeyHash(changeAddress);
+/**
+ * The parts that launch a pause flag from `seed`, to join with other parts in
+ * one transaction. `ownerAddress` is the building wallet's change address.
+ */
+export function launchSettingsParts(
+  input: Pick<SettingsInput, "network"> & { applyDelay?: number; paused?: boolean },
+  seed: ReturnType<typeof toMeshUtxo>,
+  ownerAddress: string,
+) {
+  const authKeyHash = paymentKeyHash(ownerAddress);
   const deployment: SettingsDeployment = {
-    seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex },
+    seedUtxo: { txHash: seed.input.txHash, outputIndex: seed.input.outputIndex },
     authKeyHash,
     applyDelay: input.applyDelay ?? 0,
   };
-
   const parts = launchParts({
     script: settingsScriptFor(deployment),
-    seedUtxo: toMeshUtxo(seed),
+    seedUtxo: seed,
     datum: {
       current: protocolSettingsData(input.paused ?? false),
       next: null,
@@ -226,9 +238,9 @@ export async function launchSettings(
     applyAuth: { kind: "key", hash: authKeyHash },
     networkId: networkConfig(input.network).networkId === 1 ? 1 : 0,
   });
-  const built = await builder.build(parts, { payer: input.wallet });
-  return { built, deployment };
+  return { parts, deployment };
 }
+
 
 /** A launched Settings instance: read it, propose a change, apply it. */
 export class ProtocolSettings {

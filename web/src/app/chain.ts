@@ -7,6 +7,7 @@ import {
   KoiosProvider,
   MeshWallet,
   output,
+  toMeshUtxo,
   TxBuilder,
   type TxWallet,
   type UTxO,
@@ -14,8 +15,16 @@ import {
 import {
   awaitReferenceScripts,
   awaitTx,
+  batches,
+  launchSettingsParts,
+  publishParts,
+  unpublished,
   blockfrostProvider,
+  cancelSchedule,
   closeWallet,
+  createSchedule,
+  findSchedules,
+  type Schedule,
   createWallet,
   DAY_UTC_MINUS_3,
   depositToWallet,
@@ -126,8 +135,7 @@ export async function browserKeyAddress(key: string, accountIndex = 0): Promise<
 const sum = (utxos: UTxO[], unit: string) =>
   utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === unit).reduce((t, a) => t + BigInt(a.quantity), 0n);
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** "Now" for a validity range: a little behind the local clock, never ahead of the chain. */
-const now = () => Date.now() - 30_000;
+/** The local clock can run ahead of the chain: validity ranges start from the chain's latest block. */
 
 /** Where an operation is: the app shows one row per operation and updates it. */
 export type Step = (phase: "signing" | "waiting" | "done", tx?: string) => void;
@@ -291,14 +299,16 @@ export class KajaApp {
     }
   }
 
-  private async build(plan: WalletPlan, step: Step) {
+  private async build(plan: WalletPlan, step: Step, initialDeposit = 0n) {
     if (await findWalletUtxo(this.provider, plan, NETWORK)) return;
     const input = this.input();
     for (let built = await publishWalletScripts(input, plan); built; built = await publishWalletScripts(input, plan)) {
       await this.send(built, step);
     }
     await awaitReferenceScripts(this.provider, NETWORK, walletScripts(plan), plan.ownerKeyHash);
-    await this.retry(async () => this.send(await createWallet(input, plan, { now: now() }), step));
+    await this.retry(async () =>
+      this.send(await createWallet(input, plan, { now: await this.tipTime(), ...(initialDeposit > 0n ? { initialDeposit } : {}) }), step),
+    );
   }
 
   /**
@@ -306,7 +316,7 @@ export class KajaApp {
    * subscription's first month free. Several transactions; an interrupted
    * opening continues where it stopped.
    */
-  async openShop(name: string, step: Step): Promise<AppShop> {
+  async openShop(name: string, step: Step, onStage: (stage: number) => void = () => {}): Promise<AppShop> {
     type Draft = Partial<AppShop>;
     let draft: Draft = {};
     try {
@@ -323,26 +333,63 @@ export class KajaApp {
     };
     if (draft.safe && draft.safe.ownerKeyHash !== this.keyHash) draft = {};
     if (draft.safe && !(await findWalletUtxo(this.provider, draft.safe, NETWORK)) && !(await this.seedLeft(draft.safe))) delete draft.safe;
+    const prices = pricesOf(await this.priceUtxo());
+    const planIt = () => planSafe(this.input(), { floorApplyDelay: 60_000, subscription: subscriptionTermsOf(deployment, "USD", prices) });
+    onStage(2);
+
+    // The fast way, for a wallet the faucet just funded: the brake and the
+    // safe's scripts go out in two transactions at the same time, from
+    // separate coins, and the safe is created with its first dollars in it.
+    if (!draft.pause && !draft.safe) {
+      const utxos = await this.utxos();
+      const key = (u: UTxO) => `${u.input.txHash}#${u.input.outputIndex}`;
+      const adaOnly = (u: UTxO) => u.output.amount.every((a) => a.unit === "lovelace");
+      const lovelace = (u: UTxO) => BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
+      const safe = await planIt();
+      const seed = `${safe.seedUtxo.txHash}#${safe.seedUtxo.outputIndex}`;
+      const small = utxos.filter((u) => adaOnly(u) && key(u) !== seed && lovelace(u) >= 15_000_000n && lovelace(u) <= 50_000_000n);
+      if (small.length >= 2) {
+        draft.safe = safe;
+        save();
+        const forBrake = new Set(small.slice(0, 2).map(key));
+        const pending = batches(await unpublished(this.provider, NETWORK, walletScripts(safe), this.keyHash));
+        const { parts: brakeParts, deployment: pauseDeployment } = launchSettingsParts({ network: NETWORK, applyDelay: 0 }, toMeshUtxo(small[0]!), this.address);
+        const builtA = pending[0]
+          ? await new TxBuilder({ network: NETWORK, provider: this.provider }).build(publishParts(pending[0], this.keyHash, NETWORK), {
+              payer: this.wallet,
+              canSelect: (u) => `${u.txHash}#${u.outputIndex}` !== seed && !forBrake.has(`${u.txHash}#${u.outputIndex}`),
+            })
+          : null;
+        const builtB = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+          [brakeParts, pending[1] ? publishParts(pending[1], this.keyHash, NETWORK) : false],
+          { payer: this.wallet, canSelect: (u) => forBrake.has(`${u.txHash}#${u.outputIndex}`) },
+        );
+        draft.pause = pauseDeployment;
+        save();
+        await Promise.all([builtA ? this.send(builtA, step) : null, this.send(builtB, step)]);
+      }
+    }
     if (!draft.pause) {
       const flag = await launchSettings({ provider: this.provider, network: NETWORK, wallet: this.wallet, applyDelay: 0 });
       await this.send(flag.built, step);
       draft.pause = flag.deployment;
       save();
     }
-    const prices = pricesOf(await this.priceUtxo());
-    draft.safe ??= await this.fresh(
-      () => planSafe(this.input(), { floorApplyDelay: 60_000, subscription: subscriptionTermsOf(deployment, "USD", prices) }),
-      step,
-    );
+    draft.safe ??= await this.fresh(planIt, step);
     save();
-    await this.build(draft.safe, step);
+    onStage(3);
+    // The safe starts with the test dollars the wallet holds (up to 1,000).
+    const usd = (await this.balances()).usd;
+    await this.build(draft.safe, step, usd > 1_000n * USD ? 1_000n * USD : usd);
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch {
       // Nothing to clean.
     }
+    onStage(4);
     return { version: 3, network: NETWORK, name, safe: draft.safe, pause: draft.pause, managers: [] };
   }
+
 
   /** Give a manager a pocket: a daily budget and the suppliers they may pay. */
   async addManager(shop: AppShop, m: { name: string; managerAddress: string; cap: bigint; suppliers: string[] }, step: Step): Promise<ManagerEntry> {
@@ -387,14 +434,14 @@ export class KajaApp {
   /** Pay anyone from the safe, with an optional note on the payment. */
   async payFromSafe(shop: AppShop, to: string, amount: bigint, note: string, step: Step): Promise<string> {
     const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(() => payFromSafe(this.input(), shop.safe, { to, amount, now: now(), priceUtxo, note }));
+    const { built } = await this.retry(async () => payFromSafe(this.input(), shop.safe, { to, amount, now: await this.tipTime(), priceUtxo, note }));
     return this.send(built, step);
   }
 
   /** Move money from the safe into a manager's pocket; pays the subscription if anything is due. */
   async topUp(shop: AppShop, i: number, amount: bigint, step: Step): Promise<string> {
     const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(() => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: now(), priceUtxo }));
+    const { built } = await this.retry(async () => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: await this.tipTime(), priceUtxo }));
     return this.send(built, step);
   }
 
@@ -405,7 +452,7 @@ export class KajaApp {
       findSettingsUtxo(this.provider, settingsRefFor(shop.pause, 0)),
     ]);
     if (!safeUtxo || !pauseSettingsUtxo) throw new Error("The safe or the brake could not be read from the chain");
-    const built = await payFromPocket(this.input(), shop.managers[i].pocket, { to, amount, now: now(), pauseSettingsUtxo, safeUtxo, note });
+    const built = await payFromPocket(this.input(), shop.managers[i].pocket, { to, amount, now: await this.tipTime(), pauseSettingsUtxo, safeUtxo, note });
     return this.send(built, step);
   }
 
@@ -419,7 +466,7 @@ export class KajaApp {
   /** Pay the subscription months ahead. */
   async payAhead(shop: AppShop, months: number, step: Step): Promise<string> {
     const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(() => paySubscription(this.input(), shop.safe, { now: now(), priceUtxo, periods: months }));
+    const { built } = await this.retry(async () => paySubscription(this.input(), shop.safe, { now: await this.tipTime(), priceUtxo, periods: months }));
     return this.send(built, step);
   }
 
@@ -441,7 +488,7 @@ export class KajaApp {
     } catch {
       // Fall back to the local clock, well behind.
     }
-    return Date.now() - 60_000;
+    return Date.now() - 90_000;
   }
 
   /**
@@ -487,6 +534,30 @@ export class KajaApp {
     for (let n = 0; n < 40 && (await findWalletUtxo(this.provider, pocket, NETWORK)); n++) await pause(3_000);
     const reclaim = await reclaimReferenceScripts(this.input(), pocket);
     if (reclaim) await this.send(reclaim, step);
+  }
+
+  // ------------------------------------------------------------ the schedule
+
+  /** The owner's scheduled payments, soonest first. */
+  async schedules(): Promise<{ utxo: UTxO; schedule: Schedule }[]> {
+    const mine = await findSchedules(this.provider, NETWORK, this.address);
+    return mine.sort((a, b) => a.schedule.due - b.schedule.due);
+  }
+
+  /** Set up a payment that makes itself: `count` installments, from the safe. */
+  async schedulePayment(
+    shop: AppShop,
+    p: { beneficiary: string; amount: bigint; firstDue: number; every: number; count: number; note: string },
+    step: Step,
+  ): Promise<string> {
+    const priceUtxo = await this.priceUtxo();
+    const { built } = await this.retry(async () => createSchedule(this.input(), shop.safe, { ...p, now: await this.tipTime(), priceUtxo }));
+    return this.send(built, step);
+  }
+
+  /** Cancel a scheduled payment: what is left of it comes back to the owner's wallet. */
+  async cancelScheduled(utxo: UTxO, step: Step): Promise<string> {
+    return this.send(await cancelSchedule(this.input(), utxo), step);
   }
 
   // ------------------------------------------------------------ reading

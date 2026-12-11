@@ -39,7 +39,7 @@ export type ManagerView = {
   contacts: { name: string; address: string }[];
 };
 
-export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet" | "request";
+export type ActivityKind = "open" | "load" | "pay" | "topup" | "manager" | "brake" | "subscription" | "close" | "suppliers" | "faucet" | "request" | "schedule" | "unschedule";
 
 /** One operation, one row: its state changes in place. */
 export type Activity = {

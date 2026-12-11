@@ -8,7 +8,7 @@ built with `VITE_FAUCET_URL`; without it, the trial asks for a browser wallet
 as before.
 
 ```
-POST /grifo         {"address": "addr_test1..."}  ->  {"txHash": "...", "amountAda": 500}
+POST /grifo         {"address": "addr_test1..."}  ->  {"txHash": "...", "amountAda": 500, "usd": "1000000000"}
 GET  /grifo/health                                ->  {"ok": true, "balanceAda": 1234, "amountAda": 500}
 ```
 
@@ -40,6 +40,17 @@ reads are cached for 5 seconds (an hour for scripts), and each visitor gets
 1,200 requests a minute that reach the provider (cached answers do not count). Without the key the pass-through is off (404) and the
 faucet itself reads the chain through Koios. The web uses it when built with
 `VITE_CHAIN_URL=/grifo/chain`.
+
+Each payment is one transaction: 500 tADA (one large coin, two of 20 and
+one of 10, so the app's first transactions can go out at the same time) and
+1,000 test dollars minted from the open tUSD policy (`FAUCET_USD`). The
+visitor gets the answer as soon as it is sent.
+
+It is also the **executor of scheduled payments** (`KEEPER=on`, the default
+when the chain key is set): every minute it executes each installment that is
+due at `scheduled_payment`, paying only the network fee; the script lets the
+money reach the beneficiary and nowhere else. It uses the off-chain library
+(`kaja-off-chain`, linked from `../off-chain`, so run `just build` first).
 
 ## What it refuses
 

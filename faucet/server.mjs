@@ -13,7 +13,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { BlockfrostProvider, KoiosProvider, MeshWallet, output, TxBuilder } from "@meshsdk/core";
+import { BlockfrostProvider, KoiosProvider, mConStr0, MeshWallet, mint, output, TxBuilder } from "@meshsdk/core";
 
 import { Board, BoardError } from "./board.mjs";
 import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
@@ -24,6 +24,8 @@ const PORT = Number(env("FAUCET_PORT", "3071"));
 const HOST = env("FAUCET_HOST", "127.0.0.1");
 const AMOUNT_ADA = BigInt(env("FAUCET_AMOUNT_ADA", "500"));
 const MIN_BALANCE_ADA = BigInt(env("FAUCET_MIN_BALANCE_ADA", "200"));
+/** Test dollars minted for each visitor (6 decimals; the tUSD policy allows up to 1,000 a transaction). */
+const USD_AMOUNT = BigInt(env("FAUCET_USD", "1000")) * 1_000_000n;
 const WALLET_FILE = env("FAUCET_WALLET_FILE", "");
 /** Only for a local web dev server on another origin; behind Caddy the web is same-origin. */
 const ALLOW_ORIGIN = env("FAUCET_ALLOW_ORIGIN", "");
@@ -91,23 +93,35 @@ function pay(address) {
   const job = queue.then(async () => {
     if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA) * ADA) throw Object.assign(new Error("the faucet is low on test ADA; try again later"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
-    // Two outputs: one for the visitor's transactions and one to spare as collateral.
+    // Everything a new business needs, in one transaction: its test ADA, split
+    // so that its first transactions can go out at the same time (two coins
+    // of 20 for the wallet seeds and the brake, one of 10 for collateral), and
+    // test dollars from the open tUSD faucet policy.
+    const { TUSD_ASSET_NAME, tusdAsset, tusdScript, unitOf } = await import("kaja-off-chain");
     const built = await builder.build(
       [
-        output({ address, value: { lovelace: (AMOUNT_ADA - 10n) * ADA } }),
+        output({ address, value: { lovelace: (AMOUNT_ADA - 50n) * ADA, [unitOf(tusdAsset())]: USD_AMOUNT } }),
+        output({ address, value: { lovelace: 20n * ADA } }),
+        output({ address, value: { lovelace: 20n * ADA } }),
         output({ address, value: { lovelace: 10n * ADA } }),
+        USD_AMOUNT > 0n && mint.plutus({ script: tusdScript(), redeemer: { data: mConStr0([]) }, assets: { [TUSD_ASSET_NAME]: USD_AMOUNT } }),
       ],
       { payer: wallet },
     );
     await built.sign();
     await built.submit();
-    for (let i = 0; i < 60; i++) {
-      if ((await provider.fetchUTxOs(built.txHash).catch(() => [])).length > 0) break;
-      await wait(3000);
-    }
     return built.txHash;
   });
-  queue = job.catch(() => {});
+  // The visitor gets the answer as soon as the payment is sent; the next
+  // payment waits until the chain shows this one (it spends its change).
+  queue = job
+    .then(async (txHash) => {
+      for (let i = 0; i < 60; i++) {
+        if ((await provider.fetchUTxOs(txHash).catch(() => [])).length > 0) break;
+        await wait(3000);
+      }
+    })
+    .catch(() => {});
   return job;
 }
 
@@ -161,7 +175,7 @@ async function passThrough(req, res, path, search, origin) {
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
   if (req.method === "GET" && upstream.status === 200) chainCache.set(url, { status: 200, type, body }, ttl);
-  if (upstream.status >= 400 && upstream.status !== 404) console.error(`${new Date().toISOString()} chain ${req.method} ${path.slice(0, 60)} -> ${upstream.status} ${body.toString("utf-8").slice(0, 200)}`);
+  if (upstream.status >= 400 && upstream.status !== 404) console.error(`${new Date().toISOString()} chain ${req.method} ${path.slice(0, 60)} -> ${upstream.status} ${body.toString("utf-8").slice(0, 1500)}`);
   return reply(res, upstream.status, type, body);
 }
 
@@ -225,7 +239,7 @@ const server = createServer(async (req, res) => {
     limits.record(ip, address);
     const txHash = await pay(address);
     console.log(`${new Date().toISOString()} paid ${AMOUNT_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
-    return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA) }, origin);
+    return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA), usd: String(USD_AMOUNT) }, origin);
   } catch (error) {
     if (error instanceof BoardError) return send(res, error.status, { error: error.message }, origin);
     console.error(`${new Date().toISOString()} ${String(error?.message ?? error).slice(0, 300)}`);
@@ -233,4 +247,39 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => console.log(`Kaja faucet on http://${HOST}:${PORT} (preprod), paying from ${faucetAddress}`));
+// The executor of scheduled payments: every minute, each installment that is
+// due is executed, paid from this wallet's ADA for the network fee only. The
+// script lets the money reach the beneficiary and nowhere else.
+const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
+async function keep() {
+  const { executeSchedule, findSchedules } = await import("kaja-off-chain");
+  const tip = await tipTime();
+  const due = (await findSchedules(provider, "preprod")).filter((x) => x.schedule.due <= tip);
+  for (const { utxo, schedule } of due.slice(0, 10)) {
+    const job = queue.then(async () => {
+      const built = await executeSchedule({ provider, network: "preprod", wallet }, utxo, await tipTime());
+      await built.sign();
+      await built.submit();
+      for (let i = 0; i < 40; i++) {
+        if ((await provider.fetchUTxOs(built.txHash).catch(() => [])).length > 0) break;
+        await wait(3000);
+      }
+      console.log(`${new Date().toISOString()} executed an installment of ${schedule.amount} to ${schedule.beneficiary.slice(0, 20)}… in ${built.txHash}`);
+    });
+    queue = job.catch(() => {});
+    await job.catch((error) => console.error(`${new Date().toISOString()} keeper: ${String(error?.message ?? error).slice(0, 200)}`));
+  }
+}
+async function tipTime() {
+  if (CHAIN_KEY) return Number((await provider.get("blocks/latest")).time) * 1000;
+  const tip = await provider.get("tip");
+  return Number((Array.isArray(tip) ? tip[0] : tip).block_time) * 1000;
+}
+if (KEEPER) {
+  const tick = () => keep().catch((error) => console.error(`${new Date().toISOString()} keeper: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(tick, 60_000));
+  setTimeout(tick, 10_000);
+}
+
+server.listen(PORT, HOST, () =>
+  console.log(`Kaja faucet on http://${HOST}:${PORT} (preprod), paying from ${faucetAddress}${KEEPER ? "; executing scheduled payments" : ""}`),
+);

@@ -4,12 +4,15 @@
   "private": true,
   "description": "Test-ADA faucet on preprod for Kaja's try-without-a-wallet mode",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test limits.test.mjs board.test.mjs chain.test.mjs"
   },
   "dependencies": {
-    "@meshsdk/core": "2.0.1"
+    "@meshsdk/core": "2.0.1",
+    "kaja-off-chain": "file:../off-chain"
   }
 }

@@ -26,6 +26,7 @@ Only what is built and tested is listed as done.
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); installed in every pocket |
 | The subscription: 10 USD a month per safe, the first month free, +5 USD for every 6,000 USD the safe loads into pockets in the month, collected by the top-up that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, `subscription_gate` and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
+| Scheduled payments (`scheduled_payment`): rent, wages, regular suppliers paid on their date; anyone may execute an installment once it is due and it can only reach the beneficiary; the owner cancels | Done and tested, with mutants; executed on preprod by the faucet's executor: [`on-chain/validators/kaja/scheduled_payment.ak`](on-chain/validators/kaja/scheduled_payment.ak), [spec §7.8](spec/kaja.md#78-scheduled_payment-implemented) |
 | Test tokens `tUSD` (dollar) and `tARS` (peso) for devnet and preprod (faucets, no value); a safe's currency is a parameter | Minting policies done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak), [`tars.ak`](on-chain/validators/kaja/tars.ak) |
 | Transactions: create the safe (with its subscription) and a pocket with all its rules, deposit, top up a pocket from the safe (paying the subscription when due), pay months ahead, pay a supplier, pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
 | Other transactions (scheduled payments, changing a manager or a rule) | Planned |
@@ -103,7 +104,17 @@ machine-translate them:
   available today, pays an approved supplier within it, and for anything
   else (over the day's budget, or someone not on the list) sends a request:
   the owner sees it on the panel and approves it, which pays it from the
-  manager's pocket with the owner's signature, or rejects it. Invitations and
+  manager's pocket with the owner's signature, or rejects it.
+- **Schedule.** Rent, wages, regular suppliers: the owner schedules a
+  payment (once, weekly or monthly, how many times) and the money is set
+  aside at `scheduled_payment`; the faucet's executor pays each installment
+  when it is due, and it can only reach the beneficiary.
+- **Entering is instant.** The panel shows at once; the safe is prepared in
+  the background with a progress card: test funds (ADA and test dollars in
+  one transaction from the faucet), then the brake and the safe's rules in
+  two transactions at the same time, then the safe, created with its first
+  dollars in it. Four transactions and about half a minute to two minutes,
+  instead of eight one after another. Invitations and
   requests go through a small board next to the faucet that keeps only public
   data ([`faucet/board.mjs`](faucet/board.mjs)).
 

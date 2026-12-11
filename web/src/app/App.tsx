@@ -44,6 +44,7 @@ type Sheet =
   | { kind: "wallets" }
   | { kind: "inviteLink"; invite: PendingInvite }
   | { kind: "approve"; request: PayRequest; i: number }
+  | { kind: "schedule" }
   | null;
 
 export type TrackFn = <R>(
@@ -265,11 +266,12 @@ export function App() {
     );
   if (!shop)
     return (
-      <Onboarding
+      <Preparing
         t={t}
+        lang={lang}
         kaja={kaja}
-        busy={busy}
         track={track}
+        activity={activity}
         onOpened={(s) => setShop(s)}
         toast={toast}
         setToast={setToast}
@@ -325,10 +327,16 @@ export function App() {
           </>
         )}
         {tab === "agenda" && (
-          <>
-            <h1 className="page-title" style={{ fontSize: 24, margin: "22px 4px 14px" }}>{t.agenda.title}</h1>
-            <div className="card empty" style={{ padding: 22 }}><Icon name="calendar" /><p className="lede" style={{ fontSize: 14, marginTop: 10 }}>{t.agenda.soon}</p></div>
-          </>
+          <Agenda
+            t={t}
+            lang={lang}
+            kaja={kaja}
+            shop={shop}
+            busy={busy}
+            activity={activity}
+            onAdd={() => setSheet({ kind: "schedule" })}
+            onCancel={(utxo, title) => void track({ kind: "unschedule", title, who: t.you }, (step) => kaja.cancelScheduled(utxo, step))}
+          />
         )}
         {tab === "more" && (
           <More
@@ -341,6 +349,7 @@ export function App() {
             setLang={setLang}
             onPayAhead={() => void track({ kind: "subscription", title: t.more.subscription, amount: -(status?.base ?? 0n) }, (step) => kaja.payAhead(shop, 1, step))}
             onOpenFile={(s) => setShop(s)}
+            onRename={(name) => setShop({ ...shop, name })}
             onSignOut={signOut}
           />
         )}
@@ -451,12 +460,129 @@ export function App() {
           }}
         />
       )}
+      {sheet?.kind === "schedule" && (
+        <ScheduleSheet t={t} lang={lang} shop={shop} status={status} busy={busy} onClose={() => setSheet(null)} onSchedule={(p) => {
+          setSheet(null);
+          if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.beneficiary)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.beneficiary }] });
+          void track({ kind: "schedule", title: p.name || `${p.beneficiary.slice(0, 14)}…`, amount: -(p.amount * BigInt(p.count)), note: p.note, who: t.you }, (step) =>
+            kaja.schedulePayment(shop, { beneficiary: p.beneficiary, amount: p.amount, firstDue: p.firstDue, every: p.every, count: p.count, note: p.note }, step),
+          );
+        }} />
+      )}
       {toast && <Toast text={toast} onClose={() => setToast(null)} />}
     </div>
   );
 }
 
 type T = (typeof TEXT)["es"];
+
+const DAY = 86_400_000;
+
+function Agenda(p: {
+  t: T;
+  lang: Lang;
+  kaja: KajaApp;
+  shop: AppShop;
+  busy: boolean;
+  activity: Activity[];
+  onAdd: () => void;
+  onCancel: (utxo: import("@meshsdk/core").UTxO, title: string) => void;
+}) {
+  const { t, lang, kaja, shop } = p;
+  type Item = Awaited<ReturnType<KajaApp["schedules"]>>[number];
+  const [items, setItems] = useState<Item[] | null>(null);
+  const changes = p.activity.filter((a) => a.kind === "schedule" || a.kind === "unschedule").map((a) => a.status).join();
+  useEffect(() => {
+    let live = true;
+    const load = () => void kaja.schedules().then((x) => live && setItems(x)).catch(() => live && setItems((v) => v ?? []));
+    load();
+    const id = setInterval(load, 30_000);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [kaja, changes]);
+  const nameOf = (a: string) => (shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…${a.slice(-6)}`;
+  return (
+    <>
+      <h1 className="page-title" style={{ fontSize: 24, margin: "22px 4px 8px" }}>{t.agenda.title}</h1>
+      <p className="lede" style={{ fontSize: 14.5, margin: "0 4px 16px" }}>{t.agenda.lede}</p>
+      <button className="btn accent" onClick={p.onAdd} disabled={p.busy}><Icon name="plus" />{t.agenda.add}</button>
+      <div className="section-h"><h2>{t.agenda.title}</h2></div>
+      <div className="card">
+        {items === null && <p className="empty"><Icon name="loader" className="spin" /></p>}
+        {items?.length === 0 && <p className="empty">{t.agenda.empty}</p>}
+        {items?.map(({ utxo, schedule }) => (
+          <div key={`${utxo.input.txHash}#${utxo.input.outputIndex}`} className="row">
+            <div className="ic"><Icon name="calendar" /></div>
+            <div className="meta">
+              <div className="t">{nameOf(schedule.beneficiary)}</div>
+              <div className="s">{t.agenda.next(when(schedule.due, lang))} · {t.agenda.left(schedule.remaining)}</div>
+            </div>
+            <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
+              <div className="amt">{money(schedule.amount, lang)}</div>
+              <button className="linkbtn" disabled={p.busy} onClick={() => p.onCancel(utxo, nameOf(schedule.beneficiary))}>{t.agenda.cancel}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ScheduleSheet(p: {
+  t: T;
+  lang: Lang;
+  shop: AppShop;
+  status: AppStatus | null;
+  busy: boolean;
+  onClose: () => void;
+  onSchedule: (x: { beneficiary: string; name: string; amount: bigint; firstDue: number; every: number; count: number; note: string; save: boolean }) => void;
+}) {
+  const { t, lang, shop, status } = p;
+  const contacts = shop.contacts ?? [];
+  const tomorrow = new Date(Date.now() + DAY);
+  const [name, setName] = useState("");
+  const [to, setTo] = useState("");
+  const [text, setText] = useState("");
+  const [date, setDate] = useState(tomorrow.toISOString().slice(0, 10));
+  const [repeat, setRepeat] = useState<"once" | "weekly" | "monthly">("monthly");
+  const [times, setTimes] = useState("12");
+  const [note, setNote] = useState("");
+  const amount = parseMoney(text, lang);
+  const count = repeat === "once" ? 1 : Math.max(1, Math.min(60, Number(times) || 1));
+  const total = amount ? amount * BigInt(count) : 0n;
+  // The first payment at 09:00, local time, on the chosen day.
+  const firstDue = new Date(`${date}T09:00:00`).getTime();
+  const every = repeat === "weekly" ? 7 * DAY : 30 * DAY;
+  const ok = amount && isTestAddress(to) && Number.isFinite(firstDue) && total <= (status?.safe ?? 0n);
+  return (
+    <SheetFrame title={t.agenda.add} onClose={p.onClose}>
+      {contacts.length > 0 && (
+        <div className="seg">
+          {contacts.map((c) => (
+            <button key={c.address} className={`chipbtn${to === c.address ? " on" : ""}`} onClick={() => { setTo(c.address); setName(c.name); }}>{c.name}</button>
+          ))}
+        </div>
+      )}
+      <label className="field"><span className="k">{t.pay.to}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.pay.toPh} maxLength={40} /></label>
+      <label className={`field${to && !isTestAddress(to) ? " bad" : ""}`}><span className="k">{t.pay.address}</span><input value={to} onChange={(e) => setTo(e.target.value.trim())} placeholder={t.pay.addressPh} spellCheck={false} autoCapitalize="off" /></label>
+      <AmountInput lang={lang} value={text} onChange={setText} />
+      <div className="seg" style={{ justifyContent: "center" }}>
+        {(["once", "weekly", "monthly"] as const).map((r) => (
+          <button key={r} className={`chipbtn${repeat === r ? " on" : ""}`} onClick={() => setRepeat(r)}>{t.agenda.repeats[r]}</button>
+        ))}
+      </div>
+      <label className="field"><span className="k">{t.agenda.first}</span><input type="date" value={date} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setDate(e.target.value)} /></label>
+      {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
+      <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
+      {amount ? <p className="hint">{t.agenda.total(money(total, lang))}</p> : null}
+      <button className="btn accent" disabled={p.busy || !ok} onClick={() => amount && p.onSchedule({ beneficiary: to, name: name.trim(), amount, firstDue, every, count, note: note.trim(), save: !contacts.some((c) => c.address === to) && name.trim().length > 0 })}>
+        {t.agenda.schedule(amount ? money(amount, lang) : "")}
+      </button>
+    </SheetFrame>
+  );
+}
 
 // ------------------------------------------------------------ entry
 
@@ -526,62 +652,121 @@ function Entry(p: {
 
 // ------------------------------------------------------------ onboarding
 
-function Onboarding(p: {
+const NAME_KEY = "kaja.app.name.v1";
+const readName = (owner: string) => {
+  try {
+    return localStorage.getItem(`${NAME_KEY}.${owner}`) ?? "";
+  } catch {
+    return "";
+  }
+};
+const writeName = (owner: string, name: string) => {
+  try {
+    localStorage.setItem(`${NAME_KEY}.${owner}`, name);
+  } catch {
+    // Kept for this visit only.
+  }
+};
+
+/**
+ * The panel, at once, while the business's safe is prepared on the chain in
+ * the background: test funds, then the brake and the safe's rules (at the
+ * same time), then the safe with its first dollars. The name is asked here,
+ * without blocking anything.
+ */
+function Preparing(p: {
   t: T;
+  lang: Lang;
   kaja: KajaApp;
-  busy: boolean;
-  track: <R>(row: { kind: ActivityKind; title: string; amount?: bigint }, task: (step: Step) => Promise<R>) => Promise<R | undefined>;
+  track: TrackFn;
+  activity: Activity[];
   onOpened: (s: AppShop) => void;
   toast: string | null;
   setToast: (s: string | null) => void;
   onSignOut: () => void;
 }) {
   const { t, kaja } = p;
-  const [name, setName] = useState("");
-  const [phase, setPhase] = useState<"form" | "funding" | "opening">("form");
-  const open = async () => {
+  const [stage, setStage] = useState(1);
+  const [failed, setFailed] = useState(false);
+  const [name, setName] = useState(() => readName(kaja.keyHash));
+  const [editing, setEditing] = useState(() => !readName(kaja.keyHash));
+  const started = useRef(false);
+  const total = 3;
+
+  const run = useCallback(async () => {
+    setFailed(false);
     if (FAUCET_URL) {
-      setPhase("funding");
-      await p.track({ kind: "faucet", title: t.kinds.faucet }, (step) => kaja.fundFromFaucet(FAUCET_URL, START_ADA, step));
+      setStage(1);
+      const ok = await p.track({ kind: "faucet", title: t.kinds.faucet }, (step) => kaja.fundFromFaucet(FAUCET_URL, START_ADA, step));
+      if (ok === undefined && (await kaja.balances()).ada < 100_000_000n) {
+        setFailed(true);
+        return;
+      }
     }
-    setPhase("opening");
-    const shop = await p.track({ kind: "open", title: name.trim() || t.onboarding.namePh }, (step) => kaja.openShop(name.trim() || t.onboarding.namePh, step));
+    const shop = await p.track({ kind: "open", title: t.onboarding.opened }, (step) =>
+      kaja.openShop(readName(kaja.keyHash) || t.onboarding.defaultName, step, (n) => setStage(n)),
+    );
     if (!shop) {
-      setPhase("form");
+      setFailed(true);
       return;
     }
-    p.onOpened(shop);
-    // A new business starts with test dollars in its safe.
-    void p.track({ kind: "load", title: t.load.title, amount: 1_000n * USD }, (step) => kaja.load(shop, 1_000n * USD, step));
-  };
+    p.onOpened({ ...shop, name: readName(kaja.keyHash) || t.onboarding.defaultName });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kaja]);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void run();
+  }, [run]);
+
+  const soon = () => p.setToast(t.onboarding.soon);
+  const shown = Math.min(stage, total);
   return (
     <div className="app">
-      <div className="entry">
-        <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 16 }}>
-          <button className="btn ghost sm" style={{ width: "auto" }} onClick={p.onSignOut}><Icon name="logout" small />{t.more.signOut}</button>
-        </div>
-        <div className="mark"><i /></div>
-        {phase === "form" ? (
-          <>
-            <h1>{t.onboarding.title}</h1>
-            <p className="lede">{t.onboarding.lede}</p>
-            <div className="stack">
-              <label className="field">
-                <span className="k">{t.onboarding.name}</span>
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.onboarding.namePh} maxLength={40} autoFocus />
-              </label>
-              <button className="btn accent" disabled={p.busy} onClick={() => void open()}>{t.onboarding.open}</button>
-              <p className="legal">{t.entry.testnet}</p>
+      <header className="top">
+        <div className="brand"><div className="logo"><i /></div><span className="name">{name || t.onboarding.defaultName}</span></div>
+        <button className="avatar" onClick={p.onSignOut} aria-label={t.more.signOut} title={t.more.signOut}><Icon name="logout" small /></button>
+      </header>
+      <div className="testnet"><span className="dot" />{t.testnet}</div>
+      <main className="content">
+        <div className={`card prep${failed ? " failed" : ""}`} role="status" aria-live="polite">
+          <div className="prep-head">
+            <div className={`ic${failed ? " warn" : " ok"}`}><Icon name={failed ? "alert" : "loader"} className={failed ? undefined : "spin"} /></div>
+            <div className="meta">
+              <div className="t">{failed ? t.onboarding.failed : t.onboarding.preparing}</div>
+              <div className="s">{failed ? t.onboarding.failedText : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
             </div>
-          </>
-        ) : (
-          <>
-            <h1>{phase === "funding" ? t.onboarding.funding : t.onboarding.working}</h1>
-            <p className="lede">{t.onboarding.workingText}</p>
-            <div className="progress"><Icon name="loader" className="spin" /></div>
-          </>
-        )}
-      </div>
+            {failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
+          </div>
+          {!failed && <div className="meter"><span style={{ transform: `scaleX(${(shown - 0.5) / total})` }} /></div>}
+        </div>
+
+        {editing ? (
+          <div className="card" style={{ padding: 14, marginTop: 12 }}>
+            <label className="field" style={{ marginBottom: 10 }}>
+              <span className="k">{t.onboarding.name}</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.onboarding.namePh} maxLength={40} />
+            </label>
+            <button className="btn sm" disabled={!name.trim()} onClick={() => { writeName(kaja.keyHash, name.trim()); setEditing(false); }}>{t.onboarding.saveName}</button>
+          </div>
+        ) : null}
+
+        <section className="balance">
+          <div className="label">{t.home.balance}</div>
+          <div className="big"><span className="skeleton" /></div>
+        </section>
+        <div className="actions">
+          <button className="action primary" onClick={soon}><span className="circle"><Icon name="plus" /></span>{t.home.actions.load}</button>
+          <button className="action" onClick={soon}><span className="circle"><Icon name="send" /></span>{t.home.actions.pay}</button>
+          <button className="action" onClick={soon}><span className="circle"><Icon name="calendar" /></span>{t.home.actions.agenda}</button>
+          <button className="action" onClick={soon}><span className="circle"><Icon name="users" /></span>{t.home.actions.team}</button>
+        </div>
+        <div className="section-h"><h2>{t.home.managers}</h2></div>
+        <div className="managers"><button className="card mgr add" onClick={soon}><Icon name="plus" />{t.home.addManager}</button></div>
+        <div className="section-h"><h2>{t.home.movements}</h2></div>
+        <Movements t={t} lang={p.lang} list={p.activity.slice(0, 4)} />
+      </main>
       {p.toast && <Toast text={p.toast} onClose={() => p.setToast(null)} />}
     </div>
   );
@@ -1017,9 +1202,11 @@ function More(p: {
   setLang: (l: Lang) => void;
   onPayAhead: () => void;
   onOpenFile: (s: AppShop) => void;
+  onRename: (name: string) => void;
   onSignOut: () => void;
 }) {
   const { t, lang, status, kaja } = p;
+  const [name, setName] = useState(p.shop.name);
   const fileInput = useRef<HTMLInputElement>(null);
   const lapsed = status ? status.paidUntil > 0 && status.paidUntil < Date.now() : false;
   const nextLot = status ? ((status.loaded / status.lotSize) + 1n) * status.lotSize : 0n;
@@ -1047,6 +1234,12 @@ function More(p: {
         )}
         <p className="legal" style={{ textAlign: "left" }}>{t.more.price}</p>
         <button className="btn sm" style={{ marginTop: 10 }} disabled={p.busy} onClick={p.onPayAhead}>{t.more.payAhead}</button>
+      </div>
+
+      <div className="section-h"><h2>{t.more.name}</h2></div>
+      <div className="card" style={{ padding: 14, display: "flex", gap: 10, alignItems: "center" }}>
+        <label className="field" style={{ margin: 0, flex: 1 }}><span className="k">{t.more.name}</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></label>
+        <button className="btn sm" style={{ width: "auto" }} disabled={!name.trim() || name.trim() === p.shop.name} onClick={() => p.onRename(name.trim())}>{t.onboarding.saveName}</button>
       </div>
 
       <div className="section-h"><h2>{t.more.wallet}</h2></div>

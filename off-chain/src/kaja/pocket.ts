@@ -343,7 +343,7 @@ export function planSafeSpend(
 }
 
 /** The safe's spend parts: what leaves, the subscription's next state, the protocol's payment. */
-async function safeSpendParts(
+export async function safeSpendParts(
   input: ShopInput,
   safe: SafePlan,
   safeUtxo: UTxO,

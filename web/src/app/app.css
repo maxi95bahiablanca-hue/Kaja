@@ -186,3 +186,10 @@ button.row:hover { background: var(--hover); }
 }
 .card.row { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 button.card.row:hover { background: var(--hover); border-color: var(--line-2); }
+.prep { padding: 14px; margin-top: 16px; border-color: rgba(79, 209, 168, 0.3); background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), var(--surface); }
+.prep.failed { border-color: rgba(243, 154, 95, 0.35); background: linear-gradient(0deg, var(--stop-soft), var(--stop-soft)), var(--surface); }
+.prep-head { display: flex; align-items: center; gap: 12px; }
+.prep-head .meta { flex: 1; min-width: 0; }
+.prep-head .t { font-size: 14.5px; font-weight: 600; }
+.prep-head .s { font-size: 12.5px; color: var(--soft); margin-top: 2px; }
+.prep .meter { margin-top: 12px; }

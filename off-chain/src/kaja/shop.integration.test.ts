@@ -43,6 +43,7 @@ import {
   priceSettingsNft,
 } from "./protocol.js";
 import { findReferenceScripts } from "./references.js";
+import { cancelSchedule, createSchedule, executeSchedule, findSchedules, scheduledPaymentScript } from "./schedule.js";
 import {
   DAY_UTC_MINUS_3,
   periodEndAt,
@@ -509,5 +510,96 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     expect(ahead.spend.due).toBe(20n * TUSD);
     await submit(provider, ahead.built);
     expect(readSubState(await safeUtxo(), safe).paidUntil).toBe(paidUntil + 2 * month);
+  }, 900_000);
+
+  it("pays scheduled installments on their date, to the beneficiary only; the owner cancels", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const operator = await fundedWallet(provider, "20");
+    const owner = await fundedWallet(provider, "200");
+    await topup(provider, owner.address, "20");
+    await topup(provider, owner.address, "20");
+    await poll(() => provider.fetchAddressUTxOs(owner.address), (utxos) => utxos.length >= 4);
+    const executor = await fundedWallet(provider, "20");
+    const landlord = brewWallet(provider);
+    await landlord.init();
+    const landlordAddress = await landlord.getChangeAddress();
+    const network = await resolveNetwork(
+      { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
+      provider,
+    );
+    const asOperator: ShopInput = { provider, network, wallet: operator.wallet };
+    const asOwner: ShopInput = { provider, network, wallet: owner.wallet };
+    const asExecutor: ShopInput = { provider, network, wallet: executor.wallet };
+    const tusd = unitOf(tusdAsset());
+
+    const prices = await launchPrices(asOperator, { prices: KAJA_USD_PRICES, applyDelay: DEVNET_NOTICE_MS });
+    await submit(provider, prices.built);
+    const priceUtxo = (await findPriceUtxo(provider, prices.deployment, network))!;
+    await submit(provider, await mintTusd(asOwner, TUSD_MAX_MINT));
+    const safe = await planSafe(asOwner, {
+      floorApplyDelay: 60_000,
+      subscription: termsFor(prices, operator.address, {
+        periodLength: MONTH_MS,
+        periodOffset: DAY_UTC_MINUS_3.periodOffset,
+        grace: GRACE_MS,
+        ceilings: KAJA_USD_CEILINGS,
+      }),
+    });
+    await create(asOwner, safe);
+    await submit(provider, await depositToWallet(asOwner, safe, 500n * TUSD));
+
+    // Rent: two installments of 120, the first due now, the next a minute later.
+    const start = await chainTime(provider);
+    const rent = await createSchedule(asOwner, safe, {
+      beneficiary: landlordAddress,
+      amount: 120n * TUSD,
+      firstDue: start,
+      every: 60_000,
+      count: 2,
+      now: start,
+      priceUtxo,
+      note: "Alquiler",
+      ttlMs: DEVNET_TTL_MS,
+    });
+    console.log("scheduled payment: script %d bytes", scheduledPaymentScript().code.length / 2);
+    await submit(provider, rent.built);
+    let mine = await findSchedules(provider, network, owner.address);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.schedule.remaining).toBe(2);
+
+    // Anyone executes the first installment: the landlord is paid, the rest waits.
+    await submit(provider, await executeSchedule(asExecutor, mine[0]!.utxo, await chainTime(provider), DEVNET_TTL_MS));
+    expect(await holdings(provider, landlordAddress, tusd)).toBe(120n * TUSD);
+    mine = await findSchedules(provider, network, owner.address);
+    expect(mine[0]!.schedule.remaining).toBe(1);
+
+    // The next one is not due yet: the library refuses, and so does the script.
+    await expect(executeSchedule(asExecutor, mine[0]!.utxo, await chainTime(provider))).rejects.toThrow("not due");
+
+    // A minute later it is: the landlord gets it, and what was left goes back to the owner.
+    await untilChainTime(provider, mine[0]!.schedule.due);
+    const ownerAda = await holdings(provider, owner.address, "lovelace");
+    await submit(provider, await executeSchedule(asExecutor, mine[0]!.utxo, await chainTime(provider), DEVNET_TTL_MS));
+    expect(await holdings(provider, landlordAddress, tusd)).toBe(240n * TUSD);
+    expect(await findSchedules(provider, network, owner.address)).toHaveLength(0);
+    expect((await holdings(provider, owner.address, "lovelace")) > ownerAda).toBe(true);
+
+    // Another schedule, far in the future: only the owner can cancel it, and gets everything back.
+    const later = await createSchedule(asOwner, safe, {
+      beneficiary: landlordAddress,
+      amount: 50n * TUSD,
+      firstDue: start + 30 * 86_400_000,
+      every: 30 * 86_400_000,
+      count: 3,
+      now: await chainTime(provider),
+      priceUtxo,
+      ttlMs: DEVNET_TTL_MS,
+    });
+    await submit(provider, later.built);
+    mine = await findSchedules(provider, network, owner.address);
+    await expect(cancelSchedule(asExecutor, mine[0]!.utxo)).rejects.toThrow("Only the owner");
+    const before = await holdings(provider, owner.address, tusd);
+    await submit(provider, await cancelSchedule(asOwner, mine[0]!.utxo));
+    expect(await holdings(provider, owner.address, tusd)).toBe(before + 150n * TUSD);
   }, 900_000);
 });

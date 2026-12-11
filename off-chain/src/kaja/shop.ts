@@ -23,6 +23,7 @@
 import {
   type BuiltTx,
   deserializeAddress,
+  getOutputMinLovelace,
   type IFetcher,
   type ISubmitter,
   mConStr0,
@@ -400,6 +401,19 @@ export async function publishWalletScripts(input: ShopInput, w: WalletPlan): Pro
   });
 }
 
+/** The minimum ADA of the wallet's output holding its NFT, `deposit` of its asset and `datum`. */
+function walletMinLovelace(w: WalletPlan, datum: WalletDatum, deposit: bigint, network: NetworkInput): bigint {
+  const { walletHash, walletTokenName } = walletRef(w);
+  return getOutputMinLovelace({
+    address: walletAddress(w, network),
+    amount: [
+      { unit: walletHash + walletTokenName, quantity: "1" },
+      { unit: unitOf(w.asset), quantity: deposit.toString() },
+    ],
+    datum: { type: "Inline", data: { type: "Mesh", content: walletDatumToData(datum) } },
+  });
+}
+
 /** How long the transaction that creates a safe stays valid. */
 export const CREATE_TTL_MS = 10 * 60_000;
 
@@ -413,7 +427,7 @@ export const CREATE_TTL_MS = 10 * 60_000;
 export async function createWallet(
   input: ShopInput,
   w: WalletPlan,
-  opts: { now?: number; ttlMs?: number } = {},
+  opts: { now?: number; ttlMs?: number; initialDeposit?: bigint } = {},
 ): Promise<BuiltTx> {
   const refs = await findReferenceScripts(input.provider, input.network, walletScripts(w), w.ownerKeyHash);
   if (refs.size < walletScripts(w).length) {
@@ -471,7 +485,15 @@ export async function createWallet(
           ? output({
               label: "wallet",
               address: walletAddress(w, input.network),
-              value: { [walletHash + walletTokenName]: 1n },
+              value: opts.initialDeposit
+                ? {
+                    [walletHash + walletTokenName]: 1n,
+                    [unitOf(w.asset)]: opts.initialDeposit,
+                    // Room for the largest datum the wallet can come to hold: a
+                    // spend cannot add ADA to it later.
+                    lovelace: walletMinLovelace(w, datum, opts.initialDeposit, input.network) + 1_000_000n,
+                  }
+                : { [walletHash + walletTokenName]: 1n },
               datum: { type: "inline", data: walletDatumToData(datum) },
             })
           : part,
