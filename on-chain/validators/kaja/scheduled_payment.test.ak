@@ -428,20 +428,21 @@ test execute_rejects_the_owner_as_beneficiary() fail {
 
 // Stopped because an output here is not a payment to the beneficiary.
 test execute_rejects_this_script_as_beneficiary() fail {
-  let s = Schedule { ..schedule(3), beneficiary: own() }
+  // The last installment "paid" back to this script, named as the rules ask:
+  // it would wait here with no schedule, for no one.
+  let s = Schedule { ..schedule(1), beneficiary: own() }
   run(
     Some(s),
     Execute,
-    execute(
-      [
-        rest(
-          Schedule { ..s, due: due + 30 * day, remaining: 2 },
-          3 * rent,
-          deposit,
-        ),
+    Transaction {
+      ..placeholder,
+      inputs: [locked(s, 0)],
+      outputs: [
+        at(own(), tusd(rent)),
+        at(owner(), assets.from_lovelace(deposit)),
       ],
-      due,
-    ),
+      validity_range: from(due),
+    },
   )
 }
 
