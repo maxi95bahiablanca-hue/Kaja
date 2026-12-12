@@ -122,6 +122,24 @@ export function App() {
     [kaja],
   );
 
+  /**
+   * Change the business from its latest state. Work that finishes later (a
+   * transaction, a poll) must use this: a business captured before it would
+   * drop whatever changed in between.
+   */
+  const updateShop = useCallback(
+    (change: (s: AppShop) => AppShop) => {
+      setShopState((prev) => {
+        if (!prev) return prev;
+        const given = change(prev);
+        const next = given.contacts ? { ...given, contacts: given.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i) } : given;
+        if (kaja) saveShop(kaja.keyHash, next);
+        return next;
+      });
+    },
+    [kaja],
+  );
+
   // The test network's suppliers, at addresses the faucet keeps: a safe can pay someone on its first tap.
   useEffect(() => {
     if (!hasBoard || !shop || shop.seeded) return;
@@ -130,7 +148,7 @@ export function App() {
       .then((list) => {
         if (!live) return;
         const known = new Set((shop.contacts ?? []).map((c) => c.address));
-        setShop({ ...shop, seeded: true, contacts: [...(shop.contacts ?? []), ...list.filter((c) => !known.has(c.address)).map((c) => ({ ...c, test: true }))] });
+        updateShop((shop) => ({ ...shop, seeded: true, contacts: [...(shop.contacts ?? []), ...list.filter((c) => !known.has(c.address)).map((c) => ({ ...c, test: true }))] }));
       })
       .catch(() => {});
     return () => {
@@ -151,7 +169,7 @@ export function App() {
     const employee = by("luciagomez");
     if (!bakery || !landlord || !employee) return;
     seeding.current = true;
-    setShop({ ...shop, agendaSeeded: true });
+    updateShop((shop) => ({ ...shop, agendaSeeded: true }));
     const at9 = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9, 0, 0).getTime();
     const now = new Date();
     const firstOfNext = at9(new Date(now.getFullYear(), now.getMonth() + 1, 1));
@@ -178,19 +196,6 @@ export function App() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kaja, shop, status]);
-
-  /** Change the business from its latest state (for work that finishes later). */
-  const updateShop = useCallback(
-    (change: (s: AppShop) => AppShop) => {
-      setShopState((prev) => {
-        if (!prev) return prev;
-        const next = change(prev);
-        if (kaja) saveShop(kaja.keyHash, next);
-        return next;
-      });
-    },
-    [kaja],
-  );
 
   /** Get the pocket of an invitation ready in the background, so accepting it takes one transaction. */
   const preparing = useRef<Record<string, Promise<PocketPlan | undefined>>>({});
@@ -362,7 +367,7 @@ export function App() {
     if (waiting.length === 0) return;
     const gone = new Set<string>();
     for (const l of waiting) if ((await kaja.linkWaiting(l.id).catch(() => 0n)) === null) gone.add(l.id);
-    if (gone.size > 0) setShop({ ...shop, links: (shop.links ?? []).map((l) => (gone.has(l.id) && l.state === "waiting" ? { ...l, state: "received" } : l)) });
+    if (gone.size > 0) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).map((l) => (gone.has(l.id) && l.state === "waiting" ? { ...l, state: "received" } : l)) }));
   }, [kaja, shop, setShop]);
 
   const refresh = useCallback(async () => {
@@ -486,7 +491,7 @@ export function App() {
             requests={pendingRequests}
             onRejectInvite={(inv) => {
               void cancelInvite(inv.id, inv.ownerToken).catch(() => {});
-              setShop({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) });
+              updateShop((shop) => ({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) }));
             }}
             onGive={(inv, address) => {
               void track({ kind: "manager", title: inv.name, who: t.you }, async (step) => {
@@ -495,8 +500,12 @@ export function App() {
                 const entry = await kaja.addManager(shop, { name: inv.name, managerAddress: address, cap: inv.cap, suppliers: inv.supplier ? [inv.supplier.address] : [] }, step, { prepared, noAda: inv.robot });
                 const withInvite = { ...entry, invite: { id: inv.id, ownerToken: inv.ownerToken, ...(inv.robot ? { robot: true } : {}) } };
                 const contacts = [...(shop.contacts ?? []), ...(inv.supplier && !(shop.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])];
-                const next = { ...shop, managers: [...shop.managers, withInvite], contacts, invites: (shop.invites ?? []).filter((x) => x.id !== inv.id) };
-                setShop(next);
+                // From the business as it is now: other work may have changed it meanwhile.
+                let next = shop;
+                updateShop((s) => {
+                  next = { ...s, managers: [...s.managers, withInvite], contacts: [...(s.contacts ?? []), ...(inv.supplier && !(s.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])], invites: (s.invites ?? []).filter((x) => x.id !== inv.id) };
+                  return next;
+                });
                 await givePocket(inv.id, inv.ownerToken, managerViewToJson({ version: 1, shopName: shop.name, safe: shop.safe, pause: shop.pause, manager: withInvite, contacts }));
                 return next;
               }).then((next) => {
@@ -568,7 +577,7 @@ export function App() {
       {sheet?.kind === "pay" && (
         <PaySheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} preset={sheet.to} activity={activity} onClose={() => setSheet(null)} onLink={() => setSheet({ kind: "link" })} onPay={(p) => {
           setSheet(null);
-          if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.to)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.to }] });
+          if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.to)) updateShop((shop) => ({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.to }] }));
           void track({ kind: "pay", title: p.name || `${p.to.slice(0, 14)}…`, amount: -p.amount, note: p.note, to: p.to, who: p.from < 0 ? t.you : shop.managers[p.from]?.name }, (step) =>
             p.from < 0 ? kaja.payFromSafe(shop, p.to, p.amount, p.note, step) : kaja.payFromPocket(shop, p.from, p.to, p.amount, p.note, step),
           );
@@ -592,7 +601,7 @@ export function App() {
                     const created = await createInvite(shop.name, name);
                     await startRobot(created.id, created.managerToken);
                     const inv: PendingInvite = { ...created, name, cap: 50n * USD, supplier: supplier ? { name: supplier.name, address: supplier.address } : undefined, createdAt: Date.now(), robot: true };
-                    setShop({ ...shop, invites: [...(shop.invites ?? []), inv] });
+                    updateShop((shop) => ({ ...shop, invites: [...(shop.invites ?? []), inv] }));
                     setTab("home");
                     prepare(inv);
                   } catch (e) {
@@ -603,7 +612,7 @@ export function App() {
           }
         />
       )}
-      {sheet?.kind === "inviteLink" && <InviteLinkSheet t={t} invite={sheet.invite} onClose={() => setSheet(null)} onCancel={() => { setShop({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== sheet.invite.id) }); setSheet(null); }} />}
+      {sheet?.kind === "inviteLink" && <InviteLinkSheet t={t} invite={sheet.invite} onClose={() => setSheet(null)} onCancel={() => { updateShop((shop) => ({ ...shop, invites: (shop.invites ?? []).filter((x) => x.id !== sheet.invite.id) })); setSheet(null); }} />}
       {sheet?.kind === "approve" && (
         <ApproveSheet
           t={t}
@@ -635,7 +644,7 @@ export function App() {
           try {
             const created = await createInvite(shop.name, m.name);
             const inv: PendingInvite = { ...created, name: m.name, cap: m.cap, supplier: m.supplier, createdAt: Date.now() };
-            setShop({ ...shop, invites: [...(shop.invites ?? []), inv], contacts: [...(shop.contacts ?? []), ...(m.supplier && !(shop.contacts ?? []).some((c) => c.address === m.supplier!.address) ? [m.supplier] : [])] });
+            updateShop((shop) => ({ ...shop, invites: [...(shop.invites ?? []), inv], contacts: [...(shop.contacts ?? []), ...(m.supplier && !(shop.contacts ?? []).some((c) => c.address === m.supplier!.address) ? [m.supplier] : [])] }));
             setSheet({ kind: "inviteLink", invite: inv });
             prepare(inv);
           } catch (e) {
@@ -645,8 +654,7 @@ export function App() {
           setSheet(null);
           void track({ kind: "manager", title: m.name, who: t.you }, async (step) => {
             const entry = await kaja.addManager(shop, m, step);
-            const latest = { ...shop, managers: [...shop.managers, entry], contacts: [...(shop.contacts ?? []), ...m.supplierNames.filter((c) => !(shop.contacts ?? []).some((x) => x.address === c.address))] };
-            setShop(latest);
+            updateShop((s) => ({ ...s, managers: [...s.managers, entry], contacts: [...(s.contacts ?? []), ...m.supplierNames.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))] }));
             return entry;
           });
         }} />
@@ -670,11 +678,11 @@ export function App() {
             setSheet(null);
             void track({ kind: "suppliers", title: shop.managers[i].name, who: t.you }, async (step) => {
               const entry = await kaja.setSuppliers(shop, i, list, step);
-              setShop({
-                ...shop,
-                managers: shop.managers.map((m, j) => (j === i ? entry : m)),
-                contacts: [...(shop.contacts ?? []), ...names.filter((c) => !(shop.contacts ?? []).some((x) => x.address === c.address))],
-              });
+              updateShop((s) => ({
+                ...s,
+                managers: s.managers.map((m, j) => (j === i ? entry : m)),
+                contacts: [...(s.contacts ?? []), ...names.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))],
+              }));
             });
           }}
           onClosePocket={() => {
@@ -687,7 +695,7 @@ export function App() {
       {sheet?.kind === "schedule" && (
         <ScheduleSheet t={t} lang={lang} kaja={kaja} shop={shop} status={status} busy={busy} preset={sheet.to} onClose={() => setSheet(null)} onSchedule={(p) => {
           setSheet(null);
-          if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.beneficiary)) setShop({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.beneficiary }] });
+          if (p.save && p.name && !(shop.contacts ?? []).some((c) => c.address === p.beneficiary)) updateShop((shop) => ({ ...shop, contacts: [...(shop.contacts ?? []), { name: p.name, address: p.beneficiary }] }));
           void track({ kind: "schedule", title: p.name || `${p.beneficiary.slice(0, 14)}…`, amount: -(p.amount * BigInt(p.count)), note: p.note, to: p.beneficiary, who: t.you }, (step) =>
             kaja.schedulePayment(shop, { beneficiary: p.beneficiary, amount: p.amount, firstDue: p.firstDue, every: p.every, count: p.count, note: p.note }, step),
           );
@@ -729,7 +737,7 @@ export function App() {
             const link: SentLink = { id: linkHash, key, name: x.name, note: x.note, amount: x.amount.toString(), at: Date.now(), state: "waiting" };
             const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
             if (!tx) return;
-            setShop({ ...shop, links: [link, ...(shop.links ?? [])] });
+            updateShop((shop) => ({ ...shop, links: [link, ...(shop.links ?? [])] }));
             setSheet({ kind: "linkReady", link });
           })();
         }} />
@@ -748,10 +756,10 @@ export function App() {
             const link = sheet.link;
             setSheet(null);
             // Marked first, so the check for received links never reads it as received.
-            const mark = (state: SentLink["state"]) => ({ ...shop, links: (shop.links ?? []).map((l) => (l.id === link.id ? { ...l, state } : l)) });
-            setShop(mark("back"));
+            const mark = (state: SentLink["state"]) => (s: AppShop) => ({ ...s, links: (s.links ?? []).map((l) => (l.id === link.id ? { ...l, state } : l)) });
+            updateShop(mark("back"));
             void track({ kind: "linkback", title: link.name, amount: BigInt(link.amount), who: t.you }, (step) => kaja.reclaimLink(shop, link.id, step)).then((tx) => {
-              if (!tx) setShop(mark("waiting"));
+              if (!tx) updateShop(mark("waiting"));
             });
           }}
         />
@@ -1912,7 +1920,7 @@ function ClaimApp(p: { t: T; lang: Lang; link: PayLink | null; explain: (e: unkn
         {!link ? (
           <div className="card" style={{ padding: 20, marginTop: 24 }}><p className="lede" style={{ margin: 0 }}>{t.link.bad}</p></div>
         ) : phase === "done" ? (
-          <section className="balance" style={{ marginTop: 24 }}>
+          <section className="balance" style={{ marginTop: 24, textAlign: "center" }}>
             <div className="ic ok" style={{ margin: "0 auto 12px" }}><Icon name="check" /></div>
             <div className="label">{t.link.claimed}</div>
             <div className="big">{whole}<small>{dec} USD</small></div>

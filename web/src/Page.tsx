@@ -8,9 +8,9 @@ const APP = "/app.html";
 function Logo() {
   return (
     <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
-      <rect width="64" height="64" rx="14" fill="#2B2F3D" />
-      <rect x="14" y="18" width="36" height="30" rx="5" fill="none" stroke="#F2F2F5" strokeWidth="4" />
-      <circle cx="32" cy="33" r="6" fill="#4FD1A8" stroke="#F2F2F5" strokeWidth="3" />
+      <rect width="64" height="64" rx="14" fill="#15161A" />
+      <rect x="14" y="18" width="36" height="30" rx="5" fill="none" stroke="#FFFFFF" strokeWidth="4" />
+      <circle cx="32" cy="33" r="6" fill="#0E8F61" stroke="#FFFFFF" strokeWidth="3" />
     </svg>
   );
 }
