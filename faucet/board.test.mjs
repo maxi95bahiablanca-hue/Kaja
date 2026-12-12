@@ -199,9 +199,38 @@ test("two devices of the owner: one that took a request and went quiet cannot fr
   assert.notEqual(b, a);
   // A opens again and tells what its settling decided: refused, B's payment stays taken.
   assert.throws(() => board.answer(r.id, ownerToken, { status: "pending", take: a }, 1_000 + 13 * 60_000), /taken by another device/);
-  assert.throws(() => board.answer(r.id, ownerToken, { status: "approved", tx: "ab".repeat(32), take: a }, 1_000 + 13 * 60_000), /taken by another device/);
   assert.equal(board.requests(id, managerToken)[0].status, "paying");
   assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }, 1_000 + 14 * 60_000), /being paid/);
   // B's own word counts.
   assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32), take: b }, 1_000 + 15 * 60_000).status, "approved");
+});
+
+test("A's payment went after all, while B had taken the request: it is approved, and B's 'did not go' is refused", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
+  const a = board.answer(r.id, ownerToken, { status: "paying" }, 1_000).takeId;
+  board.answer(r.id, ownerToken, { status: "pending" }, 1_000 + 11 * 60_000);
+  const b = board.answer(r.id, ownerToken, { status: "paying" }, 1_000 + 12 * 60_000).takeId;
+  // A's transaction shows on the chain: its approval is a fact, whoever holds the take.
+  assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "ab".repeat(32), take: a }, 1_000 + 13 * 60_000).status, "approved");
+  // B's payment met spent inputs and did not go: its "pending" does not reopen a paid request.
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "pending", take: b }, 1_000 + 14 * 60_000), /already answered/);
+  assert.equal(board.requests(id, managerToken)[0].status, "approved");
+  // An "approved" with no transaction is not a fact: fenced like "pending".
+  const r2 = board.request(id, managerToken, { to: supplier, amount: "6000000" });
+  const a2 = board.answer(r2.id, ownerToken, { status: "paying" }, 2_000).takeId;
+  board.answer(r2.id, ownerToken, { status: "pending" }, 3_000);
+  board.answer(r2.id, ownerToken, { status: "paying" }, 4_000);
+  assert.throws(() => board.answer(r2.id, ownerToken, { status: "approved", take: a2 }, 5_000), /taken by another device/);
+});
+
+test("a request left paying by an older version (no time taken) shows as paying for long", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
+  board.answer(r.id, ownerToken, { status: "paying" }, 1_000);
+  delete board.data.requests[r.id].payingAt;
+  delete board.data.requests[r.id].answeredAt;
+  assert.ok(board.requests(id, managerToken, 2 * 3_600_000)[0].payingFor >= 2 * 3_600_000 - 1);
 });

@@ -259,7 +259,7 @@ export class Board {
       .filter((r) => r.invite === invite.id)
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 50)
-      .map(({ takeId: _take, ...r }) => (r.status === "paying" ? { ...r, payingFor: Math.max(0, now - (r.payingAt ?? now)) } : r));
+      .map(({ takeId: _take, ...r }) => (r.status === "paying" ? { ...r, payingFor: Math.max(0, now - (r.payingAt ?? r.answeredAt ?? 0)) } : r));
   }
 
   /**
@@ -276,9 +276,13 @@ export class Board {
     if (!["paying", "approved", "rejected", "pending"].includes(status)) throw new BoardError(400, "paying, approved, pending or rejected");
     if (!allowed.includes(status)) throw new BoardError(409, r.status === "paying" ? "it is being paid" : "already answered");
     // A device that took it to pay says so (`take`): if another device has
-    // taken it since, its word no longer counts (it would free a payment
-    // under way). Without one (the owner's own "it did not go"), it does.
-    if (r.status === "paying" && typeof take === "string" && take !== "" && r.takeId && take !== r.takeId) throw new BoardError(409, "taken by another device");
+    // taken it since, its "it did not go" no longer counts (it would free a
+    // payment under way). Without one (the owner's own "it did not go"), it
+    // does. A payment that went (approved, with its transaction) is a fact of
+    // the chain, from whichever device: always taken.
+    const validTx = typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx);
+    const fenced = status === "pending" || (status === "approved" && !validTx);
+    if (fenced && r.status === "paying" && typeof take === "string" && take !== "" && r.takeId && take !== r.takeId) throw new BoardError(409, "taken by another device");
     this.#write(now);
     Object.assign(r, { status, answeredAt: now, ...(status === "paying" ? { payingAt: now, takeId: randomBytes(9).toString("hex") } : {}), ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
     this.#save();
