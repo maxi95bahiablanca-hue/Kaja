@@ -23,6 +23,16 @@ export const redact = (text) =>
     .replace(/#[a-z]+=[\w.~-]+/gi, "<hash>")
     .replace(/\b(?:addr_test1|stake_test1)[0-9a-z]+/g, "<address>");
 
+/**
+ * What to do with a failed business's wallet now: "sweep" what it holds back
+ * to the faucet, "wait" (nothing there yet: a payment to it may still be on
+ * its way, for half an hour), or "forget" it (nothing came).
+ */
+export function strayAction(lovelace, keptAt, now = Date.now()) {
+  if (lovelace >= 2_000_000n) return "sweep";
+  return now - keptAt < 30 * 60_000 ? "wait" : "forget";
+}
+
 export class Pool {
   /**
    * `dir`: where it is kept (one file, readable by the service only); none

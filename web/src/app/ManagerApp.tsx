@@ -162,7 +162,12 @@ export function ManagerApp(p: {
     const id = setInterval(() => {
       if (document.hidden || busyPolling.current) return;
       busyPolling.current = true;
-      void Promise.all([sync(), refresh()]).finally(() => (busyPolling.current = false));
+      // A round that hangs (a request never answered) frees the next one after two minutes.
+      const free = setTimeout(() => (busyPolling.current = false), 120_000);
+      void Promise.allSettled([sync(), refresh()]).finally(() => {
+        clearTimeout(free);
+        busyPolling.current = false;
+      });
     }, 15_000);
     return () => clearInterval(id);
   }, [sync, refresh]);

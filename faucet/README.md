@@ -105,7 +105,7 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `FAUCET_POOL_APP_URL` | (none: no pool) | The app's page the pool's headless browser prepares businesses on, e.g. `https://kaja.metaboss.com.ar/app.html` (needs Chrome: `FAUCET_POOL_CHROME`, `/usr/bin/google-chrome`) |
 | `FAUCET_POOL_SIZE`, `FAUCET_POOL_PER_IP_PER_DAY` | `3`, `4` | Businesses kept ready; how many one connection can take a day |
 | `FAUCET_POOL_MIN_ADA` | (none) | A balance below which the pool does not prepare another business; it can only raise the floor, which is always the reserve for visitors (`FAUCET_MIN_BALANCE_ADA` and `FAUCET_RESERVE_VISITORS` plus one visitor) plus one business |
-| `FAUCET_POOL_MAX_FAILURES` | `3` | Preparations failed in a row after which the pool stops until a restart; a failed one's test ADA comes back to the faucet |
+| `FAUCET_POOL_MAX_FAILURES` | `3` | Preparations failed in a row after which the pool stops until a restart; what a failed one's wallet still holds comes back to the faucet |
 
 Behind Caddy, same origin as the web app. Every connection then comes from
 127.0.0.1, so the service takes the visitor's IP from the last

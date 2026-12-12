@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Pool, redact } from "./pool.mjs";
+import { Pool, redact, strayAction } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -42,8 +42,10 @@ test("the same browser asking again (its answer was lost) gets the same business
   const again = pool.take("1.1.1.1", claim);
   assert.equal(again.id, a.id);
   assert.equal(pool.count, 1);
-  // Another connection with the same id gets nothing of it.
-  assert.notEqual(pool.take("2.2.2.2", claim).id, a.id);
+  // Another connection with the same id gets another one, not that one.
+  const other = pool.take("2.2.2.2", claim);
+  assert.ok(other.id && other.storage);
+  assert.notEqual(other.id, a.id);
   now += 11 * 60_000;
   assert.match(pool.take("1.1.1.1", claim).refusal ?? "", /none ready|for today/);
 });
@@ -98,4 +100,11 @@ test("what is logged has no link, link key or address in it", () => {
   const line = redact("TimeoutError at https://kaja.example/app.html#cobrar=abc.DEF-123 paying addr_test1qq3z8c65mr63w534n6wa5ch7udp0vk and #cobrar=zz9");
   assert.ok(!/https?:|abc\.DEF|addr_test1|zz9/.test(line), line);
   assert.match(line, /TimeoutError/);
+});
+
+test("a failed business's wallet with nothing in it yet is waited for half an hour (its payment may be queued), then forgotten", () => {
+  assert.equal(strayAction(260_000_000n, 0, 1), "sweep");
+  assert.equal(strayAction(0n, 0, 10 * 60_000), "wait");
+  assert.equal(strayAction(1_000_000n, 0, 29 * 60_000), "wait");
+  assert.equal(strayAction(0n, 0, 31 * 60_000), "forget");
 });

@@ -559,7 +559,8 @@ export function App() {
     }
     refreshing.current = true;
     try {
-      await Promise.all([
+      // All of them finish before the next refresh may start (one failing does not let another round in).
+      const results = await Promise.allSettled([
         polls.current.pollBoard(),
         polls.current.pollSchedules(),
         polls.current.pollLinks(),
@@ -568,9 +569,8 @@ export function App() {
           setStatus(await kaja.status(s));
         })(),
       ]);
-    } catch (error) {
       // Keep the last status; the next refresh tries again.
-      console.warn("kaja: status", String((error as Error)?.message ?? error).slice(0, 300));
+      for (const r of results) if (r.status === "rejected") console.warn("kaja: status", String((r.reason as Error)?.message ?? r.reason).slice(0, 300));
     } finally {
       refreshing.current = false;
       if (refreshAgain.current) {

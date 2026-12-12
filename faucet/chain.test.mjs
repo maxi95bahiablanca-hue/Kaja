@@ -59,3 +59,16 @@ test("a transaction sent makes every address list be read again", () => {
   assert.equal(cache.get("https://x/addresses/addr_test1a/utxos?page=1", 1), null);
   assert.ok(cache.get("https://x/txs/ab/utxos", 1));
 });
+
+test("an address list read while a transaction was sent is not kept", () => {
+  const cache = new ShortCache();
+  const seen = cache.seen;
+  cache.forgetAddresses();
+  cache.set("https://x/addresses/addr_test1a/utxos", { status: 200, body: "[1]" }, 5, 0, seen);
+  assert.equal(cache.get("https://x/addresses/addr_test1a/utxos", 1), null);
+  cache.set("https://x/addresses/addr_test1a/utxos", { status: 200, body: "[1]" }, 5, 0, cache.seen);
+  assert.ok(cache.get("https://x/addresses/addr_test1a/utxos", 1));
+  // Other answers do not change with a transaction.
+  cache.set("https://x/scripts/ab/cbor", { status: 200, body: "{}" }, 5, 0, seen);
+  assert.ok(cache.get("https://x/scripts/ab/cbor", 1));
+});

@@ -107,9 +107,10 @@ page (`FAUCET_POOL_APP_URL`, [`faucet/pool-fill.mjs`](faucet/pool-fill.mjs)),
 one at a time, and only while the faucet keeps its reserve for visitors. A
 visitor's browser takes one with `POST /grifo/pool/claim`: test keys only,
 handed out once, to one browser, then forgotten by the service; a few per
-connection a day. `app.html#fresh` prepares a new one instead. A preparation
-that fails after its wallet was funded gives its test ADA back to the faucet;
-after three failures in a row the pool stops until the service restarts.
+connection a day. `app.html#fresh` prepares a new one instead. When a preparation
+fails after its wallet was funded, what that wallet still holds goes back to
+the faucet (what it already set aside in its safe, scripts or pockets does
+not); after three failures in a row the pool stops until the service restarts.
 
 ```bash
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173

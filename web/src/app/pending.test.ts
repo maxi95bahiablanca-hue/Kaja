@@ -63,9 +63,10 @@ describe("a payment link left sending, its money not there", () => {
   it("is kept while its operation is still being settled", () => {
     expect(linkGoneForSure(row({ kind: "link", status: "unsure", tx: "aa" }), link, 2 * LOOK_AGAIN_FOR_MS)).toBe(false);
   });
-  it("with no row here (another page made it), after ten minutes", () => {
-    expect(linkGoneForSure(undefined, link, 9 * 60_000)).toBe(false);
-    expect(linkGoneForSure(undefined, link, 11 * 60_000)).toBe(true);
+  it("with no row here (another page made it, its transaction may still go), only a day after", () => {
+    expect(linkGoneForSure(undefined, link, 11 * 60_000)).toBe(false);
+    expect(linkGoneForSure(undefined, link, 3 * 3_600_000)).toBe(false);
+    expect(linkGoneForSure(undefined, link, LOOK_AGAIN_FOR_MS + 1)).toBe(true);
   });
 });
 

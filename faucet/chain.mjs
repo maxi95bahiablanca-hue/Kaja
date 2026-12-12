@@ -57,12 +57,21 @@ export class ShortCache {
     }
     return hit;
   }
-  /** Forget every address list: a transaction just sent changes them (a stale one would make the next transaction spend what it spent). */
+  /**
+   * Forget every address list: a transaction just sent changes them (a stale
+   * one would make the next transaction spend what it spent). A read that
+   * started before is not kept either (`set` with the `generation` it saw).
+   */
   forgetAddresses() {
+    this.generation = (this.generation ?? 0) + 1;
     for (const key of [...this.items.keys()]) if (key.includes("/addresses/")) this.items.delete(key);
   }
-  set(key, value, seconds, now = Date.now()) {
+  get seen() {
+    return this.generation ?? 0;
+  }
+  set(key, value, seconds, now = Date.now(), seen = undefined) {
     if (seconds <= 0) return;
+    if (seen !== undefined && seen !== this.seen && key.includes("/addresses/")) return;
     if (this.items.size >= this.max) this.items.delete(this.items.keys().next().value);
     this.items.set(key, { ...value, until: now + seconds * 1000 });
   }

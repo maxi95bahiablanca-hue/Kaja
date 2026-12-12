@@ -17,6 +17,7 @@ import {
   type UTxO,
 } from "@meshsdk/core";
 import {
+  tenMinutes,
   awaitReferenceScripts,
   awaitTx,
   batches,
@@ -402,8 +403,9 @@ export class KajaApp {
   private async ensureSeed(step: Step) {
     const small = (u: UTxO) => u.output.amount.every((a) => a.unit === "lovelace") && BigInt(u.output.amount[0]?.quantity ?? "0") <= 50_000_000n;
     if ((await this.utxos()).some(small)) return;
-    const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
-      [output({ address: this.address, value: { lovelace: 20_000_000n } }), output({ address: this.address, value: { lovelace: 20_000_000n } })],
+    const builder = new TxBuilder({ network: NETWORK, provider: this.provider });
+    const built = await builder.build(
+      [output({ address: this.address, value: { lovelace: 20_000_000n } }), output({ address: this.address, value: { lovelace: 20_000_000n } }), ...tenMinutes(builder, await this.tipTime())],
       { payer: this.wallet },
     );
     await this.send(built, step);
@@ -572,8 +574,9 @@ export class KajaApp {
       // The pocket is made: from here on the manager is the business's, whatever the gift of ADA does.
       if (!opts.noAda) {
         try {
-          const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
-            [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
+          const builder = new TxBuilder({ network: NETWORK, provider: this.provider });
+          const built = await builder.build(
+            [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), ...tenMinutes(builder, await this.tipTime())],
             { payer: this.wallet },
           );
           await this.send(built, step);

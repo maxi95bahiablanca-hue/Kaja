@@ -84,10 +84,11 @@ export const unsettledLike = (rows: Activity[], to: string, amount: bigint) =>
  * Whether a payment link left "sending", whose money is not there, can be
  * forgotten (with its key): its operation surely did not go. Nothing was
  * signed (a failed row with no transaction), or a day passed after it was
- * taken as not gone; with no row at all (another page's), after ten minutes.
+ * taken as not gone; with no row at all (another page's, whose transaction
+ * may be valid well after the link was made), a day after the link.
  */
 export function linkGoneForSure(row: Activity | undefined, link: { at: number }, now: number): boolean {
-  if (!row) return now - link.at > 10 * 60_000;
+  if (!row) return now - link.at > LOOK_AGAIN_FOR_MS;
   if (row.status !== "failed") return false;
   return !row.tx || now - (row.sentAt ?? row.at) > LOOK_AGAIN_FOR_MS;
 }

@@ -175,18 +175,25 @@ export const saveActivity = (owner: string, list: Activity[]) => {
 
 /**
  * Rows left working by a closed page: with a transaction, kept as unsure (the
- * chain decides); without one, nothing went out and the row goes.
+ * chain decides); without one, nothing went out and the row goes, once it is
+ * old enough that no other open tab of the business can still be signing it
+ * (a recent one is left alone: not shown here, not dropped).
  */
-export function keptOnEnter(rows: Activity[]): { kept: Activity[]; dropped: string[] } {
-  const kept = rows
-    .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
-    .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
-  return { kept, dropped: rows.filter((a) => !kept.some((x) => x.id === a.id)).map((a) => a.id) };
+export const SIGNING_FOR_MS = 15 * 60_000;
+export function keptOnEnter(rows: Activity[], now = Date.now()): { kept: Activity[]; dropped: string[] } {
+  const settledOrSent = (a: Activity) => a.status === "done" || a.status === "failed" || !!a.tx;
+  const kept = rows.filter(settledOrSent).map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
+  return { kept, dropped: rows.filter((a) => !settledOrSent(a) && now - a.at > SIGNING_FOR_MS).map((a) => a.id) };
 }
 
+/**
+ * This page's rows as they are here, with rows another tab kept meanwhile (by
+ * id), newest first. A row this page dropped stays dropped only while nothing
+ * was sent for it: once another tab sent it (it has a transaction), it is kept.
+ */
 export function mergeActivity(mine: Activity[], stored: Activity[], gone: Set<string> = new Set()): Activity[] {
   const ids = new Set(mine.map((a) => a.id));
-  const theirs = stored.filter((a) => !ids.has(a.id) && !gone.has(a.id));
+  const theirs = stored.filter((a) => !ids.has(a.id) && !(gone.has(a.id) && !a.tx));
   return theirs.length === 0 ? mine : [...mine, ...theirs].sort((a, b) => b.at - a.at);
 }
 
