@@ -509,14 +509,20 @@ in force. Then:
 2. The volume period never moves back. In a new one, `loaded` and
    `lots_paid` start from 0.
 3. `counted` is what the transaction loads: the currency that leaves the safe
-   UTxO (the one with its NFT), but no more than the net currency that enters
-   script outputs other than the safe's. A payment from the safe to a key
-   (a supplier, the owner) is not loading. `loaded' = loaded + counted`.
+   UTxO (the one with its NFT), but no more than the currency that enters
+   scripts other than the safe's, counted script by script: for each script
+   address the outputs pay, what its outputs hold minus what its inputs held,
+   and only where that is positive. A script that loses currency (money
+   parked there and taken out) does not offset a pocket that gains it. A
+   payment from the safe to a key (a supplier, the owner) is not loading.
+   `loaded' = loaded + counted`.
 4. `new_lots = loaded' / lot_size - lots_paid` (never negative).
 5. `paid_until` stays, or moves to `max(paid_until, now) + k * period_length`
    for a whole `k >= 1`: a lapsed subscription restarts from now.
-6. The outputs at exactly `protocol` receive exactly
-   `k * base + new_lots * lot_price` of the currency.
+6. The outputs at exactly `protocol` whose inline datum is this safe's
+   script hash receive exactly `k * base + new_lots * lot_price` of the
+   currency. A payment names the safe it is for, so one payment cannot settle
+   two safes spent in the same transaction.
 7. The new state is exactly `{ paid_until', period_end, loaded',
    lots_paid + new_lots }`.
 
@@ -902,10 +908,10 @@ the tests named for it do not notice, fails the check.
 | `tusd` | 5 | 5 |
 | `suppliers_only` | 17 | 17 |
 | `tars` | 5 | 5 |
-| `subscription` | 25 | 25 |
-| `billing` (shared code) | 6 | 6 |
+| `subscription` | 26 | 26 |
+| `billing` (shared code) | 8 | 8 |
 | `subscription_gate` | 8 | 8 |
-| `deposit_from_safe` | 6 | 6 |
+| `deposit_from_safe` | 5 | 5 |
 | `scheduled_payment` | 23 | 23 |
 | `pocket_rules` | 35 | 35 |
 | `script_store` | 3 | 3 |
@@ -1020,6 +1026,17 @@ attacker would. Each real finding was fixed with a test and its mutants.
 | 4 | A payment link is a bearer secret: whoever reads it first (a forwarded chat, a backup) receives the money. | Low, by design | Accepted and said in the app; the owner can take it back while nobody has used it. The secret travels after `#`, so no server sees it. |
 | 5 | The links an owner sent are kept in that browser's storage, secret included, so the owner can share or take them back. | Low | Accepted: a script injected into the page could read them; the app loads scripts only from its own origin. |
 | 6 | `pocket_rules` cannot be added to a pocket that already holds money (finding 1's fix). | Info | Accepted: move the money back to the safe first. |
+
+A second, independent review (12 December) found two more in the
+subscription, both fixed with attack tests and mutants. Both change the
+`subscription` and `deposit_from_safe` scripts, so they protect safes and
+pockets made from then on; earlier ones keep the gaps (the price Settings,
+the test tokens and the script store did not change).
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 7 | The load was measured as the net currency entering all other scripts together: currency parked in another script and taken out in the same transaction that loads a pocket cancelled the load, so a top-up crossing a step paid nothing; the same netting let currency reach a pocket from outside the safe through `deposit_from_safe`. | High (revenue) | Fixed: each script is counted on its own, and only where it gains (`withdraw_rejects_hiding_a_load_behind_another_script`, `deposit_rejects_tusd_moved_in_from_another_script`, `withdraw_counts_a_script_once_whatever_its_outputs`; three mutants). With it, `deposit_from_safe`'s own check that the safe is spent became implied (only the safe can give what enters the pocket); its two mutants no longer change any result and were dropped. |
+| 8 | The payment to the protocol was checked as the total paid to its address: two safes spent in one transaction, each owing the same amount, were both settled by one payment. | Medium (revenue) | Fixed: a payment counts for a safe only when its inline datum is that safe's script hash (`withdraw_rejects_a_payment_naming_another_safe`, `withdraw_rejects_a_payment_naming_no_safe`, `withdraw_accepts_the_payment_naming_this_safe`; three mutants). |
 
 ### Design decisions to be aware of
 

@@ -6,7 +6,9 @@ use aiken/interval.{Finite, Interval, IntervalBound}
 use cardano/address.{Credential, Script, VerificationKey, from_script}
 use cardano/assets.{AssetName, Assets}
 use cardano/certificate.{RegisterCredential}
-use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
+use cardano/transaction.{
+  InlineDatum, Input, NoDatum, Output, Transaction, placeholder,
+}
 use contracts_library/smart_wallet/types.{WalletDatum}
 use kaja/billing.{SubState}
 use kaja/deposit_from_safe
@@ -455,6 +457,40 @@ test deposit_rejects_a_rewritten_marker() fail {
         },
         safe_out_d(100 * tusd_unit),
       ],
+    },
+  )
+}
+
+// ---------------------------------------------------------------- reviewed attack (12 December)
+
+/// The attacker's own script, holding tUSD to move into the pocket.
+const parking: ScriptHash =
+  #"e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
+
+// K12. Stopped because money taken out of another script does not offset
+// what enters the pocket: it came from outside the safe and would not be
+// counted (with the safe spent alongside, giving nothing, or not at all).
+test deposit_rejects_tusd_moved_in_from_another_script() fail {
+  let at_parking = fn(amount) {
+    Output {
+      address: from_script(parking),
+      value: assets.merge(assets.from_lovelace(2_000_000), tusd(amount)),
+      datum: NoDatum,
+      reference_script: None,
+    }
+  }
+  let tx = deposit(100 * tusd_unit, 0, 100 * tusd_unit, True)
+  deposit_withdraw(
+    Transaction {
+      ..tx,
+      inputs: [
+        Input {
+          output_reference: output_reference(7),
+          output: at_parking(300 * tusd_unit),
+        },
+        ..tx.inputs
+      ],
+      outputs: [at_parking(200 * tusd_unit), ..tx.outputs],
     },
   )
 }

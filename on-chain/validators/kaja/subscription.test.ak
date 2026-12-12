@@ -10,7 +10,9 @@ use cardano/address.{
 }
 use cardano/assets.{AssetName, Assets, PolicyId}
 use cardano/certificate.{Certificate, RegisterCredential}
-use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
+use cardano/transaction.{
+  InlineDatum, Input, NoDatum, Output, Transaction, placeholder,
+}
 use contracts_library/settings/types.{SettingsDatum}
 use kaja/billing.{Prices, SubState}
 use kaja/fixtures.{
@@ -129,8 +131,14 @@ fn pocket_out(amount: Int) -> Output {
   wallet_output(pocket_hash, pocket_token_name, tusd(1_000_000 + amount), [])
 }
 
+/// A payment to the protocol for this safe: it names the safe in its datum.
 fn to_protocol(amount: Int) -> Output {
-  Output { ..key_output(protocol_key, tusd(amount)), address: protocol() }
+  let tag: Data = safe_hash
+  Output {
+    ..key_output(protocol_key, tusd(amount)),
+    address: protocol(),
+    datum: InlineDatum(tag),
+  }
 }
 
 fn window(from: Int, until: Int) -> Interval {
@@ -1061,4 +1069,133 @@ test prop_lots_are_paid_exactly(scenario via loads()) {
       ),
     ),
   }
+}
+
+// ---------------------------------------------------------------- reviewed attacks (12 December)
+
+/// Another script the attacker controls, holding tUSD of their own.
+const parking: ScriptHash =
+  #"e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
+
+fn at_parking(amount: Int) -> Output {
+  Output {
+    address: from_script(parking),
+    value: assets.merge(assets.from_lovelace(2_000_000), tusd(amount)),
+    datum: NoDatum,
+    reference_script: None,
+  }
+}
+
+/// A top-up of 200 that crosses the lot, while 200 of the 300 parked in
+/// another script leave it in the same transaction (to the owner's key).
+fn top_up_behind_parking(fee: Int, after: SubState) -> Transaction {
+  let tx = top_up(
+    200 * tusd_unit,
+    fee,
+    state(paid, finish, 5_900 * tusd_unit, 0),
+    after,
+    noon,
+  )
+  Transaction {
+    ..tx,
+    inputs: [
+      Input {
+        output_reference: output_reference(5),
+        output: at_parking(300 * tusd_unit),
+      },
+      ..tx.inputs
+    ],
+    outputs: [
+      at_parking(100 * tusd_unit),
+      key_output(owner_key, tusd(200 * tusd_unit)),
+      ..tx.outputs
+    ],
+  }
+}
+
+// Stopped because a script losing the asset does not offset the pocket
+// gaining it: the load is counted, and crossing the lot must be paid.
+test withdraw_rejects_hiding_a_load_behind_another_script() fail {
+  withdraw(top_up_behind_parking(0, state(paid, finish, 5_900 * tusd_unit, 0)))
+}
+
+test withdraw_counts_a_load_next_to_another_script_losing_the_asset() {
+  withdraw(
+    top_up_behind_parking(lot_price, state(paid, finish, 6_100 * tusd_unit, 1)),
+  )
+}
+
+/// A crossed lot paid to the protocol, with a datum other than this safe's.
+fn paid_with_tag(tag: Data) -> Transaction {
+  let tx = top_up(
+    200 * tusd_unit,
+    lot_price,
+    state(paid, finish, 5_900 * tusd_unit, 0),
+    state(paid, finish, 6_100 * tusd_unit, 1),
+    noon,
+  )
+  expect [safe_out, pocket, _] = tx.outputs
+  Transaction {
+    ..tx,
+    outputs: [
+      safe_out,
+      pocket,
+      Output { ..to_protocol(lot_price), datum: InlineDatum(tag) },
+    ],
+  }
+}
+
+// Stopped because the payment names another safe: one payment cannot settle
+// two safes spent together.
+test withdraw_rejects_a_payment_naming_another_safe() fail {
+  let other: Data = parking
+  withdraw(paid_with_tag(other))
+}
+
+// Stopped because a payment that names no safe counts for none.
+test withdraw_rejects_a_payment_naming_no_safe() fail {
+  let tx = paid_with_tag(0)
+  expect [safe_out, pocket, protocol_out] = tx.outputs
+  withdraw(
+    Transaction {
+      ..tx,
+      outputs: [safe_out, pocket, Output { ..protocol_out, datum: NoDatum }],
+    },
+  )
+}
+
+test withdraw_accepts_the_payment_naming_this_safe() {
+  let tag: Data = safe_hash
+  withdraw(paid_with_tag(tag))
+}
+
+// A pocket with a second output at its address (without its NFT), while the
+// safe also pays a key: the load into that script is counted once.
+test withdraw_counts_a_script_once_whatever_its_outputs() {
+  let tx = top_up(
+    100 * tusd_unit,
+    0,
+    state(paid, finish, 0, 0),
+    state(paid, finish, 100 * tusd_unit, 0),
+    noon,
+  )
+  withdraw(
+    Transaction {
+      ..tx,
+      outputs: [
+        safe_output(
+          balance - 600 * tusd_unit,
+          state(paid, finish, 100 * tusd_unit, 0),
+        ),
+        pocket_out(100 * tusd_unit),
+        Output {
+          address: from_script(pocket_hash),
+          value: assets.from_lovelace(2_000_000),
+          datum: NoDatum,
+          reference_script: None,
+        },
+        key_output(supplier_key, tusd(500 * tusd_unit)),
+      ],
+    },
+  )
 }

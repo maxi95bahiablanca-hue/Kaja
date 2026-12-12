@@ -19,8 +19,8 @@ use cardano/transaction.{Transaction}
 use contracts_library/settings/utils.{get_settings_datum}
 use contracts_library/smart_wallet/withdrawal
 use kaja/billing.{
-  Prices, SubState, first_instant, last_instant, net_into_other_scripts, paid_to,
-  period_end_of, safe_outflow,
+  Prices, SubState, first_instant, last_instant, net_into_other_scripts,
+  paid_for, period_end_of, safe_outflow,
 }
 
 /// - `wallet` / `wallet_token_name`: the safe.
@@ -77,6 +77,9 @@ validator subscription(
   /// and the base for every period "paid until" moves forward by.
   withdraw(_redeemer: Data, account: Credential, self: Transaction) {
     expect Script(own_hash) = account
+    // What a payment to the protocol names to count for this safe: its script hash.
+    expect Script(safe_hash) = wallet
+    let safe_tag: Data = safe_hash
     expect current: SubState = withdrawal.own_withdrawal_data_in(
       self,
       wallet,
@@ -150,7 +153,8 @@ validator subscription(
       (prices.lot_price <= max_lot_price)?,
       (prices.lot_size >= min_lot_size)?,
       (period_end >= current.period_end)?,
-      (paid_to(self, protocol, asset_policy, asset_name) == periods * prices.base + new_lots * prices.lot_price)?,
+      // Only what is paid naming this safe counts (see `paid_for`).
+      (paid_for(self, protocol, safe_tag, asset_policy, asset_name) == periods * prices.base + new_lots * prices.lot_price)?,
       (next == SubState {
         paid_until: next.paid_until,
         period_end,

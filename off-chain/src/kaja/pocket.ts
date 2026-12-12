@@ -425,8 +425,13 @@ export async function safeSpendParts(
       // A pocket's deposit redeemer points at the output labelled "wallet":
       // the safe's continuation needs a label of its own.
       .map((part) => (part.kind === "output" ? ({ ...part, label: "safe" } as TxPart) : part)),
+    // The payment names the safe (its script hash): it counts for this safe only.
     spend.due > 0n &&
-      output({ address: safe.subscription.protocolAddress, value: [{ unit, quantity: spend.due.toString() }] }),
+      output({
+        address: safe.subscription.protocolAddress,
+        value: [{ unit, quantity: spend.due.toString() }],
+        datum: { type: "inline", data: walletRef(safe).walletHash },
+      }),
     referenceInput({ utxo: inlineDatumOnly(priceUtxo) }),
   ];
 }
@@ -476,7 +481,10 @@ export class ProtocolAddressError extends Error {
 }
 
 /** A CIP-20 message part for an optional note, or nothing. */
-const noteParts = (note?: string): PartEntry => (note && note.trim() ? message({ text: note.trim().slice(0, 256) }) : false);
+/** A payment's note, trimmed to 256 characters, never in the middle of one (an emoji, an accented letter written as two). */
+export const noteText = (note: string): string => Array.from(note.trim()).slice(0, 256).join("");
+
+const noteParts = (note?: string): PartEntry => (note && note.trim() ? message({ text: noteText(note) }) : false);
 
 /**
  * Pay `amount` of the stablecoin from the safe to any address (the owner

@@ -6,7 +6,7 @@ use aiken/collection/list
 use aiken/interval.{Finite, Interval}
 use cardano/address.{Address, Credential, Script}
 use cardano/assets.{AssetName, PolicyId}
-use cardano/transaction.{Output, Transaction}
+use cardano/transaction.{InlineDatum, Output, Transaction}
 use contracts_library/smart_wallet/checks.{sum_at_credential}
 
 /// The safe's subscription, kept in its `spenders` map.
@@ -79,36 +79,55 @@ pub fn safe_outflow(
 }
 
 /// How much of the asset this transaction moves into script addresses other
-/// than the safe's: what script outputs hold minus what script inputs held.
-/// Pockets are scripts; suppliers, the owner and the protocol are keys.
+/// than the safe's: for each such script, what its outputs hold minus what its
+/// inputs held, counting only the scripts that gain. A script that loses (an
+/// input of the asset from somewhere else) does not offset one that gains, so
+/// money parked in another script and taken out in the same transaction that
+/// loads a pocket cannot hide the load. Pockets are scripts; suppliers, the
+/// owner and the protocol are keys.
 pub fn net_into_other_scripts(
   self: Transaction,
   safe: Credential,
   policy: PolicyId,
   name: AssetName,
 ) -> Int {
-  let other_script = fn(output: Output) {
-    when output.address.payment_credential is {
-      Script(_) -> output.address.payment_credential != safe
-      _ -> False
-    }
-  }
-  quantity(self.outputs, other_script, policy, name) - quantity(
-    list.map(self.inputs, fn(i) { i.output }),
-    other_script,
-    policy,
-    name,
+  let inputs = list.map(self.inputs, fn(i) { i.output })
+  let gaining = list.foldl(
+    self.outputs,
+    [],
+    fn(output, seen) {
+      let credential = output.address.payment_credential
+      when credential is {
+        Script(_) ->
+          if credential == safe || list.has(seen, credential) {
+            seen
+          } else {
+            [credential, ..seen]
+          }
+        _ -> seen
+      }
+    },
   )
-}
-
-/// How much of the asset the outputs at exactly `address` hold.
-pub fn paid_to(
-  self: Transaction,
-  address: Address,
-  policy: PolicyId,
-  name: AssetName,
-) -> Int {
-  quantity(self.outputs, fn(output) { output.address == address }, policy, name)
+  list.foldl(
+    gaining,
+    0,
+    fn(credential, total) {
+      let at = fn(output: Output) {
+        output.address.payment_credential == credential
+      }
+      let net = quantity(self.outputs, at, policy, name) - quantity(
+        inputs,
+        at,
+        policy,
+        name,
+      )
+      if net > 0 {
+        total + net
+      } else {
+        total
+      }
+    },
+  )
 }
 
 /// The end of the one period the whole validity range falls in (periods of
@@ -154,4 +173,24 @@ pub fn last_instant(range: Interval) -> Int {
   } else {
     upper - 1
   }
+}
+
+/// How much of the asset the outputs at exactly `address` hold that name
+/// `safe` in their inline datum: a payment counts for one safe only, so one
+/// payment cannot settle the subscriptions of two safes spent together.
+pub fn paid_for(
+  self: Transaction,
+  address: Address,
+  safe: Data,
+  policy: PolicyId,
+  name: AssetName,
+) -> Int {
+  quantity(
+    self.outputs,
+    fn(output) {
+      output.address == address && output.datum == InlineDatum(safe)
+    },
+    policy,
+    name,
+  )
 }
