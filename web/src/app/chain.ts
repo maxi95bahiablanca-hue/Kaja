@@ -651,10 +651,12 @@ export class KajaApp {
   }
 
   /** The time of the chain's latest block: never ahead of the ledger, unlike the local clock. */
-  // The chain's time, read at most every 20 seconds (in between, advanced by the clock).
+  // The chain's time, read at most every 20 seconds. Not advanced by the
+  // clock in between: a transaction may not start after the ledger's last
+  // block (it would be refused as outside its validity until the next one).
   private tipCache: { tip: number; at: number } | null = null;
   private async tipTime(): Promise<number> {
-    if (this.tipCache && Date.now() - this.tipCache.at < 20_000) return this.tipCache.tip + (Date.now() - this.tipCache.at);
+    if (this.tipCache && Date.now() - this.tipCache.at < 20_000) return this.tipCache.tip;
     const tip = await this.readTip();
     this.tipCache = { tip, at: Date.now() };
     return tip;
