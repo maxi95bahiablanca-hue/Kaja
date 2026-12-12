@@ -12,7 +12,9 @@
 // Preprod only. The wallet's recovery phrase is read from a file outside the
 // repository (FAUCET_WALLET_FILE, a JSON file {"mnemonic": "..."}, mode 600)
 // and never printed. Chain access is Koios, which needs no key. See README.md.
-import { readFileSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -22,6 +24,7 @@ import { Board, BoardError, httpStatus } from "./board.mjs";
 import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
+import { Pool } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -194,7 +197,17 @@ function send(res, status, body, origin) {
 
 /** A board token on a read: in a header, so it stays out of any address log (the query still works, for pages not yet reloaded). */
 const tokenOf = (req, url) => String(req.headers["x-kaja-token"] ?? "") || (url.searchParams.get("token") ?? "");
-const ipOf = (req) => clientIp(req.headers, req.socket.remoteAddress);
+// The pool's own browser (pool-fill.mjs) marks its requests with a secret made
+// at start and known to this process and its child only: they count as one
+// visitor of their own per business prepared, not as the server's address.
+const POOL_SECRET = randomBytes(24).toString("hex");
+let poolRun = randomBytes(6).toString("hex");
+const fromPool = (req) => {
+  const given = Buffer.from(String(req.headers["x-kaja-pool"] ?? ""));
+  const secret = Buffer.from(POOL_SECRET);
+  return given.length === secret.length && timingSafeEqual(given, secret);
+};
+const ipOf = (req) => (fromPool(req) ? `pool:${poolRun}` : clientIp(req.headers, req.socket.remoteAddress));
 
 /** A small budget for board writes: 60 a minute per visitor. */
 const writes = new Map();
@@ -294,6 +307,53 @@ const robots = new Robots({
 const robotTick = () => robots.tick().catch((error) => console.error(`${new Date().toISOString()} robots: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(robotTick, 5_000));
 setTimeout(robotTick, 5_000);
 
+// The pool of businesses already prepared (pool.mjs): taken by visitors who
+// open the app, made again in the background, one at a time, by a headless
+// browser on the app's own page (FAUCET_POOL_APP_URL). It fills only while the
+// faucet keeps, after one more business, its reserve for visitors.
+const POOL_APP_URL = env("FAUCET_POOL_APP_URL", "");
+const pool = new Pool({ dir: DATA_DIR, size: Number(env("FAUCET_POOL_SIZE", "3")), perIpPerDay: Number(env("FAUCET_POOL_PER_IP_PER_DAY", "4")) });
+let filling = false;
+let nextFillAt = 0;
+async function fillPool() {
+  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt) return;
+  // A business costs a visitor's payment, its top-ups and a test manager's
+  // fees: filled only when, after that, the reserve for visitors is still there.
+  const boxCost = AMOUNT_ADA + 3n * TOPUP_ADA + 15n;
+  if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS) + boxCost) * ADA) return;
+  filling = true;
+  poolRun = randomBytes(6).toString("hex");
+  const out = join(DATA_DIR, `pool-fill-${poolRun}.json`);
+  const started = Date.now();
+  const child = spawn(process.execPath, [new URL("./pool-fill.mjs", import.meta.url).pathname], {
+    env: { ...process.env, POOL_APP_URL, POOL_SECRET, POOL_OUT: out, POOL_CHROME: env("FAUCET_POOL_CHROME", "/usr/bin/google-chrome") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const relay = (chunk) => {
+    for (const line of String(chunk).split("\n")) if (line.startsWith("pool-fill ")) console.log(`${new Date().toISOString()} ${line.slice(0, 160)}`);
+  };
+  child.stdout.on("data", relay);
+  // Its errors, a few lines (they never hold a key: the child prints none).
+  child.stderr.on("data", (chunk) => console.error(`${new Date().toISOString()} pool-fill: ${String(chunk).split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`));
+  const timer = setTimeout(() => child.kill("SIGKILL"), 35 * 60_000);
+  child.on("exit", (code) => {
+    clearTimeout(timer);
+    try {
+      if (code !== 0) throw new Error(`exited with ${code}`);
+      pool.add(JSON.parse(readFileSync(out, "utf-8")));
+      console.log(`${new Date().toISOString()} pool: a business is ready in ${Math.round((Date.now() - started) / 1000)} s (${pool.count} ready)`);
+    } catch (error) {
+      nextFillAt = Date.now() + 15 * 60_000;
+      console.error(`${new Date().toISOString()} pool: preparing failed (${String(error?.message ?? error).slice(0, 120)}); again in 15 min`);
+    } finally {
+      rmSync(out, { force: true });
+      filling = false;
+    }
+  });
+}
+const poolTick = () => fillPool().catch((error) => console.error(`${new Date().toISOString()} pool: ${String(error?.message ?? error).slice(0, 160)}`)).finally(() => setTimeout(poolTick, 60_000));
+setTimeout(poolTick, 20_000);
+
 /** What /health says, kept for 15 s: it reads the chain. */
 let healthCache = { at: 0, value: null };
 async function health() {
@@ -302,7 +362,7 @@ async function health() {
   // How many more visitors it can fund now (the reserve kept back); `low` when only a few.
   const spare = ada - MIN_BALANCE_ADA - AMOUNT_ADA * RESERVE_VISITORS;
   const visitorsLeft = spare > 0n ? Number(spare / AMOUNT_ADA) : 0;
-  const value = { ok: true, balanceAda: Number(ada), amountAda: Number(AMOUNT_ADA), visitorsLeft, low: visitorsLeft < LOW_VISITORS };
+  const value = { ok: true, balanceAda: Number(ada), amountAda: Number(AMOUNT_ADA), visitorsLeft, low: visitorsLeft < LOW_VISITORS, ready: pool.count };
   healthCache = { at: Date.now(), value };
   return value;
 }
@@ -356,6 +416,15 @@ const server = createServer(async (req, res) => {
       if (parts[0] === "invites" && parts[2] === "payments") return send(res, 200, board.payment(parts[1], b.token, b), origin);
       if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);
       throw new BoardError(404, "not found");
+    }
+
+    // A business already prepared, for a visitor who opens the app: once, to one visitor.
+    if (parts[0] === "pool" && parts[1] === "claim" && parts.length === 2 && req.method === "POST") {
+      const taken = pool.take(ip);
+      if (taken.refusal) return send(res, taken.refusal === "none ready" ? 404 : 429, { error: taken.refusal }, origin);
+      console.log(`${new Date().toISOString()} pool: a business went to a visitor (${pool.count} ready)`);
+      void fillPool().catch(() => {});
+      return send(res, 200, { storage: taken.storage }, origin);
     }
 
     // A top-up for an address it funded today.

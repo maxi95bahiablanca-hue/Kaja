@@ -3,7 +3,7 @@
 // the chain).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -17,10 +17,13 @@ let server;
 
 before(async () => {
   const brewed = MeshWallet.brew();
+  // One business prepared, as the pool keeps it.
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(join(dir, "data", "pool.json"), JSON.stringify({ ready: [{ id: "a", createdAt: 1, storage: { "kaja.demo-owner.v1": '["one"]' } }], taken: [] }));
   writeFileSync(join(dir, "wallet.json"), JSON.stringify({ mnemonic: Array.isArray(brewed) ? brewed.join(" ") : String(brewed) }), { mode: 0o600 });
   server = spawn(process.execPath, ["server.mjs"], {
     cwd: new URL(".", import.meta.url).pathname,
-    env: { ...process.env, FAUCET_WALLET_FILE: join(dir, "wallet.json"), FAUCET_DATA_DIR: join(dir, "data"), FAUCET_PORT: String(port), RECYCLE: "off", KEEPER: "off", DEMETER_PROJECT_ID: "" },
+    env: { ...process.env, FAUCET_WALLET_FILE: join(dir, "wallet.json"), FAUCET_DATA_DIR: join(dir, "data"), FAUCET_PORT: String(port), RECYCLE: "off", KEEPER: "off", FAUCET_POOL_APP_URL: "", DEMETER_PROJECT_ID: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   await new Promise((resolve, reject) => {
@@ -82,4 +85,20 @@ test("going too fast is refused with when to come back (Retry-After)", async () 
   }
   assert.ok(refused, "a refusal");
   assert.equal(refused.headers.get("retry-after"), "5");
+});
+
+test("a prepared business goes to the first visitor who asks, once; then there is none, and no key is logged", async () => {
+  let logged = "";
+  server.stdout.on("data", (c) => (logged += String(c)));
+  const asks = await Promise.all([post("/grifo/pool/claim", {}), post("/grifo/pool/claim", {}), post("/grifo/pool/claim", {})]);
+  const got = asks.filter((r) => r.status === 200);
+  assert.equal(got.length, 1);
+  assert.deepEqual((await got[0].json()).storage, { "kaja.demo-owner.v1": '["one"]' });
+  assert.deepEqual(asks.map((r) => r.status).sort(), [200, 404, 404]);
+  // From another site: refused like any write.
+  assert.equal((await post("/grifo/pool/claim", {}, { "content-type": "application/json", "sec-fetch-site": "cross-site" })).status, 415);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(logged.includes("went to a visitor"));
+  assert.ok(!logged.includes("one"));
+  assert.ok(!readFileSync(join(dir, "data", "pool.json"), "utf-8").includes("one"));
 });

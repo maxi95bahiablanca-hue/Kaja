@@ -223,3 +223,5 @@ button.row { width: 100%; background: none; border: 0; color: inherit; font: inh
 .row.tech > :not(summary) { margin-top: 6px; display: block; overflow-wrap: anywhere; }
 .row .meta .s.wrap { white-space: normal; }
 .amt.soft { color: var(--soft); }
+
+.app-loading { min-height: 100dvh; display: grid; place-items: center; color: var(--ink-2, #555); background: var(--bg); }

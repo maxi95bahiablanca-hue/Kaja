@@ -11,6 +11,7 @@ import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
 import { settle, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
+import { claimPrepared, firstVisit } from "./pool";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
 import {
@@ -322,6 +323,22 @@ export function App() {
     },
     [explain],
   );
+
+  // Opening the app in a new browser: in at once, with a business already
+  // prepared (with some history) from the site's pool, or, when none is
+  // ready, a new one prepared here. #fresh asks for a new one.
+  const [auto, setAuto] = useState(() => firstVisit({ join: !!join, claim: !!claim }));
+  useEffect(() => {
+    if (!auto) return;
+    void (async () => {
+      const fresh = window.location.hash === "#fresh";
+      if (fresh) history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (!fresh && FAUCET_URL) await claimPrepared(FAUCET_URL).catch(() => false);
+      await enter({ kind: "browser" });
+      setAuto(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Back to the panel after a reload.
   useEffect(() => {
@@ -708,6 +725,7 @@ export function App() {
   // ------------------------------------------------------------ screens
 
   if (claim) return <ClaimApp t={t} lang={lang} link={claim.link} explain={explain} />;
+  if (!kaja && auto) return <div className="app-loading" role="status" aria-label={t.entry.entering}><Icon name="loader" className="spin" /></div>;
   if (!kaja) return <Entry t={t} lang={lang} setLang={setLang} entering={entering} onEnter={enter} sheet={sheet} setSheet={setSheet} toast={toast} setToast={setToast} join={join} />;
   if (join)
     return (

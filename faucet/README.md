@@ -102,6 +102,8 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `CHAIN_PER_MINUTE` | `600` | Requests a minute per page (the app sends a random id per tab) that reach the provider; a page with a test manager at work reads a lot |
 | `CHAIN_SUBMITS_PER_MINUTE` | `30` | Transactions a minute per visitor sent or evaluated |
 | `KEEPER_PER_TICK` | `3` | Scheduled installments sent a minute at most, so visitors are not kept waiting behind them |
+| `FAUCET_POOL_APP_URL` | (none: no pool) | The app's page the pool's headless browser prepares businesses on, e.g. `https://kaja.metaboss.com.ar/app.html` (needs Chrome: `FAUCET_POOL_CHROME`, `/usr/bin/google-chrome`) |
+| `FAUCET_POOL_SIZE`, `FAUCET_POOL_PER_IP_PER_DAY` | `3`, `4` | Businesses kept ready; how many one connection can take a day |
 
 Behind Caddy, same origin as the web app. Every connection then comes from
 127.0.0.1, so the service takes the visitor's IP from the last

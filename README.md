@@ -15,6 +15,16 @@ being able to do anything else with the money.
 > Work in progress, started on 10 December 2026 for the Cardano DevX Hackathon.
 > Testnet only, not audited.
 
+**Try it** (preprod, test money, no wallet or account needed):
+
+- The site: https://kaja.metaboss.com.ar
+- The app, straight in: https://kaja.metaboss.com.ar/app.html. A new browser
+  gets a business already prepared, with some history (payments, a payment
+  link received, a scheduled payment, a test manager whose request waits for
+  your approval) and sees its panel at once; each browser its own, and a
+  reload comes back to it. When none is ready, one is prepared in a couple of
+  minutes. To enter with your own wallet instead: More, then Sign out.
+
 **Pitch** (who pays, how Kaja earns, measured costs, path to mainnet), in
 Spanish and English: [`docs/PITCH.md`](docs/PITCH.md).
 
@@ -88,7 +98,15 @@ describes how the components fit together.
 
 ## Web app
 
-Hosted frontend: https://kaja.metaboss.com.ar
+Hosted frontend: https://kaja.metaboss.com.ar (the app: https://kaja.metaboss.com.ar/app.html; `/demo` leads there too).
+
+**Businesses prepared ahead.** The service keeps a few businesses ready
+(`FAUCET_POOL_SIZE`, 3), each prepared by a headless browser on the app's own
+page (`FAUCET_POOL_APP_URL`, [`faucet/pool-fill.mjs`](faucet/pool-fill.mjs)),
+one at a time, and only while the faucet keeps its reserve for visitors. A
+visitor's browser takes one with `POST /grifo/pool/claim`: test keys only,
+handed out once, to one browser, then forgotten by the service; a few per
+connection a day. `app.html#fresh` prepares a new one instead.
 
 ```bash
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
@@ -169,7 +187,7 @@ with Google through UTXOS; until then the button does not show).
 
 ```bash
 just build          # or the app alone: just -f web/Justfile build
-# output: web/dist/  (index.html, app.html, assets/, shots/; no server code, no secrets)
+# output: web/dist/  (index.html, app.html, assets/, shots/, demo/ (leads to app.html); no server code, no secrets)
 ```
 
 A host that has only Node 22 (no Aiken, no `just`) builds it from the
