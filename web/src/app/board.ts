@@ -79,6 +79,10 @@ export const startRobot = (id: string, managerToken: string, lang: "es" | "en" =
 /** The owner follows the test manager with the owner's token (the link's is spent once it accepts). */
 export const robotStatus = (id: string, ownerToken: string) => call<{ state: string; code?: string }>(`/robots/${encodeURIComponent(id)}`, { token: ownerToken });
 
+/** The business's new name, for the manager's screen. */
+export const renameOnBoard = (id: string, token: string, shop: string) =>
+  call<Invite>(`/invites/${encodeURIComponent(id)}/shop`, { method: "POST", body: { token, shop } });
+
 export const cancelInvite = (id: string, token: string) =>
   call<Invite>(`/invites/${encodeURIComponent(id)}/cancel`, { method: "POST", body: { token } });
 

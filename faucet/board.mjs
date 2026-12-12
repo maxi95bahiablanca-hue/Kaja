@@ -142,6 +142,18 @@ export class Board {
     return this.#view(invite);
   }
 
+  /** The owner renames the business: the manager's screen shows the new name. */
+  renameShop(inviteId, tokenValue, shop) {
+    const { invite, side } = this.#invite(inviteId, tokenValue);
+    if (side !== "owner") throw new BoardError(403, "only the owner renames");
+    const name = text(shop, 60);
+    if (!name) throw new BoardError(400, "a name is needed");
+    this.#write();
+    invite.shop = name;
+    this.#save();
+    return this.#view(invite);
+  }
+
   /** The owner hands the manager the pocket's public plan (JSON text, as the app keeps it). */
   setPocket(inviteId, tokenValue, plan) {
     const { invite, side } = this.#invite(inviteId, tokenValue);

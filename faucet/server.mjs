@@ -235,6 +235,8 @@ async function passThrough(req, res, path, search, origin) {
     const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(path);
     if (tx) return reply(res, 200, "application/json", Buffer.from(JSON.stringify({ hash: tx[1], inputs: [], outputs: [] })));
     if (/^addresses\/[a-z0-9_]+\/utxos(\/[a-z0-9]+)?$/.test(path)) return reply(res, 200, "application/json", Buffer.from("[]"));
+    // A handle ($name) nobody holds: no holders, not an error.
+    if (/^assets\/[0-9a-f]{56,120}\/addresses$/.test(path)) return reply(res, 200, "application/json", Buffer.from("[]"));
   }
   if (upstream.status >= 400 && upstream.status !== 404) console.error(`${new Date().toISOString()} chain ${req.method} ${path.slice(0, 60)} -> ${upstream.status} ${body.toString("utf-8").slice(0, 1500)}`);
   return reply(res, upstream.status, type, body);
@@ -332,6 +334,7 @@ const server = createServer(async (req, res) => {
       if (parts[0] === "invites" && parts[2] === "accept") return send(res, 200, board.accept(parts[1], b.token, b), origin);
       if (parts[0] === "invites" && parts[2] === "pocket") return send(res, 200, board.setPocket(parts[1], b.token, b.plan), origin);
       if (parts[0] === "invites" && parts[2] === "cancel") return send(res, 200, board.cancel(parts[1], b.token), origin);
+      if (parts[0] === "invites" && parts[2] === "shop") return send(res, 200, board.renameShop(parts[1], b.token, b.shop), origin);
       if (parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.request(parts[1], b.token, b), origin);
       if (parts[0] === "invites" && parts[2] === "payments") return send(res, 200, board.payment(parts[1], b.token, b), origin);
       if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);

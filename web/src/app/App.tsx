@@ -2,11 +2,13 @@
 // The chain code (./chain) loads only once the visitor enters.
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { renameOnBoard } from "./board";
 import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBoard, inviteLink, joinFromHash, listRequests, pairingCode, type PayRequest, robotStatus, startRobot, testContacts } from "./board";
 import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
+import { relabel } from "./relabel";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
@@ -300,7 +302,7 @@ export function App() {
               await new Promise((r) => setTimeout(r, 10_000));
             }
           })();
-        setActivity(kept0);
+        setActivity(relabel(kept0, initialLang()));
         const kept = loadShop(k.keyHash);
         setShopState(kept);
         setKaja(k);
@@ -489,7 +491,11 @@ export function App() {
         return undefined;
       } finally {
         if (!row.quiet) setBusy(false);
+        // Again a little later too: the chain's indexer (and a short cache
+        // in front of it) can show the old balance for some seconds.
         void refresh();
+        setTimeout(() => void refresh(), 8_000);
+        setTimeout(() => void refresh(), 20_000);
       }
     },
     [kaja, explain, refresh],
@@ -553,6 +559,11 @@ export function App() {
       document.removeEventListener("click", swallow, true);
     };
   }, [sheet]);
+
+  // The activity's fixed words follow the language on screen.
+  useEffect(() => {
+    setActivity((list) => relabel(list, lang));
+  }, [lang]);
 
   // ------------------------------------------------------------ screens
 
@@ -690,7 +701,11 @@ export function App() {
               if ((added.length || moved.length) && !window.confirm(t.more.contactsChange(added, moved))) return;
               setShop(s);
             }}
-            onRename={(name) => setShop({ ...shop, name })}
+            onRename={(name) => {
+              setShop({ ...shop, name });
+              // Managers see the new name too.
+              for (const inv of [...shop.managers.map((m) => m.invite).filter((x): x is NonNullable<typeof x> => !!x), ...(shop.invites ?? [])]) void renameOnBoard(inv.id, inv.ownerToken, name).catch(() => {});
+            }}
             activity={activity}
             onSignOut={signOut}
             onForget={() => {
@@ -1739,12 +1754,19 @@ function TeamSheet({ t, lang, shop, status, onClose, onSheet, onRobot }: { t: T;
           return (
             <button key={i} className="row" onClick={() => onSheet({ kind: "manager", i })}>
               <div className="ic">{initials(m.name)}</div>
-              <div className="meta"><div className="t">{m.name}</div><div className="s">{s && !s.open ? t.home.closed : `${s ? money(s.left, lang) : "—"} · ${t.team.perDay(money(m.pocket.pocket.cap, lang))}`}</div></div>
+              <div className="meta"><div className="t">{m.name}</div><div className="s">{s && !s.open ? t.home.closed : `${s ? money(s.left < s.balance ? s.left : s.balance, lang) : "—"} · ${t.team.perDay(money(m.pocket.pocket.cap, lang))}`}</div></div>
               <Icon name="chev" />
             </button>
           );
         })}
-        {shop.managers.length === 0 && <p className="empty">{t.home.noManagers}</p>}
+        {/* Invited and not yet given a pocket: here too, as on the panel. */}
+        {(shop.invites ?? []).map((inv) => (
+          <div key={inv.id} className="row">
+            <div className="ic">{initials(inv.name)}</div>
+            <div className="meta"><div className="t">{inv.name}</div><div className="s">{t.team.invitedState}</div></div>
+          </div>
+        ))}
+        {shop.managers.length === 0 && (shop.invites ?? []).length === 0 && <p className="empty">{t.home.noManagers}</p>}
       </div>
       <button className="btn accent" style={{ marginTop: 12 }} onClick={() => onSheet({ kind: "addManager" })}><Icon name="plus" />{t.team.add}</button>
       {onRobot && <button className="btn ghost" style={{ marginTop: 10 }} onClick={onRobot}><Icon name="plus" />{t.team.robot}</button>}
@@ -2009,7 +2031,8 @@ function More(p: {
     const blob = new Blob([shopToJson(p.shop)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `kaja-${p.shop.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "caja"}.json`;
+    // Accents and ñ kept as their letters ("Café Peña" → kaja-cafe-pena.json).
+    a.download = `kaja-${p.shop.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "caja"}.json`;
     a.click();
   };
   return (

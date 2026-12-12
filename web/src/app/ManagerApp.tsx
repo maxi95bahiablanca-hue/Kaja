@@ -164,7 +164,19 @@ export function ManagerApp(p: {
             )}
 
             <div className="section-h"><h2>{t.manager.movements}</h2></div>
-            <Movements t={t} lang={lang} list={p.activity.slice(0, 8)} />
+            {/* What the owner paid for this manager, on approval, shows here too. */}
+            <Movements
+              t={t}
+              lang={lang}
+              list={[
+                ...p.activity,
+                ...requests
+                  .filter((r) => r.status === "approved" && r.tx)
+                  .map((r) => ({ id: `ok-${r.id}`, at: r.createdAt, kind: "request" as const, title: nameOf(r.to), amount: `-${r.amount}`, note: t.manager.approvedByOwner, status: "done" as const, tx: r.tx })),
+              ]
+                .sort((a, b) => b.at - a.at)
+                .slice(0, 8)}
+            />
           </>
         )}
       </main>
@@ -237,7 +249,7 @@ function ManagerPaySheet(p: {
         </>
       )}
       <AmountInput lang={lang} value={text} onChange={setText} />
-      <p className="hint">{t.manager.leftToday(money(p.left, lang))}</p>
+      <p className="hint">{t.manager.leftToday(money(p.left < p.balance ? p.left : p.balance, lang))}</p>
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
       {valid && !direct && <p className="hint" style={{ color: "var(--stop)" }}>{!listed ? t.manager.needsApprovalOther : t.manager.needsApprovalCap}</p>}
       {direct || !valid ? (

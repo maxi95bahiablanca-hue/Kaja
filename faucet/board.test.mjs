@@ -57,6 +57,15 @@ test("an invitation expires after a day, can be cancelled, and is given only onc
   assert.throws(() => board.cancel(b.id, fresh), /only the owner/);
 });
 
+test("the owner renames the business; the manager sees it, and only the owner can", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  assert.equal(board.renameShop(id, ownerToken, "Café Central").shop, "Café Central");
+  assert.equal(board.getInvite(id, managerToken).shop, "Café Central");
+  assert.throws(() => board.renameShop(id, managerToken, "Mío"), /only the owner/);
+  assert.throws(() => board.renameShop(id, ownerToken, "  "), /a name/);
+});
+
 test("hostile ids reach nothing: __proto__, constructor", () => {
   const board = new Board();
   for (const id of ["__proto__", "constructor", "hasOwnProperty"]) {

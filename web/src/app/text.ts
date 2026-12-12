@@ -50,7 +50,7 @@ const es = {
     movements: "Últimos movimientos",
     noMovements: "Acá vas a ver cada pago y cada carga.",
     brake: "Freno",
-    brakeText: { off: "Frena todos los pagos de los encargados", on: "Frenado: los encargados no pueden pagar", starting: "Frenando…", releasing: "Soltando el freno…", pending: "Quedó propuesto sin aplicar y ya no frena: tocá para aplicarlo" },
+    brakeText: { off: "Frena todos los pagos de los encargados", on: "Frenado: los encargados no pueden pagar", starting: "Frenando…", releasing: "Soltando el freno: los encargados vuelven a pagar en unos 3 minutos", pending: "Quedó propuesto sin aplicar y ya no frena: tocá para aplicarlo" },
     closed: "cerrado",
     braked: "Frenado: no puede pagar",
     noMoney: "Sin plata en su bolsillo",
@@ -91,6 +91,7 @@ const es = {
   },
   team: {
     robot: "Sumar un encargado de prueba",
+    invitedState: "Invitado: falta que acepte o que le des el bolsillo",
     robotName: "Encargado de prueba",
     robotCode: (code: string) => `El encargado de prueba muestra ${code}`,
     testTag: "de prueba",
@@ -170,6 +171,7 @@ const es = {
   },
   manager: {
     waitTitle: (shop: string) => (shop ? `Listo: ${shop} ya sabe que sos vos` : "Listo"),
+    approvedByOwner: "aprobado y pagado por el dueño",
     acceptTitle: (shop: string) => (shop ? `${shop} te invita a pagar por el negocio` : "Te invitan a pagar por un negocio"),
     acceptText: "Si aceptás, el dueño ve un código de 4 números en su celular y el mismo en el tuyo: confírmenlo por llamada o en persona antes de que te dé el bolsillo.",
     accept: "Aceptar la invitación",
@@ -413,7 +415,7 @@ const en: Text = {
     movements: "Latest activity",
     noMovements: "Every payment and load shows up here.",
     brake: "Brake",
-    brakeText: { off: "Stops every manager payment", on: "On: managers cannot pay", starting: "Pulling the brake…", releasing: "Releasing the brake…", pending: "Proposed but never applied, so it no longer holds: tap to apply it" },
+    brakeText: { off: "Stops every manager payment", on: "On: managers cannot pay", starting: "Pulling the brake…", releasing: "Releasing the brake: managers can pay again in about 3 minutes", pending: "Proposed but never applied, so it no longer holds: tap to apply it" },
     closed: "closed",
     braked: "Braked: cannot pay",
     noMoney: "Nothing in their pocket",
@@ -454,6 +456,7 @@ const en: Text = {
   },
   team: {
     robot: "Add a test manager",
+    invitedState: "Invited: waiting to accept or for their pocket",
     robotName: "Test manager",
     robotCode: (code: string) => `The test manager shows ${code}`,
     testTag: "test",
@@ -533,6 +536,7 @@ const en: Text = {
   },
   manager: {
     waitTitle: (shop: string) => (shop ? `Done: ${shop} knows it is you` : "Done"),
+    approvedByOwner: "approved and paid by the owner",
     acceptTitle: (shop: string) => (shop ? `${shop} invites you to pay for the business` : "You are invited to pay for a business"),
     acceptText: "If you accept, the owner sees a 4-digit code on their phone and the same one on yours: check it on a call or in person before they give you the pocket.",
     accept: "Accept the invitation",
@@ -611,7 +615,7 @@ const en: Text = {
     list: "Contacts",
     pay: "Pay",
     schedule: "Schedule a payment",
-    alias: "Alias",
+    alias: "Handle",
     address: "Address",
     copy: "Copy",
     copied: "Address copied",
