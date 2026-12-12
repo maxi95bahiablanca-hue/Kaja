@@ -94,12 +94,12 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `RECYCLE` | `on` | Every 10 minutes, take back what the test contacts were paid and what finished test managers hold |
 | `FAUCET_MIN_BALANCE_ADA` | `200` | It stops paying when a payment would leave less than this |
 | `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `25` | Limits: minutes between payments to one address (one connection waits a minute: several people may share it), payments per connection a day, payments a day in all |
-| `CHAIN_PER_MINUTE_IP` | `600` | Requests a minute per connection (each page has its own `CHAIN_PER_MINUTE`) |
+| `CHAIN_PER_MINUTE_IP` | `1500` | Requests a minute per connection (each page has its own `CHAIN_PER_MINUTE`) |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
 | `FAUCET_DATA_DIR` | `faucet/data` | Where the shared board is kept |
 | `DEMETER_PROJECT_ID` (or `DEMETER_API_KEY`, the name the off-chain tools use) | (none) | The provider key for `/grifo/chain`; from the environment only |
 | `CHAIN_UPSTREAM` | Demeter preprod | A Blockfrost-compatible base URL |
-| `CHAIN_PER_MINUTE` | `180` | Requests a minute per visitor that reach the provider |
+| `CHAIN_PER_MINUTE` | `600` | Requests a minute per page (the app sends a random id per tab) that reach the provider; a page with a test manager at work reads a lot |
 | `CHAIN_SUBMITS_PER_MINUTE` | `30` | Transactions a minute per visitor sent or evaluated |
 | `KEEPER_PER_TICK` | `3` | Scheduled installments sent a minute at most, so visitors are not kept waiting behind them |
 

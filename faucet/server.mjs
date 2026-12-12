@@ -64,8 +64,8 @@ const chainCache = new ShortCache();
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner
 // and a manager on one wifi do not share one budget; and per connection, a
 // larger one, so new ids buy nothing.
-const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "180")));
-const chainBudgetIp = new Budget(Number(env("CHAIN_PER_MINUTE_IP", "600")));
+const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "600")));
+const chainBudgetIp = new Budget(Number(env("CHAIN_PER_MINUTE_IP", "1500")));
 const sessionOf = (req) => String(req.headers["x-kaja-session"] ?? "").replace(/[^\w-]/g, "").slice(0, 40);
 /** Transactions sent or evaluated, per visitor: a few a minute is a busy person. */
 const submitBudget = new Budget(Number(env("CHAIN_SUBMITS_PER_MINUTE", "30")));
