@@ -50,8 +50,9 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown; t
 export const createInvite = (shop: string, name: string) =>
   call<{ id: string; ownerToken: string; managerToken: string }>("/invites", { method: "POST", body: { shop, name } });
 export const getInvite = (id: string, token: string) => call<Invite>(`/invites/${encodeURIComponent(id)}`, { token });
-export const acceptInvite = (id: string, token: string, address: string, name: string) =>
-  call<Invite>(`/invites/${encodeURIComponent(id)}/accept`, { method: "POST", body: { token, address, name } });
+/** Accepting, with this phone's secret (made and kept before asking), so a lost answer can be asked again by this phone only. */
+export const acceptInvite = (id: string, token: string, address: string, name: string, secret: string) =>
+  call<Invite>(`/invites/${encodeURIComponent(id)}/accept`, { method: "POST", body: { token, address, name, secret } });
 export const givePocket = (id: string, token: string, plan: string) =>
   call<Invite>(`/invites/${encodeURIComponent(id)}/pocket`, { method: "POST", body: { token, plan } });
 export const askApproval = (id: string, token: string, r: { to: string; toName: string; amount: string; note: string }) =>

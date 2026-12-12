@@ -4,7 +4,9 @@
 // the owner to make a payment the rules do not allow). Only public data: no
 // key, no recovery phrase, no signature. Each invitation has two random
 // tokens, one for each side; only a token's holder can write that side.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+
+const secretHash = (s) => (typeof s === "string" && s.length >= 16 ? createHash("sha256").update(s).digest("hex") : null);
 import { mkdirSync } from "node:fs";
 import { isKeyAddress, readJsonOr, writeAtomic } from "./limits.mjs";
 import { join } from "node:path";
@@ -91,7 +93,7 @@ export class Board {
 
   /** What either side may see of an invitation. */
   #view(invite) {
-    const { ownerToken, managerToken, linkToken, ...rest } = invite;
+    const { ownerToken, managerToken, linkToken, secretHash: _secret, ...rest } = invite;
     return rest;
   }
 
@@ -117,12 +119,14 @@ export class Board {
   }
 
   /** The manager accepts, with the address their payments will be signed from. */
-  accept(inviteId, tokenValue, { address, name }, now = Date.now()) {
+  accept(inviteId, tokenValue, { address, name, secret }, now = Date.now()) {
     const { invite, side } = this.#invite(inviteId, tokenValue, { linkOk: true });
     // The answer to accepting was lost: the same phone (same address), with the
     // link, within ten minutes, gets the same token again. Anyone else, nothing.
+    // Proof that it is the same phone: the secret it made before accepting
+    // (its hash kept here), not just the address, which others may learn.
     if (side === "link") {
-      if (invite.address === address && now - (invite.acceptedAt ?? 0) < 10 * 60_000) return { ...this.#view(invite), managerToken: invite.managerToken };
+      if (invite.address === address && invite.secretHash && secretHash(secret) === invite.secretHash && now - (invite.acceptedAt ?? 0) < 10 * 60_000) return { ...this.#view(invite), managerToken: invite.managerToken };
       throw new BoardError(403, "wrong token");
     }
     if (side !== "manager") throw new BoardError(403, "only the invited manager accepts");
@@ -134,7 +138,7 @@ export class Board {
     if (invite.status !== "open") throw new BoardError(409, "already accepted");
     this.#write(now);
     const managerToken = token();
-    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: "accepted", linkToken: invite.managerToken, managerToken, acceptedAt: now });
+    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: "accepted", linkToken: invite.managerToken, managerToken, acceptedAt: now, ...(typeof secret === "string" && secret.length >= 16 ? { secretHash: secretHash(secret) } : {}) });
     this.#save();
     return { ...this.#view(invite), managerToken };
   }
@@ -205,6 +209,9 @@ export class Board {
     if (!isTestAddress(to)) throw new BoardError(400, "a preprod address is needed");
     if (typeof amount !== "string" || !/^\d{1,18}$/.test(amount) || amount === "0") throw new BoardError(400, "an amount in units is needed");
     if (typeof tx !== "string" || !/^[0-9a-f]{64}$/.test(tx)) throw new BoardError(400, "the payment's transaction is needed");
+    // Told again (a retry after a lost answer): the same record, not a second one.
+    const known = Object.values(this.data.requests).find((r) => r.invite === invite.id && r.tx === tx);
+    if (known) return known;
     if (Object.keys(this.data.requests).length >= MAX_REQUESTS) throw new BoardError(507, "the board is full");
     this.#roomFor(invite);
     this.#write(now);

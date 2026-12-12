@@ -36,7 +36,8 @@ export async function submitSurely(o: {
       if (await o.seen(spentAfterDoubt || attempt >= 4 ? 300_000 : 20_000)) return;
       // In doubt only when the provider failed; never when the ledger answered.
       if (TRANSIENT.test(text) && !LEDGER.test(text)) doubt = true;
-      if (spentAfterDoubt || !TRANSIENT.test(text) || attempt >= 4) {
+      // The ledger answered (even inside a 5xx from the provider): no retry.
+      if (spentAfterDoubt || !TRANSIENT.test(text) || LEDGER.test(text) || attempt >= 4) {
         throw Object.assign(error instanceof Error ? error : new Error(text), { kajaTx: o.txHash, kajaMaybeSent: doubt || /already been included/i.test(text) });
       }
       await o.pause(5_000 * attempt);

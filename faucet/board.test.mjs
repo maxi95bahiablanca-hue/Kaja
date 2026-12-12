@@ -114,8 +114,9 @@ test("a connection creates at most 30 invitations a day; an invitation holds at 
   board.createInvite({ shop: "Café", name: "x" }, t0, "5.6.7.8");
   const inv = board.createInvite({ shop: "Café", name: "Lucía" }, t0, "9.9.9.9");
   const fresh = board.accept(inv.id, inv.managerToken, { address: manager, name: "Lucía" }, t0).managerToken;
-  for (let i = 0; i < 200; i++) board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0);
-  assert.throws(() => board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0), /too many records/);
+  const txOf = (i) => i.toString(16).padStart(64, "0");
+  for (let i = 0; i < 200; i++) board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: txOf(i) }, t0);
+  assert.throws(() => board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: txOf(200) }, t0), /too many records/);
 });
 
 test("a request is taken before it is paid: a second tab cannot pay it again", () => {
@@ -144,14 +145,30 @@ test("a request or a report to a script's address is refused: money there is no 
   assert.equal(board.request(id, managerToken, { to: supplier, amount: "5" }).status, "pending");
 });
 
-test("the answer to accepting was lost: the same phone gets its token again, for ten minutes; no one else", () => {
+test("the answer to accepting was lost: the same phone (its secret) gets its token again, for ten minutes; no one else", () => {
   const board = new Board();
   const t0 = 1_000_000_000_000;
   const { id, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" }, t0);
-  const first = board.accept(id, managerToken, { address: manager }, t0);
-  assert.equal(board.accept(id, managerToken, { address: manager }, t0 + 60_000).managerToken, first.managerToken);
-  assert.throws(() => board.accept(id, managerToken, { address: supplier }, t0 + 60_000), /wrong token/);
-  assert.throws(() => board.accept(id, managerToken, { address: manager }, t0 + 11 * 60_000), /wrong token/);
+  const secret = "s".repeat(24);
+  const first = board.accept(id, managerToken, { address: manager, secret }, t0);
+  assert.equal(board.accept(id, managerToken, { address: manager, secret }, t0 + 60_000).managerToken, first.managerToken);
+  // The link and the address are not enough: the phone's secret is.
+  assert.throws(() => board.accept(id, managerToken, { address: manager }, t0 + 60_000), /wrong token/);
+  assert.throws(() => board.accept(id, managerToken, { address: manager, secret: "t".repeat(24) }, t0 + 60_000), /wrong token/);
+  assert.throws(() => board.accept(id, managerToken, { address: supplier, secret }, t0 + 60_000), /wrong token/);
+  assert.throws(() => board.accept(id, managerToken, { address: manager, secret }, t0 + 11 * 60_000), /wrong token/);
+  assert.equal(board.getInvite(id, first.managerToken).secretHash, undefined);
   // The link's token still reads nothing.
   assert.throws(() => board.getInvite(id, managerToken), /wrong token/);
+});
+
+test("a payment reported twice (a retry) is one record", () => {
+  const board = new Board();
+  const { id, managerToken, ownerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const fresh = board.accept(id, managerToken, { address: manager }).managerToken;
+  const tx = "ef".repeat(32);
+  const a = board.payment(id, fresh, { to: supplier, toName: "S", amount: "5", note: "", tx });
+  const b = board.payment(id, fresh, { to: supplier, toName: "S", amount: "5", note: "", tx });
+  assert.equal(a.id, b.id);
+  assert.equal(board.requests(id, ownerToken).length, 1);
 });

@@ -468,8 +468,10 @@ export class KajaApp {
     onStage(3);
     // The safe starts with the test dollars the wallet holds (up to 1,000).
     const usd = (await this.balances()).usd;
-    this.openedWith = usd > 1_000n * USD ? 1_000n * USD : usd;
-    await this.build(draft.safe, step, this.openedWith);
+    await this.build(draft.safe, step, usd > 1_000n * USD ? 1_000n * USD : usd);
+    // What the safe holds now (a resumed opening may have loaded it before): the first row of the money list.
+    const opened = await findWalletUtxo(this.provider, draft.safe, NETWORK).catch(() => undefined);
+    this.openedWith = opened ? sum([opened], UNIT) : 0n;
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch {

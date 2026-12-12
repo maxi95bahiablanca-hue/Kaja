@@ -139,7 +139,10 @@ async function sendBuilt(built) {
   await built.sign();
   // Failing from here on, it may still go in later: the visitor's turn is not given back.
   const txHash = await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen }).catch((error) => {
-    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { maybeSent: true });
+    // The ledger's own refusal: it surely did not go (the visitor's turn is given back).
+    const text = `${error?.message ?? error} ${error?.cause ?? ""}`;
+    const refused = /BadInputs|ValueNotConserved|OutsideValidity|ScriptFailure|FeeTooSmall|ConwayUtxowFailure|MissingVKey/.test(text);
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { maybeSent: !refused });
   });
   return { txHash, inputs: (built.inputs ?? []).map((i) => ({ txHash: i.txHash, outputIndex: i.outputIndex })) };
 }
@@ -425,8 +428,10 @@ async function keep() {
   for (const [ref, at] of skipped) if (Date.now() - at > 86_400_000) skipped.delete(ref);
   const all = await findSchedules(provider, "preprod");
   let sent = 0;
+  let tried = 0;
   for (const item of all) {
-    if (sent >= KEEPER_PER_TICK) break;
+    // At most three sent, and at most six tried, a minute.
+    if (sent >= KEEPER_PER_TICK || tried >= 2 * KEEPER_PER_TICK) break;
     const ref = `${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`;
     if (skipped.has(ref)) continue;
     // One that just failed for the network waits five minutes, so it cannot hold back the others.
@@ -441,6 +446,7 @@ async function keep() {
       continue;
     }
     // Built and sent in turn with the faucet's other payments; only the ones that went count for the minute.
+    tried += 1;
     const txHash = await queue
       .run(async () => {
         const built = await executeSchedule({ provider, network: "preprod", wallet }, item.utxo, await tipTime());

@@ -90,7 +90,13 @@ export type Activity = {
   amount?: string;
   note?: string;
   who?: string;
-  status: "signing" | "waiting" | "done" | "failed";
+  /** "unsure": it was sent and may have gone in; the chain decides (pending.ts). */
+  status: "signing" | "waiting" | "done" | "failed" | "unsure";
+  /** An approval: the manager's request it pays, and the invitation it belongs to. */
+  requestId?: string;
+  inviteId?: string;
+  /** The approval was told to the board (approved with its transaction). */
+  answered?: boolean;
   tx?: string;
   error?: string;
   /** For a payment by link: the link's id. */
@@ -211,4 +217,16 @@ export function forgetAll(): void {
   } catch {
     // Nothing kept, nothing to forget.
   }
+}
+
+/** This phone's secret for accepting an invitation: made once, kept before it is used. */
+export function acceptSecret(id: string): string {
+  const key = `kaja.app.join.secret.${id}`;
+  const kept = read(key);
+  if (kept) return kept;
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  const made = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  write(key, made);
+  return made;
 }

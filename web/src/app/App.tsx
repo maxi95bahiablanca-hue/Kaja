@@ -9,6 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
+import { settle, unsettledFor } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
@@ -251,6 +252,8 @@ export function App() {
   const explain = useCallback(
     (error: unknown): string => {
       const e = error as { kajaCode?: string; status?: number; message?: string; info?: string };
+      // A message already written for the person: shown as it is.
+      if (e?.kajaCode === "text" && e.message) return e.message;
       if (e?.kajaCode === "wrongNetwork") return t.errors.wrongNetwork;
       // An invitation link that expired, was used, or never was: said as such.
       if (e?.kajaCode === "board" && e.status === 409 && /being paid|already answered/.test(e.message ?? "")) return t.errors.alreadyAnswered;
@@ -272,7 +275,7 @@ export function App() {
       if (holds) return t.errors.pocketHolds(money(BigInt(holds[1]!), lang));
       if (/is not one of the pocket's suppliers/.test(text)) return t.errors.notSupplier;
       if (/subscription lapsed/.test(text)) return t.errors.lapsed;
-      if (/No wallet UTxO|could not be read from the chain|safe or the brake could not be read/i.test(text)) return t.errors.safeMissing;
+      if (/The wallet was not found on chain|The safe or the brake could not be read/i.test(text)) return t.errors.safeMissing;
       const cause = (error as { cause?: unknown })?.cause;
       console.warn("kaja: error", text.slice(0, 400), cause ? `| cause: ${String((cause as Error)?.message ?? cause).slice(0, 600)}` : "");
       return t.errors.generic;
@@ -303,31 +306,8 @@ export function App() {
         // does); without one, nothing went out and the row goes.
         const kept0 = loadActivity(k.keyHash)
           .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
-          .map((a) => (a.status === "signing" ? { ...a, status: "waiting" as const } : a));
+          .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
         saveActivity(k.keyHash, kept0);
-        const unsure = kept0.filter((a) => a.status === "waiting" && a.tx);
-        if (unsure.length > 0)
-          void (async () => {
-            const settle = (id: string, patch: Partial<Activity>) =>
-              setActivity((list) => {
-                const next = list.map((a) => (a.id === id ? { ...a, ...patch } : a));
-                saveActivity(k.keyHash, next);
-                return next;
-              });
-            for (let n = 0, open = [...unsure]; n < 30 && open.length > 0; n++) {
-              for (const a of [...open]) {
-                if (await k.txSeen(a.tx!)) {
-                  // An operation of several transactions may have stopped after this one: said so.
-                  const several = ["load", "unschedule", "manager", "open", "brake", "request"].includes(a.kind);
-                  settle(a.id, several ? { status: "done", error: TEXT[initialLang()].errors.lastStepUnsure } : { status: "done" });
-                  open = open.filter((x) => x.id !== a.id);
-                }
-              }
-              if (open.length === 0) break;
-              if (n === 29) for (const a of open) settle(a.id, { status: "failed", error: TEXT[initialLang()].errors.notConfirmed });
-              await new Promise((r) => setTimeout(r, 10_000));
-            }
-          })();
         setActivity(relabel(kept0, initialLang()));
         const kept = loadShop(k.keyHash);
         setShopState(kept);
@@ -377,6 +357,42 @@ export function App() {
     const theirs = (s.contacts ?? []).filter((c) => suppliers.includes(c.address)).map((c) => ({ name: c.name, address: c.address }));
     await givePocket(m.invite.id, m.invite.ownerToken, managerViewToJson({ version: 1, shopName: s.name, safe: s.safe, pause: s.pause, manager: m, contacts: theirs }));
   };
+
+  // Rows of operations this page is running now (pending.ts leaves them alone).
+  const running = useRef(new Set<string>());
+  const activityRef = useRef<Activity[]>([]);
+  activityRef.current = activity;
+
+  /**
+   * Settle what was sent and not seen through (pending.ts): rows by the
+   * chain, approvals by telling the board. On entering, and on every refresh.
+   */
+  const reconcile = useCallback(async () => {
+    if (!kaja || !shop) return;
+    const decisions = await settle(activityRef.current, { seen: (tx) => kaja.txSeen(tx), now: Date.now(), running: running.current });
+    for (const d of decisions) {
+      const row = activityRef.current.find((a) => a.id === d.id);
+      if (!row) continue;
+      let answered: boolean | undefined;
+      if (d.answer && row.requestId) {
+        const inv = shop.managers.find((m) => m.invite?.id === row.inviteId)?.invite;
+        if (inv) answered = await answerRequest(row.requestId, inv.ownerToken, d.answer, d.answer === "approved" ? row.tx : undefined).then(() => true, (e) => /already answered/.test(String((e as Error)?.message)));
+      }
+      const several = ["load", "unschedule", "manager", "open", "brake", "request", "close"].includes(row.kind);
+      const patch: Partial<Activity> = {
+        ...(d.status ? { status: d.status } : {}),
+        ...(d.status === "done" && several && row.status !== "done" ? { error: t.errors.lastStepUnsure } : {}),
+        ...(d.status === "failed" ? { error: t.errors.notConfirmed } : {}),
+        ...(answered ? { answered: true } : {}),
+      };
+      if (Object.keys(patch).length === 0) continue;
+      setActivity((list) => {
+        const next = list.map((a) => (a.id === d.id ? { ...a, ...patch } : a));
+        saveActivity(kaja.keyHash, next);
+        return next;
+      });
+    }
+  }, [kaja, shop, t]);
 
   // The last status read, for polls that should not restart whenever it changes.
   const statusRef = useRef<AppStatus | null>(null);
@@ -440,7 +456,8 @@ export function App() {
     if (!now) return;
     const before = loadSeen(kaja.keyHash);
     // Cancellations under way or done (a failed one leaves the schedule there): not installments.
-    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule" && a.status !== "failed").map((a) => a.note ?? ""));
+    // A cancellation that failed after sending (its second step, loading the safe) may still have cancelled: one with a transaction counts.
+    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule" && (a.status !== "failed" || !!a.tx)).map((a) => a.note ?? ""));
     const paid: Activity[] = [];
     for (const old of before) {
       const same = (x: ScheduleItem) => x.schedule.beneficiary === old.beneficiary && String(x.schedule.amount) === old.amount && x.schedule.every === old.every;
@@ -490,6 +507,7 @@ export function App() {
     void pollBoard();
     void pollSchedules();
     void pollLinks();
+    void reconcile();
     try {
       rules.current = kaja.ruleHashes(shop);
       setStatus(await kaja.status(shop));
@@ -515,9 +533,13 @@ export function App() {
 
   /** Run an operation as one row of the activity list, which changes state in place. */
   const track = useCallback(
-    async <T,>(row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean }, task: (step: Step) => Promise<T>): Promise<T | undefined> => {
+    async <T,>(
+      row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
+      task: (step: Step) => Promise<T>,
+    ): Promise<T | undefined> => {
       if (!kaja) return undefined;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      running.current.add(id);
       const owner = kaja.keyHash;
       const update = (patch: Partial<Activity>) =>
         setActivity((list) => {
@@ -526,7 +548,7 @@ export function App() {
           return next;
         });
       setActivity((list) => {
-        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, link: row.link, to: row.to, status: "signing" }, ...list];
+        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, link: row.link, to: row.to, status: "signing", ...(row.requestId ? { requestId: row.requestId, inviteId: row.inviteId } : {}) }, ...list];
         saveActivity(owner, next);
         return next;
       });
@@ -538,6 +560,16 @@ export function App() {
         update({ status: "done" });
         return result;
       } catch (error) {
+        // Sent, and it may have gone in: not a failure. The row keeps its
+        // transaction and the chain decides (pending.ts); nothing offers to
+        // do it again meanwhile.
+        const maybe = error as { kajaMaybeSent?: boolean; kajaTx?: string };
+        if (maybe?.kajaMaybeSent) {
+          update({ status: "unsure", ...(maybe.kajaTx ? { tx: maybe.kajaTx } : {}) });
+          if (!row.quiet) setToast(t.errors.unsure);
+          row.onUnsure?.();
+          return undefined;
+        }
         const why = explain(error);
         if (row.quiet) {
           // Work done in the background: a failure leaves no row and no message.
@@ -553,6 +585,7 @@ export function App() {
         setToast(why);
         return undefined;
       } finally {
+        running.current.delete(id);
         if (!row.quiet) setBusy(false);
         // Again a little later too: the chain's indexer (and a short cache
         // in front of it) can show the old balance for some seconds.
@@ -561,7 +594,7 @@ export function App() {
         setTimeout(() => void refresh(), 20_000);
       }
     },
-    [kaja, explain, refresh],
+    [kaja, explain, refresh, t],
   );
 
   // A brake change left half done (the page was closed before it was applied):
@@ -590,7 +623,8 @@ export function App() {
     const held = BigInt(item.utxo.output.amount.find((a) => a.unit !== "lovelace")?.quantity ?? "0");
     // Into the safe, unless the safe is of an earlier version (it cannot take it): then it stays in the wallet, and that is said.
     const intoSafe = !status?.outdated && !status?.missing;
-    if (!window.confirm(intoSafe ? t.agenda.cancelConfirm(title, money(held, lang)) : t.agenda.cancelToWallet(title, money(held, lang)))) return;
+    const ask = intoSafe ? t.agenda.cancelConfirm(title, money(held, lang)) : status?.missing ? t.agenda.cancelNoSafe(title, money(held, lang)) : t.agenda.cancelToWallet(title, money(held, lang));
+    if (!window.confirm(ask)) return;
     setCancelling((list) => [...list, key]);
     try {
       await track({ kind: "unschedule", title, amount: held, who: t.you, note: key }, async (step) => {
@@ -867,7 +901,8 @@ export function App() {
             setSheet(null);
             setPendingRequests((list) => list.filter((x) => x.request.id !== request.id));
             const m = shop.managers[i];
-            void track({ kind: "request", title: contactName(shop.contacts, request.to) ?? shortAddress(request.to), amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
+            // The row carries the request: whatever happens, the board is told once the chain says (pending.ts).
+            void track({ kind: "request", title: contactName(shop.contacts, request.to) ?? shortAddress(request.to), amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to, requestId: request.id, inviteId: m.invite!.id }, async (step) => {
               // Taken on the board first: another tab, or a second tap, cannot pay it again.
               await answerRequest(request.id, m.invite!.ownerToken, "paying");
               let tx: string;
@@ -878,11 +913,14 @@ export function App() {
                 if (!(error as { kajaMaybeSent?: boolean })?.kajaMaybeSent) await answerRequest(request.id, m.invite!.ownerToken, "pending").catch(() => {});
                 throw error;
               }
-              // Said on the board with its transaction, trying a few times: it was paid.
-              for (let n = 0; n < 4; n++) {
-                if (await answerRequest(request.id, m.invite!.ownerToken, "approved", tx).then(() => true, () => false)) break;
-                await new Promise((r) => setTimeout(r, 3_000 * (n + 1)));
-              }
+              // Said on the board with its transaction; if the board does not take it now, the row says so and it is told later.
+              const told = await answerRequest(request.id, m.invite!.ownerToken, "approved", tx).then(() => true, () => false);
+              if (told)
+                setActivity((list) => {
+                  const next = list.map((a) => (a.requestId === request.id && a.tx === tx ? { ...a, answered: true } : a));
+                  saveActivity(kaja.keyHash, next);
+                  return next;
+                });
               return tx;
             });
           }}
@@ -891,6 +929,7 @@ export function App() {
             setSheet(null);
             void answerRequest(request.id, shop.managers[i].invite!.ownerToken, "rejected").then(() => void refresh()).catch((e) => setToast(explain(e)));
           }}
+          unsettled={unsettledFor(activity, sheet.request.id)}
           onBackToPending={() => {
             const { request, i } = sheet;
             setSheet(null);
@@ -938,15 +977,14 @@ export function App() {
             setSheet(null);
             void track({ kind: "suppliers", title: shop.managers[i].name, who: t.you }, async (step) => {
               const entry = await kaja.setSuppliers(shop, i, list, step);
-              let next = shop;
-              updateShop((s) => {
-                next = {
-                  ...s,
-                  managers: s.managers.map((m, j) => (j === i ? entry : m)),
-                  contacts: [...(s.contacts ?? []), ...names.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))],
-                };
-                return next;
-              });
+              // From the business as it is now (React may run an updater later: not relied on for the value).
+              const s = shopRef.current ?? shop;
+              const next = {
+                ...s,
+                managers: s.managers.map((m, j) => (j === i ? entry : m)),
+                contacts: [...(s.contacts ?? []), ...names.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))],
+              };
+              setShop(next);
               // The manager's screen gets the new list too.
               await publishPlan(next, entry).catch(() => {});
             });
@@ -1003,8 +1041,14 @@ export function App() {
             const link: SentLink = { id: linkHash, key, name: x.name, note: x.note, amount: x.amount.toString(), at: Date.now(), state: "waiting" };
             // Kept with its key before the money goes: a page closed meanwhile can still share it or take it back.
             updateShop((shop) => ({ ...shop, links: [{ ...link, state: "sending" }, ...(shop.links ?? [])] }));
-            const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
-            updateShop((shop) => ({ ...shop, links: tx ? (shop.links ?? []).map((l) => (l.id === linkHash ? link : l)) : (shop.links ?? []).filter((l) => l.id !== linkHash) }));
+            let unsure = false;
+            const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash, onUnsure: () => (unsure = true) }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
+            // Sent: waiting (put back if a poll dropped it meanwhile). Maybe sent: kept "sending", with its key,
+            // until the chain says. Surely not sent: dropped.
+            updateShop((shop) => {
+              const others = (shop.links ?? []).filter((l) => l.id !== linkHash);
+              return { ...shop, links: tx ? [link, ...others] : unsure ? [{ ...link, state: "sending" }, ...others] : others };
+            });
             if (!tx) return;
             setSheet({ kind: "linkReady", link });
           })();
@@ -1439,10 +1483,11 @@ function Home(p: {
         </div>
       )}
       {/* Before the managers are stopped by a lapsed subscription: said three days ahead. */}
-      {status && !status.missing && status.paidUntil > 0 && status.paidUntil - Date.now() < 3 * 86_400_000 && (
+      {/* Managers stop when the subscription is past its 7 days of grace: said three days before. */}
+      {status && !status.missing && status.paidUntil > 0 && status.paidUntil + p.shop.safe.subscription.grace - Date.now() < 3 * 86_400_000 && (
         <button className="card notice" onClick={() => p.onTab("more")} style={{ marginTop: 14, textAlign: "left" }}>
           <div className="ic warn"><Icon name="alert" /></div>
-          <div className="meta"><div className="t">{status.paidUntil < Date.now() ? t.home.subLapsed : t.home.subSoon(day(status.paidUntil, lang))}</div></div>
+          <div className="meta"><div className="t">{status.paidUntil + p.shop.safe.subscription.grace < Date.now() ? t.home.subLapsed : t.home.subSoon(day(status.paidUntil + p.shop.safe.subscription.grace, lang))}</div></div>
         </button>
       )}
       <section className="balance" aria-live="polite">
@@ -2082,6 +2127,8 @@ function ApproveSheet(p: {
   pocket?: bigint;
   /** For a request left "paying": back to waiting, when the owner checked it was not paid. */
   onBackToPending?: () => void;
+  /** This browser has an operation for this request not yet settled. */
+  unsettled?: boolean;
   onTopUp: () => void;
   busy: boolean;
   onClose: () => void;
@@ -2094,8 +2141,9 @@ function ApproveSheet(p: {
     return (
       <SheetFrame title={t.approvals.title} onClose={p.onClose}>
         <div className="amount" style={{ cursor: "default" }}>{money(request.amount, lang)}</div>
-        <p className="lede">{t.approvals.stuck}</p>
-        {p.onBackToPending && <button className="btn" disabled={p.busy} onClick={p.onBackToPending}>{t.approvals.backToPending}</button>}
+        {/* While this browser has its payment unsettled, the chain decides: nothing to do here. */}
+        <p className="lede">{p.unsettled ? t.approvals.settling : t.approvals.stuck}</p>
+        {p.onBackToPending && !p.unsettled && <button className="btn" disabled={p.busy} onClick={p.onBackToPending}>{t.approvals.backToPending}</button>}
       </SheetFrame>
     );
   // Who gets the money is named from the owner's own contacts, by address;

@@ -7,7 +7,7 @@ import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from 
 import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
-import { type Activity, type AppShop, loadManagerView, loadShop, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
+import { acceptSecret, type Activity, type AppShop, loadManagerView, loadShop, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
 import { type Lang, money, parseMoney, splitMoney, TEXT, when } from "./text";
 
 type T = (typeof TEXT)["es"];
@@ -36,6 +36,7 @@ export function ManagerApp(p: {
   const [needAccept, setNeedAccept] = useState(false);
   const [accepting, setAccepting] = useState(false);
   const lastBalance = useRef<bigint | null>(null);
+  const lastPlan = useRef<string | null>(null);
   const paidRecently = useRef(false);
   const [toppedUp, setToppedUp] = useState<Activity[]>([]);
   // The invitation no longer works (cancelled, expired, taken by another phone): said once, and no more polling.
@@ -66,13 +67,27 @@ export function ManagerApp(p: {
         return;
       }
       if (invite.plan && invite.address === kaja.address) {
-        const next = managerViewFromJson(invite.plan);
-        saveManagerView(join.id, next);
-        setView(next);
+        // Only when the plan changed: a new object each poll would restart the polling (and read the chain over and over).
+        if (invite.plan !== lastPlan.current) {
+          lastPlan.current = invite.plan;
+          const next = managerViewFromJson(invite.plan);
+          saveManagerView(join.id, next);
+          setView(next);
+        }
       }
       setRequests(await listRequests(join.id, tok));
     } catch (error) {
       const status = (error as { status?: number })?.status;
+      // The link's token answered 403: maybe this phone accepted and lost the
+      // answer. Asked again with this phone's secret; only then gone.
+      if (status === 403 && tok === join.token) {
+        const again = await acceptInvite(join.id, tok, kaja.address, shopName, acceptSecret(join.id)).catch(() => null);
+        if (again?.managerToken) {
+          saveJoin({ id: join.id, token: again.managerToken });
+          setTok(again.managerToken);
+          return;
+        }
+      }
       if (status === 403 || status === 404 || status === 410) {
         setGone(true);
         return;
@@ -90,7 +105,7 @@ export function ManagerApp(p: {
       let invite: Awaited<ReturnType<typeof acceptInvite>> | null = null;
       for (let n = 0; ; n++) {
         try {
-          invite = await acceptInvite(join.id, tok, kaja.address, shopName);
+          invite = await acceptInvite(join.id, tok, kaja.address, shopName, acceptSecret(join.id));
           break;
         } catch (error) {
           const status = (error as { status?: number })?.status;
@@ -253,7 +268,8 @@ export function ManagerApp(p: {
                       if (await reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).then(() => true, () => false)) return;
                       await new Promise((r) => setTimeout(r, 3_000 * (n + 1)));
                     }
-                    p.onError(new Error(t.manager.notReported));
+                    // Said as it is (the payment went out): not turned into "try again".
+                    p.onError(Object.assign(new Error(t.manager.notReported), { kajaCode: "text" }));
                   })();
                 void refresh();
               });
@@ -310,13 +326,13 @@ function ManagerPaySheet(p: {
       <AmountInput lang={lang} value={text} onChange={setText} />
       <p className="hint">{t.manager.leftToday(money(p.left < p.balance ? p.left : p.balance, lang))}</p>
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
-      {/* More than the pocket holds: neither paying nor asking can do it; the owner has to top it up first. */}
+      {/* More than the pocket holds: it cannot be paid now, but the owner can add money and approve it. */}
       {valid && amount! > p.balance ? (
-        <p className="err" role="alert" style={{ margin: "6px 2px" }}>{t.errors.pocketHolds(money(p.balance, lang))}</p>
+        <p className="err" role="alert" style={{ margin: "6px 2px" }}>{t.manager.overPocket(money(p.balance, lang))}</p>
       ) : valid && !direct ? (
         <p className="hint" style={{ color: "var(--stop)" }}>{!listed ? t.manager.needsApprovalOther : t.manager.needsApprovalCap}</p>
       ) : null}
-      {valid && amount! > p.balance ? null : direct || !valid ? (
+      {direct || !valid ? (
         <button className="btn accent" disabled={p.busy || !valid} onClick={() => amount && p.onPay({ to, name, amount, note })}>{t.pay.button(amount ? money(amount, lang) : "")}</button>
       ) : (
         <button className="btn accent" disabled={p.busy} onClick={() => amount && p.onAsk({ to, name, amount, note })}><Icon name="send" />{t.manager.ask}</button>
