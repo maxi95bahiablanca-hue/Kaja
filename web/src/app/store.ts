@@ -90,6 +90,8 @@ export type Activity = {
   amount?: string;
   note?: string;
   who?: string;
+  /** When its (last) transaction was signed and about to be sent: its validity runs from about then. */
+  sentAt?: number;
   /** "unsure": it was sent and may have gone in; the chain decides (pending.ts). */
   status: "signing" | "waiting" | "done" | "failed" | "unsure";
   /** An approval: the manager's request it pays, and the invitation it belongs to. */
@@ -157,7 +159,23 @@ export function loadActivity(owner: string): Activity[] {
   }
 }
 
-export const saveActivity = (owner: string, list: Activity[]) => write(`${ACTIVITY}.${owner}`, JSON.stringify(list.slice(0, 200)));
+/** Rows this page dropped on purpose: a merge never brings them back. */
+const dropped = new Set<string>();
+export const dropActivity = (id: string) => dropped.add(id);
+
+/**
+ * Keep the activity: this page's rows as they are here, merged with rows
+ * another tab of the same business kept meanwhile (by id), newest first.
+ */
+export const saveActivity = (owner: string, list: Activity[]) => {
+  write(`${ACTIVITY}.${owner}`, JSON.stringify(mergeActivity(list, loadActivity(owner), dropped).slice(0, 200)));
+};
+
+export function mergeActivity(mine: Activity[], stored: Activity[], gone: Set<string> = new Set()): Activity[] {
+  const ids = new Set(mine.map((a) => a.id));
+  const theirs = stored.filter((a) => !ids.has(a.id) && !gone.has(a.id));
+  return theirs.length === 0 ? mine : [...mine, ...theirs].sort((a, b) => b.at - a.at);
+}
 
 /** How the visitor entered last time, so a reload comes back to the panel. */
 export type Session = { kind: "browser" } | { kind: "wallet"; wallet: string };

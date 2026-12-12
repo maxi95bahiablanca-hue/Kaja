@@ -100,15 +100,35 @@ type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<nu
 const CHAIN_URL = (import.meta.env.VITE_CHAIN_URL ?? "").trim().replace(/\/+$/, "");
 const usesBlockfrost = CHAIN_URL.length > 0;
 
+/** At most PACE_PER_MINUTE requests a minute from this page: the next one waits its turn. */
+const PACE_PER_MINUTE = 100;
+const paceTimes: number[] = [];
+async function pace(): Promise<void> {
+  for (;;) {
+    const now = Date.now();
+    while (paceTimes.length > 0 && now - paceTimes[0]! > 60_000) paceTimes.shift();
+    if (paceTimes.length < PACE_PER_MINUTE) {
+      paceTimes.push(now);
+      return;
+    }
+    await pause(paceTimes[0]! + 60_000 - now + 50);
+  }
+}
+
 /** A random id for this page, so the site's service budgets each page on its own. */
 const PAGE_SESSION = Math.random().toString(36).slice(2, 12);
 
 function makeProvider() {
   if (usesBlockfrost) {
-    const provider = blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "");
-    // This page's own budget at the site's service (see faucet/server.mjs).
-    const http = (provider as unknown as { _axiosInstance?: { defaults: { headers: { common: Record<string, string> } } } })._axiosInstance;
+    // Two retries at most on a 429 (the service says when), then an error: never a silent empty answer.
+    const provider = blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "", { maxRetries: 2 });
+    // This page's own budget at the site's service (see faucet/server.mjs), and a pace of its own below it.
+    const http = (provider as unknown as { _axiosInstance?: { defaults: { headers: { common: Record<string, string> } }; interceptors: { request: { use: (f: (c: unknown) => Promise<unknown>) => void } } } })._axiosInstance;
     if (http && CHAIN_URL.startsWith("/")) http.defaults.headers.common["x-kaja-session"] = PAGE_SESSION;
+    http?.interceptors.request.use(async (config) => {
+      await pace();
+      return config;
+    });
     return provider;
   }
   return koiosProvider();
@@ -232,13 +252,23 @@ export class KajaApp {
     return txHash;
   }
 
-  /** Whether the chain shows a transaction (false when it does not yet, or cannot be asked). */
-  async txSeen(txHash: string): Promise<boolean> {
-    return (await this.provider.fetchUTxOs(txHash).catch(() => [])).length > 0;
+  /**
+   * Whether the chain shows a transaction: true, false (it answered: not
+   * there), or undefined when it could not be asked (a 429, a 5xx). Only a
+   * real answer decides anything.
+   */
+  async txSeen(txHash: string): Promise<boolean | undefined> {
+    try {
+      return (await this.provider.fetchUTxOs(txHash)).length > 0;
+    } catch (error) {
+      const status = Number(/"status":\s*(\d{3})/.exec(String((error as Error)?.message ?? error))?.[1] ?? (error as { status?: number })?.status ?? 0);
+      return status === 404 ? false : undefined;
+    }
   }
 
   async balances(): Promise<{ ada: bigint; usd: bigint }> {
-    const utxos = await this.provider.fetchAddressUTxOs(this.address).catch(() => []);
+    // A failed read is an error: a wallet shown empty would ask the faucet for nothing.
+    const utxos = await this.provider.fetchAddressUTxOs(this.address);
     return { ada: sum(utxos, "lovelace"), usd: sum(utxos, UNIT) };
   }
 
@@ -343,9 +373,13 @@ export class KajaApp {
     }
   }
 
+  // Kaja's prices change with 30 days' notice: read once every ten minutes.
+  private priceCache: { utxo: UTxO; at: number } | null = null;
   private async priceUtxo(): Promise<UTxO> {
+    if (this.priceCache && Date.now() - this.priceCache.at < 600_000) return this.priceCache.utxo;
     const utxo = await findPriceUtxo(this.provider, deployment.subscription.prices.USD!.settings, NETWORK);
     if (!utxo) throw new Error("Kaja's prices could not be read from the chain");
+    this.priceCache = { utxo, at: Date.now() };
     return utxo;
   }
 
@@ -534,12 +568,17 @@ export class KajaApp {
       const pocket = ready ?? (await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash, cap: m.cap, suppliers: m.suppliers }), step));
       await this.build(pocket, step);
       // The manager pays the network's fees in ADA: give them some to start.
+      // The pocket is made: from here on the manager is the business's, whatever the gift of ADA does.
       if (!opts.noAda) {
-        const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
-          [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
-          { payer: this.wallet },
-        );
-        await this.send(built, step);
+        try {
+          const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+            [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
+            { payer: this.wallet },
+          );
+          await this.send(built, step);
+        } catch (error) {
+          console.warn("kaja: the manager's ADA did not go", String((error as Error)?.message ?? error).slice(0, 200));
+        }
       }
       return { name: m.name, address: m.managerAddress, pocket };
     });
@@ -612,7 +651,16 @@ export class KajaApp {
   }
 
   /** The time of the chain's latest block: never ahead of the ledger, unlike the local clock. */
+  // The chain's time, read at most every 20 seconds (in between, advanced by the clock).
+  private tipCache: { tip: number; at: number } | null = null;
   private async tipTime(): Promise<number> {
+    if (this.tipCache && Date.now() - this.tipCache.at < 20_000) return this.tipCache.tip + (Date.now() - this.tipCache.at);
+    const tip = await this.readTip();
+    this.tipCache = { tip, at: Date.now() };
+    return tip;
+  }
+
+  private async readTip(): Promise<number> {
     try {
       if (usesBlockfrost) {
         const block = (await this.provider.get("blocks/latest")) as { time?: number };
@@ -761,9 +809,16 @@ export class KajaApp {
     return this.send(built, step, { signed: true });
   }
 
+  private legacyCache: Promise<{ utxo: UTxO; schedule: Schedule }[]> | null = null;
+
   /** The owner's scheduled payments, soonest first; those at an earlier version of the script (not executed any more) say so. */
   async schedules(): Promise<{ utxo: UTxO; schedule: Schedule; legacy?: boolean }[]> {
-    const [mine, old] = await Promise.all([findSchedules(this.provider, NETWORK, this.address), findLegacySchedules(this.provider, NETWORK, this.address).catch(() => [])]);
+    // Earlier versions' schedules only change when the owner cancels one: read once per visit (and after a cancel).
+    this.legacyCache ??= findLegacySchedules(this.provider, NETWORK, this.address).catch(() => {
+      this.legacyCache = null;
+      return [];
+    });
+    const [mine, old] = await Promise.all([findSchedules(this.provider, NETWORK, this.address), this.legacyCache]);
     return [...mine, ...old.map((x) => ({ ...x, legacy: true }))].sort((a, b) => a.schedule.due - b.schedule.due);
   }
 
@@ -782,6 +837,7 @@ export class KajaApp {
 
   /** Cancel a scheduled payment: what is left of it comes back to the owner's wallet. */
   async cancelScheduled(utxo: UTxO, step: Step): Promise<string> {
+    this.legacyCache = null;
     return this.exclusive(5_000_000n, async () => {
       return this.send(await cancelSchedule(this.input(), utxo), step);
     });
@@ -794,13 +850,13 @@ export class KajaApp {
     const chainNow = await this.tipTime().catch(() => Date.now());
     const [safeUtxo, brake, priceUtxo, wallet] = await Promise.all([
       findWalletUtxo(this.provider, shop.safe, NETWORK),
-      this.brakeSettings(shop).read().catch(() => null),
+      this.brakeSettings(shop).read(),
       this.priceUtxo().catch(() => null),
       this.balances(),
     ]);
     const managers = await Promise.all(
       shop.managers.map(async (m) => {
-        const utxo = await findWalletUtxo(this.provider, m.pocket, NETWORK).catch(() => undefined);
+        const utxo = await findWalletUtxo(this.provider, m.pocket, NETWORK); // A failed read is an error (the last status stays), never a closed pocket.
         return {
           name: m.name,
           open: utxo !== undefined,

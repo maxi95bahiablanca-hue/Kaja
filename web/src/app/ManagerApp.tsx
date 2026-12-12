@@ -7,6 +7,7 @@ import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from 
 import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
+import { unsettledLike } from "./pending";
 import { acceptSecret, type Activity, type AppShop, loadManagerView, loadShop, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
 import { type Lang, money, parseMoney, splitMoney, TEXT, when } from "./text";
 
@@ -37,6 +38,16 @@ export function ManagerApp(p: {
   const [accepting, setAccepting] = useState(false);
   const lastBalance = useRef<bigint | null>(null);
   const lastPlan = useRef<string | null>(null);
+
+  // A payment that settled later (it was unsure, the page closed): told to the owner then (the board keeps one record per transaction).
+  useEffect(() => {
+    const unreported = p.activity.filter((a) => a.kind === "pay" && a.status === "done" && a.tx && a.to && a.amount && !isReported(join.id, a.tx));
+    for (const a of unreported)
+      void reportPayment(join.id, tok, { to: a.to!, toName: a.title, amount: (-BigInt(a.amount!)).toString(), note: a.note ?? "", tx: a.tx! }).then(
+        () => markReported(join.id, a.tx!),
+        () => {},
+      );
+  }, [p.activity, join.id, tok]);
   const paidRecently = useRef(false);
   const [toppedUp, setToppedUp] = useState<Activity[]>([]);
   // The invitation no longer works (cancelled, expired, taken by another phone): said once, and no more polling.
@@ -248,6 +259,7 @@ export function ManagerApp(p: {
       </main>
       {paying && view && shop && mine && (
         <ManagerPaySheet
+          activity={p.activity}
           t={t}
           lang={lang}
           view={view}
@@ -265,7 +277,10 @@ export function ManagerApp(p: {
                 if (tx)
                   void (async () => {
                     for (let n = 0; n < 4; n++) {
-                      if (await reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).then(() => true, () => false)) return;
+                      if (await reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).then(() => true, () => false)) {
+                        markReported(join.id, tx);
+                        return;
+                      }
                       await new Promise((r) => setTimeout(r, 3_000 * (n + 1)));
                     }
                     // Said as it is (the payment went out): not turned into "try again".
@@ -293,6 +308,8 @@ function ManagerPaySheet(p: {
   left: bigint;
   balance: bigint;
   busy: boolean;
+  /** This phone's activity: a payment like this one not settled yet is not offered again. */
+  activity: Activity[];
   onClose: () => void;
   onPay: (x: { to: string; name: string; amount: bigint; note: string }) => void;
   onAsk: (x: { to: string; name: string; amount: bigint; note: string }) => void;
@@ -332,11 +349,30 @@ function ManagerPaySheet(p: {
       ) : valid && !direct ? (
         <p className="hint" style={{ color: "var(--stop)" }}>{!listed ? t.manager.needsApprovalOther : t.manager.needsApprovalCap}</p>
       ) : null}
+      {valid && unsettledLike(p.activity, to, amount!) && <p className="err" role="alert" style={{ margin: "6px 2px" }}>{t.pay.unsettled}</p>}
       {direct || !valid ? (
-        <button className="btn accent" disabled={p.busy || !valid} onClick={() => amount && p.onPay({ to, name, amount, note })}>{t.pay.button(amount ? money(amount, lang) : "")}</button>
+        <button className="btn accent" disabled={p.busy || !valid || unsettledLike(p.activity, to, amount!)} onClick={() => amount && p.onPay({ to, name, amount, note })}>{t.pay.button(amount ? money(amount, lang) : "")}</button>
       ) : (
         <button className="btn accent" disabled={p.busy} onClick={() => amount && p.onAsk({ to, name, amount, note })}><Icon name="send" />{t.manager.ask}</button>
       )}
     </SheetFrame>
   );
 }
+
+const REPORTED = "kaja.app.reported.v1";
+const reportedSet = (id: string): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(`${REPORTED}.${id}`) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+/** Whether this manager's payment was told to the owner's board. */
+const isReported = (id: string, tx: string) => reportedSet(id).includes(tx);
+const markReported = (id: string, tx: string) => {
+  try {
+    localStorage.setItem(`${REPORTED}.${id}`, JSON.stringify([...reportedSet(id), tx].slice(-200)));
+  } catch {
+    // Without storage it may be told twice: the board keeps one record per transaction.
+  }
+};

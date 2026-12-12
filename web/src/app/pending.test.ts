@@ -4,8 +4,8 @@ import { settle, unsettledFor, UNSURE_FOR_MS } from "./pending";
 import type { Activity } from "./store";
 
 const row = (over: Partial<Activity>): Activity => ({ id: "r", at: 0, kind: "pay", title: "x", status: "unsure", ...over });
-const run = (rows: Activity[], seen: string[] = [], now = 60_000, running: string[] = []) =>
-  settle(rows, { seen: async (tx) => seen.includes(tx), now, running: new Set(running) });
+const run = (rows: Activity[], seen: string[] = [], now = 60_000, running: string[] = [], down = false) =>
+  settle(rows, { seen: async (tx) => (down ? undefined : seen.includes(tx)), now, running: new Set(running) });
 
 describe("settling what was sent", () => {
   it("an approval whose payment shows is done, and the board is told approved", async () => {
@@ -27,5 +27,23 @@ describe("settling what was sent", () => {
   it("rows being worked on now are left alone; nothing sent did not go", async () => {
     expect(await run([row({ status: "signing", tx: "aa" })], [], 60_000, ["r"])).toEqual([]);
     expect(await run([row({ status: "signing" })])).toEqual([{ id: "r", status: "failed" }]);
+  });
+});
+
+describe("only the chain's real answer decides", () => {
+  it("a 429 or a 5xx (no answer) decides nothing, even after the validity", async () => {
+    expect(await run([row({ tx: "aa", requestId: "q" })], [], UNSURE_FOR_MS + 1, [], true)).toEqual([]);
+  });
+  it("not there is decided from when it was sent, not from when the row was made", async () => {
+    expect(await run([row({ tx: "aa", at: 0, sentAt: UNSURE_FOR_MS })], [], UNSURE_FOR_MS + 1)).toEqual([]);
+  });
+  it("a row taken as not gone that shows after all is done, and the board is told approved", async () => {
+    expect(await run([row({ tx: "aa", status: "failed", requestId: "q" })], ["aa"], 3_600_000)).toEqual([{ id: "r", status: "done", late: true, answer: "approved" }]);
+  });
+  it("a payment like an unsettled one is not offered again", async () => {
+    const { unsettledLike } = await import("./pending");
+    const rows = [row({ status: "unsure", to: "addr_test1x", amount: "-5000000", tx: "aa" })];
+    expect(unsettledLike(rows, "addr_test1x", 5_000_000n)).toBe(true);
+    expect(unsettledLike(rows, "addr_test1x", 6_000_000n)).toBe(false);
   });
 });

@@ -30,10 +30,6 @@ export type Network = keyof typeof NETWORK_IDS;
  * when neither is set.
  */
 export function publicProviderConfig(network: Network): ProviderConfig | null {
-  // A Blockfrost-compatible pass-through that adds its own key (the public
-  // site's /grifo/chain): no key here at all. Read-only checks use it.
-  const passThrough = (process.env.KAJA_CHAIN_URL ?? "").trim();
-  if (passThrough) return { kind: "blockfrost", url: passThrough.replace(/\/+$/, "") };
   const demeter = (process.env.DEMETER_API_KEY ?? "").trim().replace(/^dmtr_/, "");
   if (demeter) {
     return {
@@ -46,6 +42,10 @@ export function publicProviderConfig(network: Network): ProviderConfig | null {
   if (blockfrost) {
     return { kind: "blockfrost", url: `https://cardano-${network}.blockfrost.io/api/v0`, projectId: blockfrost };
   }
+  // Only when no key is set: a Blockfrost-compatible pass-through that adds
+  // its own key (the public site's /grifo/chain). Read-only checks use it.
+  const passThrough = (process.env.KAJA_CHAIN_URL ?? "").trim();
+  if (passThrough) return { kind: "blockfrost", url: passThrough.replace(/\/+$/, "") };
   return null;
 }
 

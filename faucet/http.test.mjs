@@ -73,3 +73,13 @@ test("a token on a read goes in a header", async () => {
   assert.equal((await r.json()).status, "open");
   assert.equal((await fetch(`${base}/grifo/invites/${created.id}`)).status, 403);
 });
+
+test("going too fast is refused with when to come back (Retry-After)", async () => {
+  let refused = null;
+  for (let i = 0; i < 80 && !refused; i++) {
+    const r = await post("/grifo/invites", { shop: "Café", name: `n${i}` });
+    if (r.status === 429) refused = r;
+  }
+  assert.ok(refused, "a refusal");
+  assert.equal(refused.headers.get("retry-after"), "5");
+});

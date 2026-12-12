@@ -61,6 +61,8 @@ function loadWords() {
 const CHAIN_KEY = (env("DEMETER_PROJECT_ID", "") || env("DEMETER_API_KEY", "")).replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
+/** The reference-script store: read by every pocket's transactions, 5 pages long. */
+const SCRIPT_STORE_ADDRESS = env("SCRIPT_STORE_ADDRESS", "addr_test1wznuzpm03xfnkcgplqxznh29ma55dsa4awd0zajspmgye7cq76hf3");
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner
 // and a manager on one wifi do not share one budget; and per connection, a
 // larger one, so new ids buy nothing.
@@ -183,6 +185,8 @@ function pay(address, { topup = false } = {}) {
 
 function send(res, status, body, origin) {
   const headers = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  // A refusal for going too fast says when to come back (the app waits that long).
+  if (status === 429) headers["retry-after"] = "5";
   if (ALLOW_ORIGIN && origin === ALLOW_ORIGIN) Object.assign(headers, { "access-control-allow-origin": origin, "access-control-allow-headers": "content-type" });
   res.writeHead(status, headers);
   res.end(JSON.stringify(body));
@@ -234,7 +238,13 @@ async function passThrough(req, res, path, search, origin) {
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
   // Kept only when it is a real answer: valid JSON with something in it.
-  if (req.method === "GET" && upstream.status === 200 && cacheable(body)) chainCache.set(url, { status: 200, type, body }, ttl);
+  // Kept: real answers for their time; an empty list for a few seconds
+  // (Mesh asks for a last, empty page every time); the script store's list
+  // for a minute (it changes only when a pocket is made or closed).
+  if (req.method === "GET" && upstream.status === 200) {
+    if (cacheable(body)) chainCache.set(url, { status: 200, type, body }, path.includes(SCRIPT_STORE_ADDRESS) ? Math.max(ttl, 60) : ttl);
+    else if (body.toString("utf-8").trim() === "[]") chainCache.set(url, { status: 200, type, body }, Math.min(ttl, 4));
+  }
   // "Not there yet" is a normal answer while waiting for a transaction, or for
   // an empty address: say it as an empty list, not as a failed request in the
   // visitor's console (the app reads both the same way).

@@ -3,13 +3,21 @@
 // keeps the transaction's hash, and the chain decides. Light: no chain code.
 import type { Activity } from "./store";
 
-/** How long a sent transaction may take to show before it is taken as not gone. */
-export const UNSURE_FOR_MS = 10 * 60_000;
+/**
+ * How long a sent transaction may take to show before it is taken as not
+ * gone: past its validity (the builders give 10 minutes from when it is
+ * made), and a little more.
+ */
+export const UNSURE_FOR_MS = 12 * 60_000;
+/** A row taken as not gone is still looked at for a day: if it shows after all, it was done. */
+export const LOOK_AGAIN_FOR_MS = 24 * 3_600_000;
 
 export type Settlement = {
   id: string;
   /** The row's new state, if it changes. */
   status?: "done" | "failed" | "unsure";
+  /** It showed on the chain after it had been taken as not gone: said to the person. */
+  late?: boolean;
   /** For an approval: what the board is told (approved, with the transaction; or back to waiting). */
   answer?: "approved" | "pending";
 };
@@ -23,12 +31,18 @@ const open = (a: Activity) => a.status === "signing" || a.status === "waiting" |
  * did not go (and its request goes back to waiting); in between it stays
  * unsure. An approval paid but not told to the board is told again.
  */
-export async function settle(rows: Activity[], o: { seen: (tx: string) => Promise<boolean>; now: number; running: Set<string> }): Promise<Settlement[]> {
+export async function settle(rows: Activity[], o: { seen: (tx: string) => Promise<boolean | undefined>; now: number; running: Set<string> }): Promise<Settlement[]> {
   const out: Settlement[] = [];
   for (const a of rows) {
     if (o.running.has(a.id)) continue;
     if (a.status === "done" && a.requestId && !a.answered) {
       out.push({ id: a.id, answer: "approved" });
+      continue;
+    }
+    const sentAt = a.sentAt ?? a.at;
+    // Taken as not gone, but with a transaction: looked at again for a day.
+    if (a.status === "failed" && a.tx && o.now - sentAt < LOOK_AGAIN_FOR_MS) {
+      if ((await o.seen(a.tx)) === true) out.push({ id: a.id, status: "done", late: true, ...(a.requestId ? { answer: "approved" as const } : {}) });
       continue;
     }
     if (!open(a)) continue;
@@ -37,12 +51,28 @@ export async function settle(rows: Activity[], o: { seen: (tx: string) => Promis
       out.push({ id: a.id, status: "failed", ...(a.requestId ? { answer: "pending" as const } : {}) });
       continue;
     }
-    if (await o.seen(a.tx)) out.push({ id: a.id, status: "done", ...(a.requestId ? { answer: "approved" as const } : {}) });
-    else if (o.now - a.at > UNSURE_FOR_MS) out.push({ id: a.id, status: "failed", ...(a.requestId ? { answer: "pending" as const } : {}) });
+    const seen = await o.seen(a.tx);
+    // The chain could not be asked: nothing is decided.
+    if (seen === undefined) continue;
+    if (seen) out.push({ id: a.id, status: "done", ...(a.requestId ? { answer: "approved" as const } : {}) });
+    // Not there, and past what its validity allows: it did not go.
+    else if (o.now - sentAt > UNSURE_FOR_MS) out.push({ id: a.id, status: "failed", ...(a.requestId ? { answer: "pending" as const } : {}) });
     else if (a.status !== "unsure") out.push({ id: a.id, status: "unsure" });
   }
   return out;
 }
 
 /** Whether a manager's request has an operation of this browser not yet settled: nothing may be offered for it meanwhile. */
-export const unsettledFor = (rows: Activity[], requestId: string) => rows.some((a) => a.requestId === requestId && (open(a) || (a.status === "done" && !a.answered)));
+export const unsettledFor = (rows: Activity[], requestId: string, same?: { to: string; amount: string }) =>
+  rows.some(
+    (a) =>
+      (a.requestId === requestId || (!a.requestId && a.kind === "request" && same && a.to === same.to && a.amount === `-${same.amount}`)) &&
+      (open(a) || (a.status === "done" && a.requestId !== undefined && !a.answered)),
+  );
+
+/**
+ * Whether a payment like this one (to the same address, the same amount) is
+ * not settled yet: it may have gone, so it is not offered again meanwhile.
+ */
+export const unsettledLike = (rows: Activity[], to: string, amount: bigint) =>
+  rows.some((a) => open(a) && a.to === to && a.amount === (-amount).toString());

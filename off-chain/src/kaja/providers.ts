@@ -7,16 +7,46 @@ import { BlockfrostProvider, type IFetcher } from "@meshsdk/core";
  * key, so it goes in as a default header of the provider's HTTP client.
  * Demeter's keys work with or without their `dmtr_` prefix.
  */
-export function blockfrostProvider(url: string, projectId?: string): BlockfrostProvider {
+export function blockfrostProvider(url: string, projectId?: string, opts: { maxRetries?: number } = {}): BlockfrostProvider {
   const provider = new BlockfrostProvider(url);
   const http = (provider as unknown as { _axiosInstance: AxiosLike })._axiosInstance;
   if (projectId) http.defaults.headers.common.project_id = projectId.replace(/^dmtr_/, "");
-  retryWhenThrottled(http);
+  retryWhenThrottled(http, opts.maxRetries ?? 8);
+  strictAddressUtxos(provider, http);
   return provider;
+}
+
+/**
+ * Mesh's own read of an address answers an empty list when the provider
+ * fails (a 429 after its retries, a 5xx): a safe would look gone, a pocket
+ * closed, a link received. This one throws instead, and stops at a page with
+ * fewer than 100 entries (no extra empty page).
+ */
+function strictAddressUtxos(provider: BlockfrostProvider, http: AxiosLike): void {
+  const toUTxO = (provider as unknown as { toUTxO: (u: unknown, h: string) => Promise<unknown> }).toUTxO.bind(provider);
+  (provider as unknown as { fetchAddressUTxOs: (a: string, asset?: string) => Promise<unknown[]> }).fetchAddressUTxOs = async (address: string, asset?: string) => {
+    const base = `addresses/${address}/utxos${asset ? `/${asset}` : ""}`;
+    const all: unknown[] = [];
+    for (let page = 1; ; page++) {
+      let data: { tx_hash: string }[];
+      try {
+        const r = (await http.get(`${base}?page=${page}`)) as { data: { tx_hash: string }[]; status: number };
+        data = r.data;
+      } catch (error) {
+        // Not found is an address never paid: empty. Anything else is an error, said as such.
+        if ((error as { response?: { status?: number } })?.response?.status === 404) return all;
+        throw error;
+      }
+      if (!Array.isArray(data)) throw new Error(`The provider's answer for ${address.slice(0, 20)}… is not a list`);
+      all.push(...(await Promise.all(data.map((u) => toUTxO(u, u.tx_hash)))));
+      if (data.length < 100) return all;
+    }
+  };
 }
 
 type AxiosLike = {
   defaults: { headers: { common: Record<string, string> } };
+  get: (url: string) => Promise<unknown>;
   interceptors: { response: { use: (ok: (r: unknown) => unknown, fail: (e: unknown) => unknown) => void } };
   request: (config: unknown) => Promise<unknown>;
 };
@@ -26,7 +56,7 @@ type AxiosLike = {
  * Wait and try again (up to 8 times, backing off), so a burst of reads (a
  * transaction build reads many UTxOs) slows down instead of failing.
  */
-function retryWhenThrottled(http: AxiosLike): void {
+function retryWhenThrottled(http: AxiosLike, maxRetries: number): void {
   http.interceptors.response.use(
     (response) => response,
     async (error) => {
@@ -34,10 +64,12 @@ function retryWhenThrottled(http: AxiosLike): void {
       const config = e.config;
       if (e.response?.status !== 429 || config === undefined) throw error;
       const tries = (config.__retries ?? 0) + 1;
-      if (tries > 8) throw error;
+      if (tries > maxRetries) throw error;
       config.__retries = tries;
+      // The provider's own Retry-After when it gives one; else backing off, with some jitter (pages of one app do not retry together).
       const after = Number(e.response.headers?.["retry-after"]);
-      await pause(Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** (tries - 1));
+      const base = Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** (tries - 1);
+      await pause(base + Math.floor(Math.random() * 400));
       return http.request(config);
     },
   );

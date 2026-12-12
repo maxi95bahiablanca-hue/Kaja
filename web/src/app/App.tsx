@@ -9,7 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
-import { settle, unsettledFor } from "./pending";
+import { settle, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
@@ -28,6 +28,7 @@ import {
   type Contact,
   type SentLink,
   saveJoin,
+  dropActivity,
   joinToken,
   forgetAll,
   saveSession,
@@ -367,15 +368,21 @@ export function App() {
    * Settle what was sent and not seen through (pending.ts): rows by the
    * chain, approvals by telling the board. On entering, and on every refresh.
    */
+  const reconciling = useRef(false);
   const reconcile = useCallback(async () => {
-    if (!kaja || !shop) return;
+    // One at a time; the owner's and the manager's alike (a manager has no shop here).
+    if (!kaja || reconciling.current) return;
+    reconciling.current = true;
+    try {
+    const s = shopRef.current;
     const decisions = await settle(activityRef.current, { seen: (tx) => kaja.txSeen(tx), now: Date.now(), running: running.current });
     for (const d of decisions) {
       const row = activityRef.current.find((a) => a.id === d.id);
       if (!row) continue;
+      if (d.late) setToast(t.errors.late(row.title));
       let answered: boolean | undefined;
-      if (d.answer && row.requestId) {
-        const inv = shop.managers.find((m) => m.invite?.id === row.inviteId)?.invite;
+      if (d.answer && row.requestId && s) {
+        const inv = s.managers.find((m) => m.invite?.id === row.inviteId)?.invite;
         if (inv) answered = await answerRequest(row.requestId, inv.ownerToken, d.answer, d.answer === "approved" ? row.tx : undefined).then(() => true, (e) => /already answered/.test(String((e as Error)?.message)));
       }
       const several = ["load", "unschedule", "manager", "open", "brake", "request", "close"].includes(row.kind);
@@ -392,7 +399,20 @@ export function App() {
         return next;
       });
     }
-  }, [kaja, shop, t]);
+    } finally {
+      reconciling.current = false;
+    }
+  }, [kaja, t]);
+
+  // Settling runs for the owner and the manager alike, every half minute, not while the page is hidden.
+  useEffect(() => {
+    if (!kaja) return;
+    void reconcile();
+    const id = setInterval(() => {
+      if (!document.hidden) void reconcile();
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [kaja, reconcile]);
 
   // The last status read, for polls that should not restart whenever it changes.
   const statusRef = useRef<AppStatus | null>(null);
@@ -493,7 +513,11 @@ export function App() {
       const there = await kaja.linkWaiting(l.id).catch(() => undefined);
       if (there === undefined) continue;
       if (there !== null) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).map((x) => (x.id === l.id ? { ...x, state: "waiting" } : x)) }));
-      else if (Date.now() - l.at > 10 * 60_000) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
+      else {
+        // Its money is not there: dropped (with its key) only once its operation surely did not go, a day after.
+        const row = activityRef.current.find((a) => a.link === l.id);
+        if (row?.status === "failed" && Date.now() - (row.sentAt ?? row.at) > 24 * 3_600_000) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
+      }
     }
     const waiting = (shop.links ?? []).filter((l) => l.state === "waiting" && Date.now() - l.at > 60_000);
     if (waiting.length === 0) return;
@@ -502,25 +526,41 @@ export function App() {
     if (gone.size > 0) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).map((l) => (gone.has(l.id) && l.state === "waiting" ? { ...l, state: "received" } : l)) }));
   }, [kaja, shop, setShop]);
 
+  // One refresh at a time, every half minute, not while the page is hidden,
+  // from the business as it is now (a change to it does not start another).
+  const polls = useRef({ pollBoard, pollSchedules, pollLinks });
+  polls.current = { pollBoard, pollSchedules, pollLinks };
+  const refreshing = useRef(false);
   const refresh = useCallback(async () => {
-    if (!kaja || !shop) return;
-    void pollBoard();
-    void pollSchedules();
-    void pollLinks();
-    void reconcile();
+    const s = shopRef.current;
+    if (!kaja || !s || refreshing.current) return;
+    refreshing.current = true;
     try {
-      rules.current = kaja.ruleHashes(shop);
-      setStatus(await kaja.status(shop));
+      await Promise.all([
+        polls.current.pollBoard(),
+        polls.current.pollSchedules(),
+        polls.current.pollLinks(),
+        (async () => {
+          rules.current = kaja.ruleHashes(s);
+          setStatus(await kaja.status(s));
+        })(),
+      ]);
     } catch (error) {
       // Keep the last status; the next refresh tries again.
       console.warn("kaja: status", String((error as Error)?.message ?? error).slice(0, 300));
+    } finally {
+      refreshing.current = false;
     }
-  }, [kaja, shop]);
+  }, [kaja]);
+  const hasShop = !!shop;
   useEffect(() => {
+    if (!hasShop) return;
     void refresh();
-    const id = setInterval(() => void refresh(), 20_000);
+    const id = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 30_000);
     return () => clearInterval(id);
-  }, [refresh]);
+  }, [refresh, hasShop]);
   // A test manager acts within seconds: look at the board more often while one is at work.
   const robotAtWork = !!shop && ((shop.invites ?? []).some((i) => i.robot) || shop.managers.some((m) => m.invite?.robot));
   useEffect(() => {
@@ -556,7 +596,7 @@ export function App() {
       if (!row.quiet) setBusy(true);
       try {
         // A step's own "done" is one transaction of several: the row is done when the task is.
-        const result = await task((phase, tx) => update({ status: phase === "done" ? "waiting" : phase, ...(tx ? { tx } : {}) }));
+        const result = await task((phase, tx) => update({ status: phase === "done" ? "waiting" : phase, ...(tx ? { tx, sentAt: Date.now() } : {}) }));
         update({ status: "done" });
         return result;
       } catch (error) {
@@ -573,6 +613,7 @@ export function App() {
         const why = explain(error);
         if (row.quiet) {
           // Work done in the background: a failure leaves no row and no message.
+          dropActivity(id);
           setActivity((list) => {
             const next = list.filter((a) => a.id !== id);
             saveActivity(owner, next);
@@ -590,7 +631,6 @@ export function App() {
         // Again a little later too: the chain's indexer (and a short cache
         // in front of it) can show the old balance for some seconds.
         void refresh();
-        setTimeout(() => void refresh(), 8_000);
         setTimeout(() => void refresh(), 20_000);
       }
     },
@@ -603,7 +643,7 @@ export function App() {
   useEffect(() => {
     if (!kaja || !shop || kaja.kind !== "browser" || busy) return;
     if (status?.brake !== "releasing" && status?.brake !== "pending") return;
-    if (activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"))) return;
+    if (activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting" || a.status === "unsure"))) return;
     if (Date.now() - lastBrakeFix.current < 180_000) return;
     lastBrakeFix.current = Date.now();
     const on = status.brake === "pending";
@@ -929,7 +969,7 @@ export function App() {
             setSheet(null);
             void answerRequest(request.id, shop.managers[i].invite!.ownerToken, "rejected").then(() => void refresh()).catch((e) => setToast(explain(e)));
           }}
-          unsettled={unsettledFor(activity, sheet.request.id)}
+          unsettled={unsettledFor(activity, sheet.request.id, { to: sheet.request.to, amount: sheet.request.amount })}
           onBackToPending={() => {
             const { request, i } = sheet;
             setSheet(null);
@@ -1604,6 +1644,7 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
     <div className="card">
       {rows.map((a) => {
         const working = a.status === "signing" || a.status === "waiting";
+        const unsure = a.status === "unsure";
         const amount = BigInt(a.amount!);
         const incoming = amount > 0n;
         const link = a.link ? links?.find((l) => l.id === a.link) : undefined;
@@ -1618,12 +1659,12 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
         return (
           <div key={a.id} className="row money" onClick={link && onLink ? () => onLink(link) : onOpen ? () => onOpen(a) : undefined} style={(link && onLink) || onOpen ? { cursor: "pointer" } : undefined}>
             <div className={`ic${incoming ? " ok" : ""}`}>
-              <Icon name={working ? "loader" : a.kind === "topup" ? "users" : setAside || fromSetAside ? "calendar" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
+              <Icon name={working ? "loader" : unsure ? "clock" : a.kind === "topup" ? "users" : setAside || fromSetAside ? "calendar" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
             </div>
             <div className="meta">
               <div className="t">{setAside ? t.movements.setAside : a.title}</div>
               <div className="s">
-                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.kind === "unschedule" ? t.kinds.unschedule : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.kind === "unschedule" ? t.kinds.unschedule : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : unsure ? t.status.unsure : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
@@ -1644,12 +1685,12 @@ export function AccountActivity({ t, lang, list }: { t: T; lang: Lang; list: Act
         const working = a.status === "signing" || a.status === "waiting";
         return (
           <div key={a.id} className="row">
-            <div className={`ic${a.status === "failed" ? " warn" : ""}`}><Icon name={working ? "loader" : a.status === "failed" ? "alert" : "check"} className={working ? "spin" : undefined} /></div>
+            <div className={`ic${a.status === "failed" || a.status === "unsure" ? " warn" : ""}`}><Icon name={working ? "loader" : a.status === "unsure" ? "clock" : a.status === "failed" ? "alert" : "check"} className={working ? "spin" : undefined} /></div>
             <div className="meta">
               <div className="t">{t.kinds[a.kind] ?? a.title}{t.kinds[a.kind] !== a.title ? ` · ${a.title}` : ""}</div>
               <div className="s">
                 {when(a.at, lang)}
-                {working && ` · ${t.status[a.status]}`}
+                {(working || a.status === "unsure") && ` · ${t.status[a.status]}`}
                 {a.status === "failed" ? ` · ${a.error ?? t.status.failed}` : a.error ? ` · ${a.error}` : ""}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
@@ -1884,6 +1925,8 @@ function PaySheet(p: {
           <AmountInput lang={lang} value={text} onChange={setText} autoFocus />
           <p className="hint">{from < 0 ? t.pay.fromSafe : t.pay.fromPocket(shop.managers[from].name)} · {t.pay.left(money(available, lang))}</p>
           {amount && amount > available ? <p className="err" role="alert" style={{ margin: "0 2px 8px", textAlign: "center" }}>{from < 0 ? t.pay.overSafe(money(available, lang)) : t.pay.overPocket(money(available, lang))}</p> : null}
+          {/* The same payment, sent and not settled yet: not offered again until the chain says. */}
+          {amount && to && unsettledLike(p.activity, to.address, amount) ? <p className="err" role="alert" style={{ margin: "0 2px 8px", textAlign: "center" }}>{t.pay.unsettled}</p> : null}
           {shop.managers.length > 0 && (
             <div className="seg" style={{ justifyContent: "center" }}>
               <button className={`chipbtn${from < 0 ? " on" : ""}`} onClick={() => setFrom(-1)}>{t.pay.fromSafe}</button>
@@ -1895,7 +1938,7 @@ function PaySheet(p: {
           <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={notePlaceholder(t, contacts, to?.address)} maxLength={120} /></label>
           <button
             className="btn accent"
-            disabled={p.busy || !amount || amount > available}
+            disabled={p.busy || !amount || amount > available || (!!to && unsettledLike(p.activity, to.address, amount))}
             onClick={() => amount && p.onPay({ from, to: to.address, name: to.name, amount, note: note.trim(), save: to.isNew && to.name.length > 0 })}
           >
             {t.pay.button(amount ? money(amount, lang) : "")}

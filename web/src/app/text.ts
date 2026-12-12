@@ -72,6 +72,7 @@ const es = {
     button: (v: string) => `Cargar ${v}`,
   },
   pay: {
+    unsettled: "Un pago igual a este salió y todavía se está confirmando: esperá que se resuelva antes de repetirlo.",
     overSafe: (v: string) => `Es más de lo que hay en la caja (${v}).`,
     overPocket: (v: string) => `Es más de lo que hay en el bolsillo (${v}).`,
     payBad: "No es una dirección para pagar: revisala (de la red de prueba, de una persona, sin letras de más).",
@@ -380,6 +381,7 @@ const es = {
       rules: "no cumple las reglas del bolsillo",
     } as Record<string, string>,
     generic: "Algo no salió. Probá de nuevo.",
+    late: (what: string) => `«${what}» sí salió (la red lo mostró tarde): quedó hecho.`,
     unsure: "Salió, pero la red todavía no lo muestra: se confirma solo en unos minutos (no lo repitas).",
     alreadyAnswered: "Ese pedido ya se está pagando o ya se respondió (quizás en otra pestaña): mirá Movimientos.",
     boardBusy: "Hay muchos pedidos en este momento: probá en un minuto.",
@@ -468,6 +470,7 @@ const en: Text = {
     button: (v: string) => `Load ${v}`,
   },
   pay: {
+    unsettled: "A payment like this one went out and is still being confirmed: wait for it to settle before repeating it.",
     overSafe: (v: string) => `That is more than the safe holds (${v}).`,
     overPocket: (v: string) => `That is more than the pocket holds (${v}).`,
     payBad: "Not an address to pay: check it (test network, a person's, nothing extra).",
@@ -776,6 +779,7 @@ const en: Text = {
       rules: "it breaks the pocket's rules",
     },
     generic: "Something did not go through. Try again.",
+    late: (what: string) => `"${what}" did go through (the network showed it late): it is done.`,
     unsure: "It went out, but the network does not show it yet: it settles by itself in a few minutes (do not repeat it).",
     alreadyAnswered: "That request is already being paid or was answered (maybe in another tab): check Activity.",
     boardBusy: "Too many requests right now: try again in a minute.",
