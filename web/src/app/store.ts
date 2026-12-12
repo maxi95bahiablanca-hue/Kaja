@@ -273,3 +273,23 @@ export function acceptSecret(id: string): string {
   write(key, made);
   return made;
 }
+
+/** Who this browser took a manager's request as, to pay it (the board's `takeId`), by request id. */
+const TAKES = "kaja.app.takes.v1";
+export function saveTake(requestId: string, take: string | undefined): void {
+  if (!take) return;
+  try {
+    const all = JSON.parse(read(TAKES) ?? "{}") as Record<string, string>;
+    all[requestId] = take;
+    write(TAKES, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-200))));
+  } catch {
+    // Without it this browser's word is taken as before (the board accepts it).
+  }
+}
+export function takeOf(requestId: string): string | undefined {
+  try {
+    return (JSON.parse(read(TAKES) ?? "{}") as Record<string, string>)[requestId];
+  } catch {
+    return undefined;
+  }
+}

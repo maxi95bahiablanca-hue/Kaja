@@ -9,7 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
-import { linkGoneForSure, settle, unsettledFor, unsettledLike } from "./pending";
+import { linkGoneForSure, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { claimPrepared, firstVisit } from "./pool";
 import { GoogleMark, Icon } from "./icons";
@@ -31,6 +31,8 @@ import {
   saveJoin,
   dropActivity,
   keptOnEnter,
+  saveTake,
+  takeOf,
   joinToken,
   forgetAll,
   saveSession,
@@ -401,7 +403,7 @@ export function App() {
       let answered: boolean | undefined;
       if (d.answer && row.requestId && s) {
         const inv = s.managers.find((m) => m.invite?.id === row.inviteId)?.invite;
-        if (inv) answered = await answerRequest(row.requestId, inv.ownerToken, d.answer, d.answer === "approved" ? row.tx : undefined).then(() => true, (e) => /already answered/.test(String((e as Error)?.message)));
+        if (inv) answered = await answerRequest(row.requestId, inv.ownerToken, d.answer, d.answer === "approved" ? row.tx : undefined, takeOf(row.requestId)).then(() => true, settledElsewhere);
       }
       const several = ["load", "unschedule", "manager", "open", "brake", "request", "close"].includes(row.kind);
       const patch: Partial<Activity> = {
@@ -467,7 +469,7 @@ export function App() {
       const closed = statusRef.current?.managers[i]?.open === false;
       for (const r of list) {
         // Waiting, or left "paying" for more than ten minutes (a page closed while paying): the owner sees it again, to check.
-        if (!closed && (r.status === "pending" || (r.status === "paying" && Date.now() - (r.payingAt ?? 0) > 10 * 60_000))) pending.push({ request: r, i });
+        if (!closed && (r.status === "pending" || (r.status === "paying" && (r.payingFor ?? Date.now() - (r.payingAt ?? 0)) > 10 * 60_000))) pending.push({ request: r, i });
         // What a manager paid within the rules: a row of the money list.
         // Named from the owner's contacts, never by the manager; and said to be the manager's report.
         if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: contactName(shop.contacts, r.to) ?? shortAddress(r.to), amount: `-${r.amount}`, note: [t.approvals.reported, r.note].filter(Boolean).join(" · "), who: m.name, to: r.to, status: "done", tx: r.tx });
@@ -980,17 +982,18 @@ export function App() {
             // The row carries the request: whatever happens, the board is told once the chain says (pending.ts).
             void track({ kind: "request", title: contactName(shop.contacts, request.to) ?? shortAddress(request.to), amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to, requestId: request.id, inviteId: m.invite!.id }, async (step) => {
               // Taken on the board first: another tab, or a second tap, cannot pay it again.
-              await answerRequest(request.id, m.invite!.ownerToken, "paying");
+              const take = (await answerRequest(request.id, m.invite!.ownerToken, "paying")).takeId;
+              saveTake(request.id, take);
               let tx: string;
               try {
                 tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
               } catch (error) {
                 // Not paid when it surely did not go out; left taken when it may have.
-                if (!(error as { kajaMaybeSent?: boolean })?.kajaMaybeSent) await answerRequest(request.id, m.invite!.ownerToken, "pending").catch(() => {});
+                if (!(error as { kajaMaybeSent?: boolean })?.kajaMaybeSent) await answerRequest(request.id, m.invite!.ownerToken, "pending", undefined, take).catch(() => {});
                 throw error;
               }
               // Said on the board with its transaction; if the board does not take it now, the row says so and it is told later.
-              const told = await answerRequest(request.id, m.invite!.ownerToken, "approved", tx).then(() => true, () => false);
+              const told = await answerRequest(request.id, m.invite!.ownerToken, "approved", tx, take).then(() => true, () => false);
               if (told)
                 setActivity((list) => {
                   const next = list.map((a) => (a.requestId === request.id && a.tx === tx ? { ...a, answered: true } : a));

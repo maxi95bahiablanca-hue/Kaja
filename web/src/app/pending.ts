@@ -96,3 +96,10 @@ export function linkGoneForSure(row: Activity | undefined, link: { at: number },
 /** A manager's payments that settled and were not told to the owner yet: this invitation's only (a phone may hold more than one). */
 export const unreportedPayments = (rows: Activity[], inviteId: string, reported: (tx: string) => boolean) =>
   rows.filter((a) => a.kind === "pay" && a.inviteId === inviteId && a.status === "done" && !!a.tx && !!a.to && !!a.amount && !reported(a.tx));
+
+/**
+ * Whether the board's refusal of what this browser told it means the request
+ * is settled elsewhere: answered already, or taken since by another device
+ * (which then decides it). Either way this browser stops telling it.
+ */
+export const settledElsewhere = (error: unknown) => /already answered|taken by another device/.test(String((error as Error)?.message ?? error));

@@ -32,6 +32,10 @@ export type PayRequest = {
   tx?: string;
   /** When the owner started paying it ("paying"). */
   payingAt?: number;
+  /** For how long it has been "paying", by the board's clock (ms). */
+  payingFor?: number;
+  /** Who took it to pay (given only to the owner who took it). */
+  takeId?: string;
 };
 
 async function call<T>(path: string, init?: { method?: string; body?: unknown; token?: string }): Promise<T> {
@@ -63,8 +67,13 @@ export const askApproval = (id: string, token: string, r: { to: string; toName: 
   call<PayRequest>(`/invites/${encodeURIComponent(id)}/requests`, { method: "POST", body: { token, ...r } });
 export const listRequests = (id: string, token: string) =>
   call<PayRequest[]>(`/invites/${encodeURIComponent(id)}/requests`, { token });
-export const answerRequest = (id: string, token: string, status: "paying" | "pending" | "approved" | "rejected", tx?: string) =>
-  call<PayRequest>(`/requests/${encodeURIComponent(id)}`, { method: "POST", body: { token, status, tx } });
+/**
+ * The owner answers a request. "paying" gives back who took it (`takeId`);
+ * this device then says it with its "pending" or "approved", so that once
+ * another device took it, this one's word no longer frees it.
+ */
+export const answerRequest = (id: string, token: string, status: "paying" | "pending" | "approved" | "rejected", tx?: string, take?: string) =>
+  call<PayRequest>(`/requests/${encodeURIComponent(id)}`, { method: "POST", body: { token, status, tx, ...(take ? { take } : {}) } });
 
 /** The link a manager opens: the app, with the invitation and the manager's token. */
 export const inviteLink = (id: string, managerToken: string) => `${window.location.origin}/app.html#join=${id}.${managerToken}`;

@@ -248,13 +248,18 @@ export class Board {
     return dropped;
   }
 
-  /** Either side lists an invitation's requests, newest first. */
-  requests(inviteId, tokenValue) {
+  /**
+   * Either side lists an invitation's requests, newest first. A request being
+   * paid says for how long, by this server's clock (`payingFor`, ms); who took
+   * it (`takeId`) is not listed.
+   */
+  requests(inviteId, tokenValue, now = Date.now()) {
     const { invite } = this.#invite(inviteId, tokenValue);
     return Object.values(this.data.requests)
       .filter((r) => r.invite === invite.id)
       .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, 50);
+      .slice(0, 50)
+      .map(({ takeId: _take, ...r }) => (r.status === "paying" ? { ...r, payingFor: Math.max(0, now - (r.payingAt ?? now)) } : r));
   }
 
   /**
@@ -262,7 +267,7 @@ export class Board {
    * or a second tap cannot pay it again), then approved (with the payment's
    * transaction), or back to pending if the payment did not go; or rejected.
    */
-  answer(requestId, tokenValue, { status, tx }, now = Date.now()) {
+  answer(requestId, tokenValue, { status, tx, take }, now = Date.now()) {
     const r = own(this.data.requests, requestId);
     if (!r) throw new BoardError(404, "no such request");
     const { side } = this.#invite(r.invite, tokenValue);
@@ -270,8 +275,12 @@ export class Board {
     const allowed = { pending: ["paying", "approved", "rejected"], paying: ["approved", "pending", "rejected"] }[r.status] ?? [];
     if (!["paying", "approved", "rejected", "pending"].includes(status)) throw new BoardError(400, "paying, approved, pending or rejected");
     if (!allowed.includes(status)) throw new BoardError(409, r.status === "paying" ? "it is being paid" : "already answered");
+    // A device that took it to pay says so (`take`): if another device has
+    // taken it since, its word no longer counts (it would free a payment
+    // under way). Without one (the owner's own "it did not go"), it does.
+    if (r.status === "paying" && typeof take === "string" && take !== "" && r.takeId && take !== r.takeId) throw new BoardError(409, "taken by another device");
     this.#write(now);
-    Object.assign(r, { status, answeredAt: now, ...(status === "paying" ? { payingAt: now } : {}), ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
+    Object.assign(r, { status, answeredAt: now, ...(status === "paying" ? { payingAt: now, takeId: randomBytes(9).toString("hex") } : {}), ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
     this.#save();
     return r;
   }

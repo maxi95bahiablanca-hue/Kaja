@@ -183,3 +183,25 @@ test("a payment reported twice (a retry) is one record", () => {
   assert.equal(a.id, b.id);
   assert.equal(board.requests(id, ownerToken).length, 1);
 });
+
+test("two devices of the owner: one that took a request and went quiet cannot free it once the other took it", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
+  // A takes it, sends its payment, and its page closes.
+  const a = board.answer(r.id, ownerToken, { status: "paying" }, 1_000).takeId;
+  assert.ok(a);
+  // Ten minutes on, B sees it stuck (by the board's clock), puts it back after checking, and takes it.
+  assert.equal(board.requests(id, ownerToken, 1_000 + 11 * 60_000)[0].payingFor, 11 * 60_000);
+  assert.equal(board.requests(id, ownerToken)[0].takeId, undefined, "who took it is not listed");
+  board.answer(r.id, ownerToken, { status: "pending" }, 1_000 + 11 * 60_000);
+  const b = board.answer(r.id, ownerToken, { status: "paying" }, 1_000 + 12 * 60_000).takeId;
+  assert.notEqual(b, a);
+  // A opens again and tells what its settling decided: refused, B's payment stays taken.
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "pending", take: a }, 1_000 + 13 * 60_000), /taken by another device/);
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "approved", tx: "ab".repeat(32), take: a }, 1_000 + 13 * 60_000), /taken by another device/);
+  assert.equal(board.requests(id, managerToken)[0].status, "paying");
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }, 1_000 + 14 * 60_000), /being paid/);
+  // B's own word counts.
+  assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32), take: b }, 1_000 + 15 * 60_000).status, "approved");
+});

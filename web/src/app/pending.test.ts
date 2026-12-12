@@ -77,3 +77,18 @@ describe("a manager's payments told to the owner", () => {
     expect(unreportedPayments(rows, "inv1", (tx) => tx === "td").map((r) => r.id)).toEqual(["a"]);
   });
 });
+
+describe("two devices of the owner on one request", () => {
+  it("a device whose word the board refuses (taken since by another, or answered) stops telling it", async () => {
+    const { settledElsewhere } = await import("./pending");
+    expect(settledElsewhere(new Error("taken by another device"))).toBe(true);
+    expect(settledElsewhere(new Error("already answered"))).toBe(true);
+    expect(settledElsewhere(new Error("HTTP 502"))).toBe(false);
+  });
+  it("a request this device's settling gave up on is told back with who took it", async () => {
+    const rows = [row({ tx: "aa", requestId: "q", status: "unsure", sentAt: 0 })];
+    expect(await run(rows, [], UNSURE_FOR_MS + 1)).toEqual([{ id: "r", status: "failed", expired: true, answer: "pending" }]);
+    // While it is unsure, the approval is not offered here again.
+    expect(unsettledFor(rows, "q")).toBe(true);
+  });
+});
