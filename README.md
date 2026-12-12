@@ -28,12 +28,12 @@ Only what is built and tested is listed as done.
 | Rule R3 `brake`, the panic brake | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/). R1, R2 and R3 run as separate scripts in pockets made before `pocket_rules`; new pockets run them all in `pocket_rules` (below) |
-| The subscription: 10 USD a month per safe, the first month free, +5 USD for every 6,000 USD the safe loads into pockets in the month, collected by the top-up that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, the gate in every pocket, inside `pocket_rules` for new ones, and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
-| Scheduled payments (`scheduled_payment`): rent, wages, regular suppliers paid on their date; anyone may execute an installment once it is due and it can only reach the beneficiary; the owner cancels | Done and tested, with mutants; executed on preprod by the faucet's executor: [`on-chain/validators/kaja/scheduled_payment.ak`](on-chain/validators/kaja/scheduled_payment.ak), [spec §7.8](spec/kaja.md#78-scheduled_payment-implemented) |
+| The subscription: 10 USD per 30-day period per safe (fixed periods, not calendar months), the first period free, +5 USD for every 6,000 USD of the stablecoin that leaves the safe into other scripts in the period (pockets, scheduled payments and payment links; each script counted on its own, only where it gains), collected by the transaction that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, the gate in every pocket, inside `pocket_rules` for new ones, and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
+| Scheduled payments (`scheduled_payment`): rent, wages, regular suppliers paid on their date; anyone may execute an installment once it is due and it can only reach the beneficiary; the owner cancels | Done and tested, with mutants; executed on preprod by the faucet's executor (`keep()` in [`faucet/server.mjs`](faucet/server.mjs)). Earlier script versions (v0, v1) are retired ([`legacy/`](on-chain/validators/kaja/legacy/)); the app lists them so their owners cancel them: [`on-chain/validators/kaja/scheduled_payment.ak`](on-chain/validators/kaja/scheduled_payment.ak), [spec §7.8](spec/kaja.md#78-scheduled_payment-implemented) |
 | `pocket_rules`: a pocket's rules (R1, R2, R3, the subscription gate, the fee bound) as one script. A manager's payment drops from 0.75–0.78 ADA to 0.50–0.51 ADA in fees (measured on the devnet with preprod's fee parameters). New pockets use it; older pockets keep their five scripts | Done and tested, with mutants; run end to end on the devnet: [`on-chain/validators/kaja/pocket_rules.ak`](on-chain/validators/kaja/pocket_rules.ak), [spec §7.9](spec/kaja.md#79-pocket_rules-a-pockets-rules-as-one-script-implemented) |
 | Paying by link: the owner sends money from the safe to anyone, with no wallet and no registration needed; the link opens the app, which makes a wallet in the browser, and the recipient receives it with one tap (the fee comes out of the link). The owner can take it back while nobody has used it. A bank alias, CBU or CVU typed where an ADA Handle goes is recognized and leads here | Done and run end to end on the devnet: a native script, no validator of ours ([spec §7.10](spec/kaja.md#710-paying-by-link-implemented-no-validator-of-ours)) |
-| Test tokens `tUSD` (dollar) and `tARS` (peso) for devnet and preprod (faucets, no value); a safe's currency is a parameter | Minting policies done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak), [`tars.ak`](on-chain/validators/kaja/tars.ak) |
-| Transactions: create the safe (with its subscription) and a pocket with all its rules, deposit, top up a pocket from the safe (paying the subscription when due), pay months ahead, pay a supplier, pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
+| Test tokens `tUSD` (dollar) and `tARS` (peso) for devnet and preprod (faucets, no value); a safe's currency is a parameter | Minting policies done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak), [`tars.ak`](on-chain/validators/kaja/tars.ak); both minted on preprod (tARS: 1,000 in [`bf05544f92…`](https://preprod.cardanoscan.io/transaction/bf05544f92266ef2d3f12058033a63cd01a643659209e5e4e91fe09fce7f6142)) |
+| Transactions: create the safe (with its subscription) and a pocket with all its rules, deposit, top up a pocket from the safe (paying the subscription when due), pay periods ahead, pay a supplier, pause and release, edit the suppliers, close a pocket and take back its scripts' ADA; schedule payments and cancel them; send a payment by link | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
 | Other transactions (changing a pocket's manager or rules after it is made) | Planned |
 | Web app: the site and the app (enter without an account or with a wallet; the safe, pay, the schedule, managers by invitation with a daily budget and approved suppliers, approvals, the brake, payment links; on the test network, test contacts and a test manager so one person can try everything) | Built: [`web/`](web/), `just frontend`; the whole tour run on preprod in a headless browser (see [Web app](#web-app)) |
 | Preprod deployment | Deployed: see [Preprod deployment](#preprod-deployment) |
@@ -45,10 +45,19 @@ Only what is built and tested is listed as done.
 
 ## Build and test
 
-Requirements: [`just`](https://just.systems), [Aiken](https://aiken-lang.org)
-v1.1.24, Node.js 22 or later and, for the devnet end-to-end test,
+Requirements: [`just`](https://just.systems) 1.37 or later (the Justfiles
+use `{{BOLD + CYAN}}`), [Aiken](https://aiken-lang.org) v1.1.24, Node.js 22
+or later and, for the devnet end-to-end test,
 [Yaci DevKit](https://devkit.yaci.xyz) (`npm install -g @bloxbean/yaci-devkit`).
-`cardano-init doctor` reports what is missing.
+Aiken installs with `aikup`:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://install.aiken-lang.org | sh
+aikup install v1.1.24
+```
+
+If you have [cardano-init](https://github.com/input-output-hk/cardano-init)
+installed, `cardano-init doctor` reports what is missing.
 
 ```bash
 just build    # Aiken validators, the off-chain library, the web app
@@ -69,7 +78,11 @@ is broken in turn, and the tests named for it must fail.
 just -f on-chain/Justfile mutants
 ```
 
-Each component has its own `Justfile` (`on-chain/`, `off-chain/`, `web/`, `devnet/`);
+It takes about an hour. `MUTATION_JOBS=n` runs n mutants at once; the
+temporary copies (`/tmp/kaja-mutants-*`) are removed on exit, also on Ctrl-C.
+
+Each component has its own `Justfile` (`on-chain/`, `off-chain/`, `web/`,
+`faucet/`, `devnet/`);
 `just -f <dir>/Justfile --list` shows its targets. [`AGENTS.md`](AGENTS.md)
 describes how the components fit together.
 
@@ -98,12 +111,11 @@ machine-translate them:
 
 - **The site** (`/`): for whom Kaja is ("Does your business run on
   dollars?"), how it is used in three steps, what it costs, and a button into
-  the app; captures of the real app in phone frames, a slot for a short
-  video, nothing technical (the footer links here, "For developers").
+  the app; captures of the real app in phone frames, nothing technical (the footer links here, "For developers").
 - **The app** (`/app.html`), mobile first. Enter without an account (a key
   made and kept in that browser, test network only) or with a browser wallet
   (Lace, Eternl). A new business names its safe; the app opens it on chain
-  (its brake and the safe, with the subscription's first month free) and, on
+  (its brake and the safe, with the subscription's first period free) and, on
   the test network, funds it: test ADA from the site's faucet
   ([`faucet/`](faucet/)) and 1,000 test dollars into the safe. Then one panel:
   the safe's balance; **Load**, **Pay** (to anyone, from the safe or from a
@@ -112,7 +124,9 @@ machine-translate them:
   daily budget and approved suppliers, move money into it, edit its
   suppliers, close it); the managers with what each has left today; every
   operation as one row that changes state; the brake as one switch; and under
-  **More** the subscription (paid until, loaded this month, next step), the
+  **More** the subscription (paid until; the stablecoin that has left the
+  safe into other scripts this 30-day period, which is what it counts; the
+  next step), the
   wallet, the safe's file and "How it works inside". Every transaction is
   built by the off-chain library, which loads only once the visitor enters.
 - **The manager's side.** The owner invites a manager with a link; the
@@ -155,7 +169,7 @@ with Google through UTXOS; until then the button does not show).
 
 ```bash
 just build          # or the app alone: just -f web/Justfile build
-# output: web/dist/  (index.html, assets/, hero/; no server code, no secrets)
+# output: web/dist/  (index.html, app.html, assets/, shots/; no server code, no secrets)
 ```
 
 A host that has only Node 22 (no Aiken, no `just`) builds it from the
@@ -199,7 +213,7 @@ them.
 
 Build the web with `VITE_CHAIN_URL=/grifo/chain VITE_FAUCET_URL=/grifo`, and
 run the service with the provider key in its environment
-(`DEMETER_PROJECT_ID`) and its wallet file (see its README). Without
+(`DEMETER_PROJECT_ID`, or `DEMETER_API_KEY`) and its wallet file (see its README). Without
 `VITE_CHAIN_URL` the app reads the chain through Koios (`VITE_KOIOS_URL`, a
 same-origin proxy to Koios preprod), whose public tier is one shared quota
 for every visitor behind the proxy.
@@ -219,27 +233,48 @@ wallet extension, and the site at 1280:
 
 Kaja is deployed on the **preprod** test network. What a deployment consists
 of is [`deployments/preprod.json`](deployments/preprod.json): the protocol's
-dollar prices (a ContractsLibrary Settings instance: 10 tUSD a month, 5 tUSD
-per 6,000 tUSD loaded, 30 days' notice before a change), the tUSD and tARS test
-tokens and the reference-script store. Each shop's safe and pockets are
+dollar prices (a ContractsLibrary Settings instance: 10 tUSD per 30-day
+period, 5 tUSD per 6,000 tUSD that leave the safe into other scripts in the
+period, 30 days' notice before a change), the tUSD and tARS test tokens (1,000
+tARS minted on preprod in
+[`bf05544f92…`](https://preprod.cardanoscan.io/transaction/bf05544f92266ef2d3f12058033a63cd01a643659209e5e4e91fe09fce7f6142))
+and the reference-script store. Each shop's safe and pockets are
 created by the shop itself, from these. Prices in pesos are not deployed: they
 wait for a peso stablecoin on Cardano and for the owner's numbers.
 
-To deploy your own instance, or check this one (Node 22, `just`, a preprod
-provider key and a test wallet with tADA from the
-[faucet](https://docs.cardano.org/cardano-testnets/tools/faucet)):
+**Check this deployment** (Node 22, `just`; no key, no tADA):
+
+```bash
+just build
+cd off-chain
+just verify-preprod          # deployments/preprod.json against the bundled validators and the chain
+```
+
+Without a provider key it reads preprod through the public site's
+pass-through (`https://kaja.metaboss.com.ar/grifo/chain`); `KAJA_CHAIN_URL`
+can name another. A changed blueprint is only a note: what forms the
+deployment (the test tokens, the script store, the price Settings) must
+match. Run on 12 December, it reported "deployments/preprod.json matches the
+bundled validators and the chain."
+
+**Deploy your own** (also a preprod provider key and a test wallet with tADA
+from the [faucet](https://docs.cardano.org/cardano-testnets/tools/faucet);
+these two commands spend tADA):
 
 ```bash
 just build
 cp off-chain/.env.example off-chain/.env.local   # fill in the key and the test wallets
 cd off-chain
-just verify-preprod          # deployments/preprod.json against the validators and the chain
 just deploy-preprod --again  # your own price Settings (rewrites deployments/preprod.json)
 just demo-preprod            # a whole shop once, about half an hour (writes deployments/preprod-demo.json)
 ```
 
-The demo shop below ran on preprod with `just demo-preprod` (11 December, with
-the current validators): a safe, a manager's pocket with its rules in one
+The demo shop below ran on preprod with `just demo-preprod` on 11 December,
+with the validators of that day: before commit `547f001` (per-script load
+counting; protocol payments name their safe) and before the 12 December fixes
+(the subscription registers only at the safe's creation; scheduled payments
+name their schedule; [spec §10](spec/kaja.md#10-threat-model), findings
+7–13). It shows a safe, a manager's pocket with its rules in one
 script (`pocket_rules`), a top-up in the free first month, a month paid ahead,
 payments within the rules, the chain's refusals (including a deposit into the
 pocket from outside the safe), the brake, a payment by link received by
@@ -317,15 +352,16 @@ plug into, and the cardano-init template provides the project around them.
 
 | What | Where | Origin |
 |---|---|---|
-| The spending rules, the reference-script store, the test token, their tests and fixtures, and the mutation check | `on-chain/validators/kaja/`, `on-chain/lib/kaja/`, `on-chain/scripts/` | Written for this project |
+| The spending rules, the subscription, scheduled payments, the reference-script store, the test tokens (tUSD and tARS), their tests and fixtures, and the mutation check | `on-chain/validators/kaja/`, `on-chain/lib/kaja/`, `on-chain/scripts/` | Written for this project |
 | Kaja's transaction builders and their tests | `off-chain/src/kaja/` | Written for this project |
 | The preprod deployment tool and the deployment records | `off-chain/src/kaja-cli.ts`, `deployments/` | Written for this project |
 | The web app | `web/` | Written for this project (Vite, React and MeshJS as dependencies) |
+| The site's service: chain pass-through, faucet, board, scheduled-payment executor, test managers | `faucet/` | Written for this project |
 | The Kaja specification | `spec/kaja.md` | Written for this project |
 | The delegated-script framework, authorization and Settings helpers the rules are built on | Aiken dependency `input-output-hk/contracts-library-aiken` v0.2.0 | [ContractsLibrary](https://github.com/input-output-hk/contracts-library), unmodified. In use and tested. |
 | Settings, holding the pause flag the `brake` rule reads | npm dependency `@contracts-library/meshjs` 0.2.0 (precompiled validators) | ContractsLibrary, unmodified. In use: the devnet end-to-end test launches it and flips the flag. |
 | Smart wallet (the safe and each pocket), Settings for each wallet's signers and for the protocol's prices, `asset_deposit_allow_list`, `fee_cap` | The same npm dependency | ContractsLibrary, unmodified. In use: Kaja's builders create, fund, spend and close wallets with the library's transaction parts. |
-| `UpdatePermissions` as the way to replace a rule, vesting for scheduled payments | The same npm dependency | ContractsLibrary. Planned: not wired yet. |
+| `UpdatePermissions` as the way to replace a rule | The same npm dependency | ContractsLibrary. Planned: not wired yet. (Scheduled payments do not use the library's `linear_vesting`: they run on Kaja's own `scheduled_payment`.) |
 | Project layout, build and test wiring, devnet driver | `Justfile`, `*/Justfile`, `devnet/`, `AGENTS.md`, `off-chain/scripts/` | Generated by [cardano-init](https://github.com/input-output-hk/cardano-init) 0.6.1 |
 | Gift-card example and its pause flag | `on-chain/validators/giftcard.ak`, `on-chain/lib/helpers.ak`, `on-chain/lib/protocol_settings.ak`, `off-chain/src/`, `spec/giftcard.md` | Generated by cardano-init; `protocol_settings.ak` is also read by the `brake` rule |
 
@@ -336,10 +372,18 @@ audited; its validators ship precompiled in the npm package, so they are not in
 
 ## Network and secrets
 
-`CARDANO_NETWORK` in the committed root [`.env`](.env) selects the network
-(`preview`, `preprod` or `mainnet`); the other keys there are connection
-details a local devnet fills in. **Secrets never go in that file.** The
-provider key (`DEMETER_API_KEY` or `BLOCKFROST_PROJECT_ID`) and the test
-wallets' recovery phrases (`MNEMONIC`, `OWNER_MNEMONIC`) belong in
-`off-chain/.env.local`, which is git-ignored; the tools never print them. Start from
-[`off-chain/.env.example`](off-chain/.env.example).
+The committed root [`.env`](.env) holds only `CARDANO_NETWORK`, which selects
+the network (`preview`, `preprod` or `mainnet`). `just -f devnet/Justfile dev`
+writes a local devnet's connection details to a git-ignored root `.env.local`,
+not to `.env`. **Secrets never go in the committed file.** The test wallets'
+recovery phrases (`MNEMONIC`, `OWNER_MNEMONIC`) and the provider key belong in
+`off-chain/.env.local`, which is git-ignored; the tools never print them. Start
+from [`off-chain/.env.example`](off-chain/.env.example).
+
+Provider key names: the off-chain tools read `DEMETER_API_KEY` or
+`BLOCKFROST_PROJECT_ID`; the site's service in `faucet/` reads
+`DEMETER_PROJECT_ID`, and also accepts `DEMETER_API_KEY`.
+
+## License
+
+Apache-2.0: see [`LICENSE`](LICENSE).

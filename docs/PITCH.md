@@ -47,10 +47,13 @@ puede cerrar un bolsillo y llevarse todo en una sola operación, siempre.
 El cliente es el dueño. Kaja cobra una **suscripción por caja**, y nada más:
 ninguna comisión sobre los pagos.
 
-- **10 USD por mes**, el **primer mes gratis**.
-- **+5 USD por cada 6.000 USD** que la caja carga a bolsillos en el mes.
+- **10 USD por período de 30 días** (períodos fijos, no meses del
+  calendario), el **primer período gratis**.
+- **+5 USD por cada 6.000 USD** del dólar digital que salen de la caja hacia
+  otros contratos en el período: bolsillos, pagos programados y pagos por
+  link (cada contrato se cuenta por separado, sólo donde recibe).
 - **Se cobra solo** desde la caja, sin tarjeta ni plan que elegir.
-- **7 días de gracia**: pasado el mes pago, los encargados siguen 7 días;
+- **7 días de gracia**: pasado el período pago, los encargados siguen 7 días;
   después se frenan hasta que el dueño paga. El dueño nunca queda bloqueado.
 - **Aviso de 30 días** antes de cualquier cambio de precio, con **techos fijos**
   en cada caja que ningún cambio puede superar.
@@ -65,7 +68,7 @@ local con los parámetros de preprod:
 
 | Operación | Comisión de red |
 |---|---|
-| Pago del encargado desde su bolsillo (todas las reglas en un solo script) | 0,50 ADA |
+| Pago del encargado desde su bolsillo (todas las reglas en un solo script) | 0,50–0,51 ADA |
 | Pago del dueño desde la caja | 0,50 ADA |
 | Mandar por link | 0,51 ADA |
 | Cobrar un link (la paga el link, no quien lo recibe) | 0,18 ADA |
@@ -74,9 +77,8 @@ local con los parámetros de preprod:
 Unir las cinco reglas del bolsillo en un solo script bajó el pago del
 encargado de 0,75–0,78 ADA a 0,50–0,51 ADA, un tercio menos.
 
-Abrir la caja: el panel aparece al instante y la caja queda lista en medio
-minuto a dos minutos (antes, cuatro). Del «Coincide» del encargado de prueba
-a su pedido de aprobación: 113 segundos (antes, 239).
+Abrir la caja: el panel aparece al instante y la caja se prepara de fondo,
+en cuatro transacciones en vez de ocho una detrás de otra.
 
 ## Seguridad
 
@@ -86,9 +88,10 @@ a su pedido de aprobación: 113 segundos (antes, 239).
 - Cada test está comprobado por **mutación**: se rompe cada condición del
   contrato, de a una, y el test que la cuida tiene que fallar. Todas las
   mutaciones se detectan.
-- **Revisión con ojos de atacante** de los contratos nuevos: dos hallazgos
-  reales (un bolsillo que podía nacer con plata sin pasar por la caja, y una
-  forma de gastarle ADA a quien ejecuta los pagos programados) quedaron
+- **Tres revisiones con ojos de atacante** (11 y 12 de diciembre): los
+  hallazgos reales (entre ellos, un bolsillo que podía nacer con plata sin
+  pasar por la caja, una forma de gastarle ADA a quien ejecuta los pagos
+  programados y una forma de esconder carga a la suscripción) quedaron
   corregidos, cada uno con su test y sus mutaciones (spec, §10).
 - Modelo de amenazas y especificación completa en `spec/kaja.md`.
 
@@ -149,7 +152,7 @@ can always close a pocket and take everything in one operation.
    test contacts and a sample schedule.
 2. **Pay.** Pick "Distribuidora Sur", see their card, pay 25 USD with a note.
    The movement shows who made it and the network fee.
-3. **Add a manager** (a test one). See their 4-digit code, tap "Matches" and
+3. **Add a manager** (a test one). See their 4-digit code, tap "It matches" and
    give them a pocket with a daily cap. They pay within it, then ask you to
    approve one that goes over: you approve it from the panel.
 4. **Brake.** One tap and the manager cannot pay.
@@ -161,10 +164,13 @@ can always close a pocket and take everything in one operation.
 The customer is the owner. Kaja charges a **subscription per safe**, and
 nothing else: no share of payments.
 
-- **10 USD a month**, the **first month free**.
-- **+5 USD for every 6,000 USD** the safe loads into pockets in a month.
+- **10 USD per 30-day period** (fixed periods, not calendar months), the
+  **first period free**.
+- **+5 USD for every 6,000 USD** of the stablecoin that leaves the safe into
+  other scripts in the period: pockets, scheduled payments and payment links
+  (each script counted on its own, only where it gains).
 - **Collected automatically** from the safe: no card, no plan to choose.
-- **7 days of grace**: after the paid month, managers keep paying for 7 days;
+- **7 days of grace**: after the paid period, managers keep paying for 7 days;
   then they stop until the owner pays. The owner is never stopped.
 - **30 days' notice** before any price change, under **fixed ceilings** in each
   safe that no change can exceed.
@@ -179,7 +185,7 @@ with preprod's fee parameters:
 
 | Operation | Network fee |
 |---|---|
-| A manager's payment from their pocket (all its rules in one script) | 0.50 ADA |
+| A manager's payment from their pocket (all its rules in one script) | 0.50–0.51 ADA |
 | The owner's payment from the safe | 0.50 ADA |
 | Sending by link | 0.51 ADA |
 | Receiving a link (paid by the link, not by whoever receives it) | 0.18 ADA |
@@ -188,9 +194,8 @@ with preprod's fee parameters:
 Joining a pocket's five rules into one script took a manager's payment from
 0.75–0.78 ADA to 0.50–0.51 ADA, a third less.
 
-Opening the safe: the panel shows at once and the safe is ready in half a
-minute to two minutes (four before). From the test manager's "Matches" to its
-approval request: 113 seconds (239 before).
+Opening the safe: the panel shows at once and the safe is prepared in the
+background, in four transactions instead of eight one after another.
 
 ## Security
 
@@ -200,9 +205,10 @@ approval request: 113 seconds (239 before).
 - Every test is checked by **mutation**: each condition of the contract is
   broken in turn, and the test that guards it must fail. Every mutant is
   caught.
-- **An attacker's review** of the new contracts: two real findings (a pocket
-  that could be created with money that never went through the safe, and a
-  way to spend the ADA of whoever executes scheduled payments) are fixed, each
+- **Three attacker's reviews** (11 and 12 December): the real findings
+  (among them, a pocket that could be created with money that never went
+  through the safe, a way to spend the ADA of whoever executes scheduled
+  payments, and a way to hide a load from the subscription) are fixed, each
   with its test and mutants (spec, §10).
 - Threat model and full specification in `spec/kaja.md`.
 

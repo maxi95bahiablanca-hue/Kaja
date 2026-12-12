@@ -58,7 +58,7 @@ service, and reuses everything else:
 | `daily_cap_token` (R1) | A per-period cap on the net outflow of one chosen asset, any policy, with state. |
 | `suppliers_only` (R2) | An allow-list that counts only value leaving the pocket, per asset, so a manager's own change is fine and a disguised self-payment is not. The list is state, so the owner edits it with one transaction. |
 | `brake` (R3) | A pause the owner engages with one transaction, for all pockets, read from a library Settings UTxO. |
-| `subscription`, `subscription_gate`, `deposit_from_safe` (§7.7) | A monthly subscription measured on the safe: what it loads into pockets, the lots that loading crosses, paid in the transaction that crosses them; pockets stop after the grace period. |
+| `subscription`, `subscription_gate`, `deposit_from_safe` (§7.7) | A subscription per 30-day period measured on the safe: the stablecoin that leaves the safe into other scripts (pockets, scheduled payments, payment links), the lots that crosses, paid in the transaction that crosses them; pockets stop after the grace period. |
 
 ## 2. Status at this commit
 
@@ -68,21 +68,22 @@ service, and reuses everything else:
 | `settings` (wallet floors), `settings_typed` (pause flag) | contracts-library | **In use**: each wallet's floor is launched in the transaction that mints it; the pause flag is launched by the scaffold's off-chain code and read by `brake` |
 | `asset_deposit_allow_list` | contracts-library | **In use**: a depositor of every wallet, allowing ADA and the wallet's currency |
 | `fee_cap` | contracts-library | **In use**: on the safe and on every pocket, with a 5 ADA bound |
-| `lovelace_spending_period_limit`, `linear_vesting` | contracts-library | Not wired yet |
+| `lovelace_spending_period_limit` | contracts-library | Not wired yet |
+| `linear_vesting` | contracts-library | Not used: scheduled payments run on Kaja's own `scheduled_payment` (§7.8) |
 | `lib/protocol_settings.ak` (`ProtocolSettings { pause_protocol }`) | cardano-init scaffold | In use by `brake` |
 | **R3 `brake`** | Kaja, `on-chain/validators/kaja/brake.ak` | **Implemented and tested** |
 | **R1 `daily_cap_token`** | Kaja, `on-chain/validators/kaja/daily_cap_token.ak` | **Implemented and tested** |
 | **R2 `suppliers_only`** | Kaja, `on-chain/validators/kaja/suppliers_only.ak` | **Implemented and tested**, installed in every pocket |
 | **The subscription**: `subscription` (on the safe), `subscription_gate` and `deposit_from_safe` (on every pocket) | Kaja, `on-chain/validators/kaja/`, shared code in `on-chain/lib/kaja/billing.ak` | **Implemented and tested**, installed in every safe and pocket |
-| **`scheduled_payment`** (payments that make themselves on their date) | Kaja, `on-chain/validators/kaja/scheduled_payment.ak` | **Implemented and tested**; executed on preprod by the faucet's executor |
+| **`scheduled_payment`** (payments that make themselves on their date) | Kaja, `on-chain/validators/kaja/scheduled_payment.ak` | **Implemented and tested**; executed on preprod by the faucet's executor (`keep()` in `faucet/server.mjs`). Earlier versions v0 and v1 are retired (`on-chain/validators/kaja/legacy/`); the app lists them for their owners to cancel |
 | **`pocket_rules`** (R1, R2, R3, the gate and the fee bound as one script; shared code in `on-chain/lib/kaja/rules.ak`) | Kaja, `on-chain/validators/kaja/pocket_rules.ak` | **Implemented and tested**; every new pocket runs it instead of the five separate scripts (§7.9) |
-| **R4 `tusd`, `tars`** (test dollar and test peso) | Kaja, `on-chain/validators/kaja/tusd.ak`, `tars.ak` | **Minting policies implemented and tested** |
+| **R4 `tusd`, `tars`** (test dollar and test peso) | Kaja, `on-chain/validators/kaja/tusd.ak`, `tars.ak` | **Minting policies implemented and tested**; both minted on preprod (1,000 tARS in `bf05544f92266ef2d3f12058033a63cd01a643659209e5e4e91fe09fce7f6142`) |
 | **`script_store`** (reference scripts) | Kaja, `on-chain/validators/kaja/script_store.ak` | **Implemented and tested** |
-| **Off-chain: launch the prices; create the safe (with its subscription) and a pocket with all its rules; deposit into the safe; top up a pocket from the safe (paying any lot it crosses, and the base when due); pay the subscription ahead; pay from a pocket; pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet**, the subscription with a "month" of four minutes |
+| **Off-chain: launch the prices; create the safe (with its subscription) and a pocket with all its rules; deposit into the safe; top up a pocket from the safe (paying any lot it crosses, and the base when due); pay the subscription ahead; pay from a pocket; pause and release; edit the suppliers; close a pocket; take back the reference scripts' ADA; schedule a payment, execute and cancel it; send, claim and take back a payment by link** | Kaja, `off-chain/src/kaja/` | **Built; exercised end to end on the devnet**, the subscription with a period of four minutes |
 | **Preprod deployment** (`deployments/preprod.json`: the dollar price Settings, tUSD, tARS, the script store; `just deploy-preprod`, `just verify-preprod`) and a whole shop run once on preprod (`deployments/preprod-demo.json`, `just demo-preprod`) | Kaja, `off-chain/src/kaja-cli.ts` | **Deployed; the demo's transactions are listed in the README** |
 | **Web app** (`web/`, `just frontend`): the site, and the app (`app.html`): enter without an account (a browser key, test network only) or with a wallet; open the safe; load, pay (with a CIP-20 note), give managers pockets by invitation, approve their requests, the brake, the subscription; the manager's own panel | Kaja | **Built; run end to end on preprod with two browsers and no wallet extension** |
 | **Server side of the app** (`faucet/`): test-ADA faucet, the shared board (invitations and requests, public data only) and an allow-listed chain pass-through that keeps the provider key on the server | Kaja | **Built and tested** |
-| Other off-chain actions (scheduled payments, changing a manager or a rule, changing the prices) | Kaja | Not built |
+| Other off-chain actions (changing a manager or a rule, changing the prices) | Kaja | Not built |
 | Gift-card example (`giftcard.ak`, [`giftcard.md`](giftcard.md)) | cardano-init scaffold | Still present; it is removed when Kaja's own transactions replace it |
 
 ## 3. Who uses this, and who pays
@@ -104,7 +105,9 @@ limit is trust.
 A shop that lives in pesos is not the customer today: it would convert pesos to
 dollars and back on every payment. A safe's currency is a parameter, so Kaja
 takes a peso stablecoin the day one exists on Cardano (the test peso `tARS`
-already works end to end); none does at this writing.
+is minted on preprod for trying it: 1,000 tARS in
+`bf05544f92266ef2d3f12058033a63cd01a643659209e5e4e91fe09fce7f6142`); none
+does at this writing.
 
 Why the owner would choose it over what exists: the limits are enforced by the
 ledger rather than by trust in a person; the funds never leave the business's
@@ -128,19 +131,22 @@ Circle's xReserve, went live on Cardano mainnet on 27 February 2026
 [Circle](https://www.circle.com/blog/usdcx-on-cardano-now-available-via-circle-xreserve)).
 A native peso does not exist on Cardano yet.
 
-**How Kaja earns.** By a monthly subscription per safe, measured on the safe
-itself, and by nothing else: no share of payments. For a safe in dollars, as
-the owner set it:
+**How Kaja earns.** By a subscription per safe, per 30-day period (fixed
+periods, not calendar months), measured on the safe itself, and by nothing
+else: no share of payments. For a safe in dollars, as the owner set it:
 
-- **10 USD a month**, whatever the shop moves; **the first month is free**;
-- **+5 USD for every 6,000 USD** the safe loads into pockets in a month
-  (6,000, 12,000, 18,000 and so on), collected automatically by the top-up
-  that crosses each step;
+- **10 USD per period**, whatever the shop moves; **the first period is
+  free**;
+- **+5 USD for every 6,000 USD** of the stablecoin that leaves the safe into
+  other scripts in the period (pockets, scheduled payments and payment links;
+  each script counted on its own, only where it gains: `net_into_other_scripts`
+  in `on-chain/lib/kaja/billing.ak`), at 6,000, 12,000, 18,000 and so on,
+  collected automatically by the transaction that crosses each step;
 - the base is paid by the **first operation of the safe** after the paid
-  month ends, and months can be **paid ahead**;
+  period ends, and periods can be **paid ahead**;
 - **7 days of grace**: managers keep paying from their pockets for 7 days
-  after the paid month ends; then the pockets stop for managers until the
-  owner's next operation on the safe pays the month. The owner is never
+  after the paid period ends; then the pockets stop for managers until the
+  owner's next operation on the safe pays the period. The owner is never
   stopped, and can always take everything back (K8).
 
 The prices live in a library Settings instance (`KAJA_USD_PRICES` in
@@ -161,24 +167,25 @@ leaving at any time are what bound it (§10). No peso prices are deployed.
 with its default protocol parameters, by the end-to-end test
 (`off-chain/src/kaja/shop.integration.test.ts`, which logs these figures:
 the owner's ADA before and after each step, the reference outputs' ADA, and
-the fee and execution units of the built payment). Preprod figures come with
-the deployment.
+the fee and execution units of the built payment), unless a figure says
+otherwise.
 
 - **ADA held per pocket, recoverable:** creating a pocket with its five rules
-  took 136.31 ADA from the owner. 117.75 ADA of it sit in the pocket's eight
+  as separate scripts (the older layout) took 136.31 ADA from the owner.
+  117.75 ADA of it sit in the pocket's eight
   reference-script outputs, which the owner takes back after closing the
   pocket (117.16 ADA came back in the test; the difference is that
   transaction's fee). Most of the rest is the stake-registration deposits of
   the rules, refunded when the pocket is closed, and the minimum ADA of the
   pocket's and its floor's UTxOs. The unrecoverable part is the creating
   transactions' network fees.
-- **Network cost per payment:** a manager's payment pays a network fee of
-  0.77 to 0.81 ADA over three runs (1,571 bytes; 2.94 to 3.43 M memory units
-  and 1.00 to 1.18 G CPU steps, under a quarter of the 14 M memory and an
-  eighth of the 10 G steps one transaction may use), paid in ADA by whoever
-  signs it, not by the pocket. (These figures are from the version with the
-  fee rule on every pocket; the subscription's measurements follow.) On preprod, the demo shop's two manager payments paid
-  0.785 and 0.783 ADA (`deployments/preprod-demo.json`).
+- **Network cost per payment:** with `pocket_rules` (every new pocket), a
+  manager's payment pays a network fee of 0.50 to 0.51 ADA (0.499 to 0.510
+  ADA, 1,046 bytes, measured on the devnet with preprod's fee parameters,
+  §7.9), against 0.75 to 0.78 ADA (0.748 to 0.782) with the older five
+  separate scripts. It is paid in ADA by whoever signs it, not by the pocket.
+  On preprod, the demo shop's two manager payments, with `pocket_rules`, paid
+  0.512 ADA each (`deployments/preprod-demo.json`).
 
 Because the protocol is non-custodial, the owner can always remove a rule or
 close a pocket. Revenue therefore depends on the service being worth paying
@@ -221,36 +228,35 @@ flowchart TB
     pause["settings_typed<br/>pause flag"]
     feeCap["fee_cap"]
     depositList["asset_deposit_allow_list"]
-    vesting["linear_vesting<br/>scheduled payments"]
   end
 
   subgraph kaja["Kaja rules (this repository)"]
-    r1["R1 daily_cap_token"]
-    r2["R2 suppliers_only"]
-    r3["R3 brake"]
+    rules["pocket_rules<br/>R1 daily_cap_token · R2 suppliers_only · R3 brake · subscription_gate · fee bound"]
     sub["subscription"]
-    gate["subscription_gate"]
     dfs["deposit_from_safe"]
+    sched["scheduled_payment"]
   end
   protocol([Kaja protocol])
+  executor([Executor<br/>faucet service, or anyone])
 
   owner -- "tops up" --> safe
   safe -- "top-up (owner signs)" --> pocket
-  safe -- "scheduled payment" --> vesting
+  safe -- "sets a schedule aside" --> sched
   manager -- "pays, within the rules" --> pocket
   pocket -- "payment" --> supplier
-  vesting -- "claim on the due date" --> supplier
-  pocket -. "every spend runs" .-> r1 & r2 & r3 & gate & feeCap
+  executor -- "executes a due installment" --> sched
+  sched -- "installment, only to the beneficiary" --> supplier
+  pocket -. "every spend runs" .-> rules
   pocket -. "every deposit runs" .-> dfs
-  gate -. "reads paid-until" .-> safe
+  rules -. "reads paid-until" .-> safe
   sub -. "reads the prices" .-> prices["settings<br/>prices"]
-  safe -- "subscription, in the top-up that crosses a step" --> protocol
+  safe -- "subscription, in the transaction that crosses a step" --> protocol
   protocol -- "proposes price changes, 30 days' notice" --> prices
   safe -. "every spend runs" .-> sub & feeCap
   safe & pocket -. "every deposit runs" .-> depositList
   safe -. "reads" .-> floors
   pocket -. "reads" .-> floors
-  r3 -. "reads" .-> pause
+  rules -. "reads" .-> pause
   owner -- "pause / release" --> pause
 ```
 
@@ -453,7 +459,9 @@ The rules take the asset they work with as a parameter and never ask who
 minted it, so on mainnet a shop configures an existing stablecoin and no
 validator changes. `tars` is the same faucet for a test peso: asset name
 `tARS`, up to 20,000,000 tARS per transaction, so a peso safe can be tried end
-to end. A safe's currency is chosen when it is created.
+to end; on preprod, 1,000 tARS were minted in
+`bf05544f92266ef2d3f12058033a63cd01a643659209e5e4e91fe09fce7f6142`. A safe's
+currency is chosen when it is created.
 
 ### 7.6 `script_store` (implemented)
 
@@ -486,8 +494,9 @@ pocket checks.
 
 **Why the safe.** A manager cannot spend the safe: its floor lists only the
 owner. So the count lives in the safe's datum, where only the owner's own
-operations advance it, and the volume is what the safe loads into pockets,
-which is also what bounds what managers can pay.
+operations advance it, and the volume is the stablecoin that leaves the safe
+into other scripts (pockets, scheduled payments, payment links), which also
+bounds what managers can pay.
 
 #### `subscription`, on the safe
 
@@ -495,8 +504,8 @@ which is also what bounds what managers can pay.
 
 | | |
 |---|---|
-| **Parameters** | `wallet`, `wallet_token_name`: the safe. `asset_policy`, `asset_name`: its currency. `price_settings_policy`, `price_settings_token_name`: the NFT of the protocol's price Settings. `max_base`, `max_lot_price`: the highest prices accepted; `min_lot_size > 0`: the smallest step. `period_length`: a paid month and a volume month (ms); `0 <= period_offset < period_length`. `protocol`: the address the subscription is paid to. |
-| **Own data** | `SubState { paid_until, period_end, loaded, lots_paid }`. At registration: `paid_until` at most one period after the transaction's last instant (the free month), and the rest 0. Registration needs a finite validity range. |
+| **Parameters** | `wallet`, `wallet_token_name`: the safe. `asset_policy`, `asset_name`: its currency. `price_settings_policy`, `price_settings_token_name`: the NFT of the protocol's price Settings. `max_base`, `max_lot_price`: the highest prices accepted; `min_lot_size > 0`: the smallest step. `period_length`: a paid period and a volume period (ms; 30 days on preprod); `0 <= period_offset < period_length`. `protocol`: the address the subscription is paid to. |
+| **Own data** | `SubState { paid_until, period_end, loaded, lots_paid }`. Registration happens only in the transaction that creates the safe (its token is minted there; §10, finding 9). At registration: `paid_until` at most one period after the validity range's first instant (the free period; §10, finding 10), and the rest 0. Registration needs a finite validity range. |
 | **Reference input** | The price Settings UTxO, on every spend of the safe. |
 
 **Rule.** The same for every signer; the owner's approval does not lift it.
@@ -577,12 +586,16 @@ the money goes. All of:
 3. `amount > 0`, `ada_each >= 0`, `remaining >= 1`, and the transaction's
    lower validity bound is at or after `due`.
 4. The script output held at least `amount` of the asset, and the outputs at
-   exactly `beneficiary` receive at least `amount`.
+   exactly `beneficiary` whose inline datum names the schedule's own output
+   receive at least `amount` (§10, finding 11).
 5. With more than one installment left: exactly one output at this script,
    with at least the input's ADA less `ada_each` and the rest of the asset,
    and the same datum but `due + every` and `remaining - 1` (`every > 0`).
-6. With the last installment: the outputs at exactly `owner` receive at least
-   the input's ADA less `ada_each` and whatever asset is left.
+6. With the last installment: the outputs at exactly `owner` that name the
+   schedule's own output receive at least the input's ADA less `ada_each` and
+   whatever asset is left.
+7. Any other token the schedule holds stays in the continuation, or goes back
+   whole with the last installment (§10, finding 12).
 
 Whoever executes is never out of pocket: the beneficiary's minimum ADA and
 the fee come out of `ada_each`. The faucet's executor executes only schedules
@@ -677,7 +690,7 @@ of the link's 2 ADA; taking back into the safe, 818 bytes and 0.410 ADA.
 ## 8. Transactions
 
 Builders exist (`off-chain/src/kaja/`) for every action below except
-scheduled payments, changing a manager and changing a rule. The table states
+changing a manager, changing a rule and changing the prices. The table states
 which contracts each action touches and who must approve it.
 
 | Action | Contracts | Approval |
@@ -685,11 +698,11 @@ which contracts each action touches and who must approve it.
 | Create the safe / a pocket | Publish the wallet's scripts to `script_store` (one or two transactions); then `settings` launch and `smart_wallet` `Mint`, registering every delegated script, in one transaction | Owner |
 | Deposit into the safe | `smart_wallet` `Deposit`; `asset_deposit_allow_list` | Anyone |
 | Top up a pocket | Safe `Spend` (`fee_cap`, `subscription`; reference input: the prices) and pocket `Deposit` (`asset_deposit_allow_list`, `deposit_from_safe`) in one transaction; pays the protocol any step the load crosses, and the base when due | Owner |
-| Pay the subscription ahead | Safe `Spend` paying `k` months to the protocol | Owner |
+| Pay the subscription ahead | Safe `Spend` paying `k` periods to the protocol | Owner |
 | Pay a supplier from a pocket | Pocket `Spend`; `pocket_rules` (older pockets: all five `spenders`); reference inputs: pocket floor, pause Settings, the safe | Manager |
 | Pay anything from a pocket, or beyond its limits | Pocket `Spend`; `pocket_rules` (older pockets: all five `spenders`) | Owner |
 | Pay from the safe | Safe `Spend`; `fee_cap`, `subscription` | Owner (or M-of-N partners) |
-| Scheduled payment (suppliers, rent, wages) | Safe `Spend` into library `linear_vesting`; the payee claims on the due date | Owner; then the payee |
+| Scheduled payment (suppliers, rent, wages) | Safe `Spend` that sets every installment aside at Kaja's `scheduled_payment` (§7.8), 2.2 ADA per installment included; on each due date anyone executes it (on preprod, the faucet's executor), and the payment, which reaches only the beneficiary, carries an inline datum naming the schedule's own output; the owner can cancel | Owner; then anyone; cancel: the owner |
 | Pay by link (anyone, without a wallet or a registration) | Safe `Spend` to a native-script address (§7.10); then the claim, signed by the link's key; or the owner takes it back into the safe | Owner; then whoever holds the link, or the owner |
 | Pause | Pause Settings `Propose` (binds at once), then `Apply` | Owner |
 | Release | Pause Settings `Propose`, then `Apply` (binds when applied) | Owner |
@@ -712,19 +725,17 @@ Notes that bind the off-chain code:
 - **Costs on a real network.** Every action pays the transaction fee; a wallet
   UTxO holds the minimum ADA its size requires; each delegated script holds a
   stake-registration deposit until its pocket is closed. A manager's payment
-  runs the wallet and five delegated scripts in one transaction, which has to
-  fit the per-transaction execution budget. Measured on the Yaci DevKit
-  devnet, with its default protocol parameters (preprod figures come with the
-  deployment), for a pocket with all five rules: creating it cost the owner
-  136.31 ADA, of which 117.75 ADA sit in its eight reference-script outputs;
-  after closing it the owner took 117.16 ADA of those back in one
-  transaction (the rest is that transaction's fee). A manager's payment:
-  1,571 bytes, a fee of 0.77 to 0.81 ADA, 2.94 to 3.43 M memory units and
-  1.00 to 1.18 G CPU steps over three runs (§3 restates these for the
-  business case). With the wallet and two rules
-  (H4) the same payment took 1,010 bytes and 0.48 to 0.50 ADA. With
-  `pocket_rules` (§7.9), with preprod's fee parameters: 1,046 bytes and
-  0.499 to 0.510 ADA, against 0.748 to 0.782 ADA with the five scripts.
+  runs the wallet and, in a new pocket, one delegated script (`pocket_rules`;
+  older pockets run five), which has to fit the per-transaction execution
+  budget. A manager's payment with `pocket_rules`, measured on the devnet
+  with preprod's fee parameters (§7.9): 1,046 bytes and 0.499 to 0.510 ADA,
+  against 1,510 bytes and 0.748 to 0.782 ADA with the five separate scripts;
+  on preprod the demo's two paid 0.512 ADA each (§3 restates these for the
+  business case). For a pocket with the five separate scripts, measured on
+  the Yaci DevKit devnet with its default protocol parameters: creating it
+  cost the owner 136.31 ADA, of which 117.75 ADA sit in its eight
+  reference-script outputs; after closing it the owner took 117.16 ADA of
+  those back in one transaction (the rest is that transaction's fee).
 - **A wallet's UTxO carries ADA for its largest datum.** A spend cannot add
   value to a wallet, so the first deposit adds the minimum ADA for the largest
   datum it can come to hold (a pocket: a full supplier list and the largest
@@ -822,8 +833,8 @@ and for every pocket, since they are unmodified instances. Kaja adds:
   or goes back to the owner after the last; only the owner cancels, and then
   takes everything.
 - **K12. The subscription is exact and bounded.** Every spend of the safe
-  counts exactly what it loads into pockets in its volume period, pays the
-  protocol exactly the base for the months it extends "paid until" by and
+  counts exactly the stablecoin it moves into other scripts in its volume
+  period, pays the protocol exactly the base for the periods it extends "paid until" by and
   the steps its loading crosses, at prices never above the safe's ceilings;
   the count never moves to an earlier period; the currency enters a pocket
   only out of the safe; and a manager cannot pay from a pocket after "paid

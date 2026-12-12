@@ -97,7 +97,7 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `CHAIN_PER_MINUTE_IP` | `600` | Requests a minute per connection (each page has its own `CHAIN_PER_MINUTE`) |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
 | `FAUCET_DATA_DIR` | `faucet/data` | Where the shared board is kept |
-| `DEMETER_PROJECT_ID` | (none) | The provider key for `/grifo/chain`; from the environment only |
+| `DEMETER_PROJECT_ID` (or `DEMETER_API_KEY`, the name the off-chain tools use) | (none) | The provider key for `/grifo/chain`; from the environment only |
 | `CHAIN_UPSTREAM` | Demeter preprod | A Blockfrost-compatible base URL |
 | `CHAIN_PER_MINUTE` | `180` | Requests a minute per visitor that reach the provider |
 | `CHAIN_SUBMITS_PER_MINUTE` | `30` | Transactions a minute per visitor sent or evaluated |
