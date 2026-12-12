@@ -103,3 +103,13 @@ export const unreportedPayments = (rows: Activity[], inviteId: string, reported:
  * (which then decides it). Either way this browser stops telling it.
  */
 export const settledElsewhere = (error: unknown) => /already answered|taken by another device/.test(String((error as Error)?.message ?? error));
+
+/**
+ * When a request left "paying" is offered back to the owner (with "it did
+ * not go"): after 20 minutes by the board's clock, well past the ten minutes
+ * a payment is valid from when it is built (which can be a while after the
+ * request was taken, behind other operations).
+ */
+export const STUCK_AFTER_MS = 20 * 60_000;
+export const payingStuck = (r: { status: string; payingFor?: number; payingAt?: number }, now = Date.now()) =>
+  r.status === "paying" && (r.payingFor ?? now - (r.payingAt ?? 0)) > STUCK_AFTER_MS;

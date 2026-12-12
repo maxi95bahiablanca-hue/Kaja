@@ -9,7 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
-import { linkGoneForSure, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
+import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { claimPrepared, firstVisit } from "./pool";
 import { GoogleMark, Icon } from "./icons";
@@ -469,7 +469,7 @@ export function App() {
       const closed = statusRef.current?.managers[i]?.open === false;
       for (const r of list) {
         // Waiting, or left "paying" for more than ten minutes (a page closed while paying): the owner sees it again, to check.
-        if (!closed && (r.status === "pending" || (r.status === "paying" && (r.payingFor ?? Date.now() - (r.payingAt ?? 0)) > 10 * 60_000))) pending.push({ request: r, i });
+        if (!closed && (r.status === "pending" || payingStuck(r))) pending.push({ request: r, i });
         // What a manager paid within the rules: a row of the money list.
         // Named from the owner's contacts, never by the manager; and said to be the manager's report.
         if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: contactName(shop.contacts, r.to) ?? shortAddress(r.to), amount: `-${r.amount}`, note: [t.approvals.reported, r.note].filter(Boolean).join(" · "), who: m.name, to: r.to, status: "done", tx: r.tx });

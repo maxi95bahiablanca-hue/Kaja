@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { linkGoneForSure, LOOK_AGAIN_FOR_MS, settle, unreportedPayments, unsettledFor, UNSURE_FOR_MS } from "./pending";
+import { linkGoneForSure, payingStuck, LOOK_AGAIN_FOR_MS, settle, unreportedPayments, unsettledFor, UNSURE_FOR_MS } from "./pending";
 import type { Activity } from "./store";
 
 const row = (over: Partial<Activity>): Activity => ({ id: "r", at: 0, kind: "pay", title: "x", status: "unsure", ...over });
@@ -90,5 +90,15 @@ describe("two devices of the owner on one request", () => {
     expect(await run(rows, [], UNSURE_FOR_MS + 1)).toEqual([{ id: "r", status: "failed", expired: true, answer: "pending" }]);
     // While it is unsure, the approval is not offered here again.
     expect(unsettledFor(rows, "q")).toBe(true);
+  });
+});
+
+describe("a request left being paid", () => {
+  it("is offered back only after 20 minutes by the board's clock (a payment is valid ten minutes from when it is built)", () => {
+    expect(payingStuck({ status: "paying", payingFor: 15 * 60_000 })).toBe(false);
+    expect(payingStuck({ status: "paying", payingFor: 21 * 60_000 })).toBe(true);
+    // The board's clock wins over this device's.
+    expect(payingStuck({ status: "paying", payingFor: 60_000, payingAt: 0 }, 3_600_000)).toBe(false);
+    expect(payingStuck({ status: "pending", payingFor: 3_600_000 })).toBe(false);
   });
 });
