@@ -82,3 +82,13 @@ export class Budget {
     return true;
   }
 }
+
+/** Whether a provider's answer may be kept a while: valid JSON with something in it (not an empty or broken answer). */
+export function cacheable(body) {
+  try {
+    const v = JSON.parse(Buffer.from(body).toString("utf-8"));
+    return v !== null && typeof v === "object" && Object.keys(v).length > 0;
+  } catch {
+    return false;
+  }
+}

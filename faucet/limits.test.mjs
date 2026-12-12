@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson } from "./limits.mjs";
+import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 
 const a = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 const b = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
@@ -115,6 +115,38 @@ test("a file cut short does not stop the service: it starts empty and keeps the 
   writeFileSync(file, '{"lastByIp": [["1.1.1.1", 1');
   const limits = new Limits({ file });
   assert.equal(limits.refusal("1.1.1.1", "addr_test1" + "q".repeat(60)), null);
-  assert.ok(readdirSync(dir).some((f) => f.startsWith("limits.json.bad-")));
+  assert.ok(readdirSync(dir).some((f) => f.startsWith("limits.json.corrupt-")));
   assert.deepEqual(readJsonOr(join(dir, "none.json"), { a: 1 }), { a: 1 });
+});
+
+test("a turn is counted before paying and given back only when the payment surely did not go out", () => {
+  const limits = new Limits({ everyMs: 600_000, perIpPerDay: 5 });
+  const a = "addr_test1" + "q".repeat(60);
+  const undo = limits.record("1.1.1.1", a);
+  assert.match(limits.refusal("1.1.1.1", a), /every 10 minutes/);
+  undo();
+  assert.equal(limits.refusal("1.1.1.1", a), null);
+  limits.record("1.1.1.1", "addr_test1" + "z".repeat(60));
+  const undoTopup = limits.recordTopup("addr_test1" + "z".repeat(60));
+  undoTopup();
+  assert.equal(limits.topups.size, 0);
+});
+
+test("an IPv6 connection is counted by its /64", async () => {
+  const { ipKey, clientIp } = await import("./limits.mjs");
+  assert.equal(ipKey("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+  assert.equal(ipKey("2001:db8:1:2:bbbb:cccc:dddd:eeee"), "2001:db8:1:2::/64");
+  assert.equal(ipKey("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(ipKey("1.2.3.4"), "1.2.3.4");
+  assert.equal(clientIp({ "x-forwarded-for": "2001:db8:1:2::77" }, "127.0.0.1"), "2001:db8:1:2::/64");
+});
+
+test("a file written whole or not at all; an empty file starts empty", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kaja-limits-"));
+  const file = join(dir, "x.json");
+  writeAtomic(file, '{"a":1}');
+  assert.deepEqual(readJsonOr(file, null), { a: 1 });
+  writeFileSync(file, "");
+  assert.equal(readJsonOr(file, "fallback"), "fallback");
+  assert.ok(readdirSync(dir).some((f) => f.startsWith("x.json.corrupt-")));
 });

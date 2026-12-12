@@ -105,3 +105,16 @@ test("a connection creates at most 30 invitations a day; an invitation holds at 
   for (let i = 0; i < 200; i++) board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0);
   assert.throws(() => board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0), /too many records/);
 });
+
+test("a request is taken before it is paid: a second tab cannot pay it again", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
+  assert.equal(board.answer(r.id, ownerToken, { status: "paying" }).status, "paying");
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }), /being paid/);
+  // The payment did not go: back to pending, and it can be taken again.
+  assert.equal(board.answer(r.id, ownerToken, { status: "pending" }).status, "pending");
+  board.answer(r.id, ownerToken, { status: "paying" });
+  assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }).status, "approved");
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "pending" }), /already answered/);
+});

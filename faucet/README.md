@@ -100,6 +100,7 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `CHAIN_UPSTREAM` | Demeter preprod | A Blockfrost-compatible base URL |
 | `CHAIN_PER_MINUTE` | `180` | Requests a minute per visitor that reach the provider |
 | `CHAIN_SUBMITS_PER_MINUTE` | `30` | Transactions a minute per visitor sent or evaluated |
+| `KEEPER_PER_TICK` | `3` | Scheduled installments sent a minute at most, so visitors are not kept waiting behind them |
 
 Behind Caddy, same origin as the web app. Every connection then comes from
 127.0.0.1, so the service takes the visitor's IP from the last

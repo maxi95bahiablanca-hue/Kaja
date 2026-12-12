@@ -701,8 +701,21 @@ export function App() {
             setPendingRequests((list) => list.filter((x) => x.request.id !== request.id));
             const m = shop.managers[i];
             void track({ kind: "request", title: contactName(shop.contacts, request.to) ?? shortAddress(request.to), amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
-              const tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
-              await answerRequest(request.id, m.invite!.ownerToken, "approved", tx);
+              // Taken on the board first: another tab, or a second tap, cannot pay it again.
+              await answerRequest(request.id, m.invite!.ownerToken, "paying");
+              let tx: string;
+              try {
+                tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
+              } catch (error) {
+                // Not paid when it surely did not go out; left taken when it may have.
+                if (!(error as { kajaMaybeSent?: boolean })?.kajaMaybeSent) await answerRequest(request.id, m.invite!.ownerToken, "pending").catch(() => {});
+                throw error;
+              }
+              // Said on the board with its transaction, trying a few times: it was paid.
+              for (let n = 0; n < 4; n++) {
+                if (await answerRequest(request.id, m.invite!.ownerToken, "approved", tx).then(() => true, () => false)) break;
+                await new Promise((r) => setTimeout(r, 3_000 * (n + 1)));
+              }
               return tx;
             });
           }}

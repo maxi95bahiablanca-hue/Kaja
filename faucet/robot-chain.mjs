@@ -20,6 +20,8 @@ export const TEST_CONTACTS = [
   { name: "Lucía Gómez", category: "wages", trade: "Atención al público", alias: "luciagomez", note: "Cobra cada 15 días" },
 ];
 
+import { submitSurely } from "./sender.mjs";
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitForTx(provider, txHash, tries = 60) {
@@ -48,7 +50,8 @@ export async function testContacts(provider, words) {
  */
 export async function sweep({ provider, network, words, account, to, minAda = 3n * ADA }) {
   const { wallet, address } = await derived(provider, words, account);
-  const utxos = await provider.fetchAddressUTxOs(address).catch(() => []);
+  // A provider that fails is an error, not an empty wallet (it would be marked taken back).
+  const utxos = await provider.fetchAddressUTxOs(address);
   const lovelace = utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((t, a) => t + BigInt(a.quantity), 0n);
   if (lovelace < minAda) return null;
   const built = await new TxBuilder({ network, provider }).build([], { payer: wallet, sendAllTo: to });
@@ -77,7 +80,7 @@ export function robotChain({ provider, network, words, faucetWallet, enqueue, ti
           { payer: faucetWallet },
         );
         await built.sign();
-        await built.submit();
+        await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen: (h) => provider.fetchUTxOs(h).then((u) => u.length > 0) });
         await waitForTx(provider, built.txHash);
         return built.txHash;
       }),
@@ -87,7 +90,8 @@ export function robotChain({ provider, network, words, faucetWallet, enqueue, ti
       return BigInt(utxo?.output.amount.find((a) => a.unit === unitOf(tusdAsset()))?.quantity ?? "0");
     },
 
-    async pay(view, wallet, { to, amount, note }) {
+    /** `onSent(txHash)` hears of it as soon as it is sent, before it shows on chain. */
+    async pay(view, wallet, { to, amount, note }, onSent = () => {}) {
       const [safeUtxo, pauseSettingsUtxo] = await Promise.all([
         findWalletUtxo(provider, view.safe, network),
         findSettingsUtxo(provider, settingsRefFor(view.pause, 0)),
@@ -95,8 +99,9 @@ export function robotChain({ provider, network, words, faucetWallet, enqueue, ti
       if (!safeUtxo || !pauseSettingsUtxo) throw new Error("the safe or the brake could not be read");
       const built = await payFromPocket({ provider, network, wallet }, view.manager.pocket, { to, amount, note, now: await tipTime(), pauseSettingsUtxo, safeUtxo, ttlMs });
       await built.sign();
-      await built.submit();
-      await waitForTx(provider, built.txHash);
+      await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen: (h) => provider.fetchUTxOs(h).then((u) => u.length > 0) });
+      onSent(built.txHash);
+      await waitForTx(provider, built.txHash).catch(() => {});
       return built.txHash;
     },
   };

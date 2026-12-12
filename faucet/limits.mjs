@@ -1,6 +1,22 @@
 // The faucet's rules, kept apart from the network so they can be tested:
 // which addresses it pays, and how often.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+
+/**
+ * Write a file whole or not at all: to a temporary file, forced to the disk,
+ * then renamed over the old one. A crash leaves the old file or the new one.
+ */
+export function writeAtomic(file, text, mode = 0o644) {
+  const tmp = `${file}.tmp`;
+  const fd = openSync(tmp, "w", mode);
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, file);
+}
 
 /**
  * A JSON file the service keeps, or `fallback` when there is none or it cannot
@@ -9,10 +25,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 export function readJsonOr(file, fallback) {
   if (!file || !existsSync(file)) return fallback;
   try {
-    return JSON.parse(readFileSync(file, "utf-8"));
+    const text = readFileSync(file, "utf-8");
+    if (text.trim() === "") throw new Error("empty");
+    return JSON.parse(text);
   } catch (error) {
     try {
-      renameSync(file, `${file}.bad-${Date.now()}`);
+      renameSync(file, `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`);
     } catch {
       // Nothing more to do: it starts empty.
     }
@@ -65,8 +83,7 @@ export class Limits {
 
   #write() {
     const s = { lastByIp: [...this.lastByIp], lastByAddress: [...this.lastByAddress], dayCount: [...this.dayCount], day: this.day, total: this.total, topups: [...this.topups] };
-    writeFileSync(`${this.file}.tmp`, JSON.stringify(s));
-    renameSync(`${this.file}.tmp`, this.file);
+    writeAtomic(this.file, JSON.stringify(s));
   }
 
   /** null when a payment may go now, or the reason it may not. */
@@ -120,11 +137,26 @@ export class Limits {
     this.topups.set(address, { first: fresh ? now : t.first, last: now, count: fresh ? 1 : t.count + 1 });
     for (const [k, v] of this.topups) if (now - v.last > 86_400_000) this.topups.delete(k);
     this.#save();
+    return () => {
+      if (t) this.topups.set(address, t);
+      else this.topups.delete(address);
+      this.#save();
+    };
   }
 
   /** Record a payment made now. */
   record(ip, address, now = Date.now()) {
     this.#rollDay(now);
+    // What it was, to put back if the payment turns out not to have gone out.
+    const before = { ip: this.lastByIp.get(ip), address: this.lastByAddress.get(address), day: this.dayCount.get(ip), total: this.total };
+    const undo = () => {
+      const put = (map, k, v) => (v === undefined ? map.delete(k) : map.set(k, v));
+      put(this.lastByIp, ip, before.ip);
+      put(this.lastByAddress, address, before.address);
+      put(this.dayCount, ip, before.day);
+      this.total = before.total;
+      this.#save();
+    };
     this.lastByIp.set(ip, now);
     this.lastByAddress.set(address, now);
     this.dayCount.set(ip, (this.dayCount.get(ip) ?? 0) + 1);
@@ -132,6 +164,7 @@ export class Limits {
     // Older than a day, an entry no longer limits anything.
     for (const map of [this.lastByIp, this.lastByAddress]) for (const [k, t] of map) if (now - t > 86_400_000) map.delete(k);
     this.#save();
+    return undo;
   }
 
   #rollDay(now) {
@@ -172,5 +205,20 @@ export function clientIp(headers, remoteAddress) {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return loopback && forwarded.length > 0 ? forwarded[forwarded.length - 1] : remote || "?";
+  const ip = loopback && forwarded.length > 0 ? forwarded[forwarded.length - 1] : remote || "?";
+  return ipKey(ip);
+}
+
+/**
+ * The key a visitor is counted by: the IPv4 address, or an IPv6 address's
+ * first 64 bits (one connection gets a whole /64, so counting the full
+ * address would let it pass any limit).
+ */
+export function ipKey(ip) {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }

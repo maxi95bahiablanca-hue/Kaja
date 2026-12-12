@@ -7,8 +7,8 @@
 // it. The chain side is injected (see robot-chain.mjs), so the steps can be
 // tested without a network.
 import { createHash } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { readJsonOr } from "./limits.mjs";
+import { mkdirSync } from "node:fs";
+import { readJsonOr, writeAtomic } from "./limits.mjs";
 import { join } from "node:path";
 
 import { BoardError } from "./board.mjs";
@@ -61,8 +61,12 @@ export class Robots {
 
   #save() {
     if (!this.file) return;
-    writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data));
-    renameSync(`${this.file}.tmp`, this.file);
+    // A disk that fails costs only what a restart would forget; the service goes on.
+    try {
+      writeAtomic(this.file, JSON.stringify(this.data));
+    } catch (error) {
+      console.error(`${new Date().toISOString()} robots not saved: ${String(error?.message ?? error).slice(0, 120)}`);
+    }
   }
 
   /** A robot takes the manager's side of an invitation the owner just made. */
@@ -78,6 +82,19 @@ export class Robots {
     this.data.robots[inviteId] = { inviteId, token: managerToken, index: this.data.next++, ip, createdAt: now, state: "new", errors: 0, lang: lang === "en" ? "en" : "es" };
     this.#save();
     return this.status(inviteId, managerToken);
+  }
+
+  /** Forget test managers long finished and taken back (a week). */
+  purge(now = this.now()) {
+    let dropped = 0;
+    for (const [id, r] of Object.entries(this.data.robots)) {
+      if (r.state === "done" && (r.swept || !r.address) && now - r.createdAt > 7 * 86_400_000) {
+        delete this.data.robots[id];
+        dropped += 1;
+      }
+    }
+    if (dropped) this.#save();
+    return dropped;
   }
 
   /** Test managers that finished and still hold the faucet's ADA: their account indexes. */
@@ -142,7 +159,14 @@ export class Robots {
     }
     if (r.state === "new") {
       const { address } = await this.#wallet(r);
-      await this.chain.fund(address);
+      // Funded once: the address and the payment are kept before anything
+      // else can fail, so a failed accept never pays its fees again (and a
+      // finished robot with an address is taken back by the faucet).
+      if (!r.fundedTx) {
+        r.address = address;
+        r.fundedTx = await this.chain.fund(address);
+        this.#save();
+      }
       const invite = this.board.getInvite(r.inviteId, r.token);
       const accepted = this.board.accept(r.inviteId, r.token, { address, name: invite.name });
       // Accepting gives the manager's side a new token: the link's one is spent.
@@ -169,7 +193,17 @@ export class Robots {
       const amount = plan.pay < balance ? plan.pay : balance;
       const note = r.lang === "en" ? "Groceries for the shop" : "Compra de mercadería";
       const { wallet } = await this.#wallet(r);
-      const tx = await this.chain.pay(plan.view, wallet, { to: plan.to, amount, note });
+      // Paid at most once: the transaction is kept the moment it is sent (a
+      // slow indexer must not make it pay again).
+      if (r.payTx) {
+        Object.assign(r, { state: "paid", paidAt: now, paid: amount.toString() });
+        return;
+      }
+      const tx = await this.chain.pay(plan.view, wallet, { to: plan.to, amount, note }, (sent) => {
+        r.payTx = sent;
+        this.#save();
+      });
+      r.payTx = tx;
       // Paid on chain: from here on it is paid, whatever happens to the note on the board.
       Object.assign(r, { state: "paid", paidAt: now, paid: amount.toString() });
       try {

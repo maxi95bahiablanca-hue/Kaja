@@ -19,10 +19,11 @@ import { join } from "node:path";
 import { BlockfrostProvider, KoiosProvider, mConStr0, MeshWallet, mint, output, TxBuilder } from "@meshsdk/core";
 
 import { Board, BoardError, httpStatus } from "./board.mjs";
-import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
-import { clientIp, isTestAddress, Limits, sameSiteJson } from "./limits.mjs";
+import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
+import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
 import { Robots } from "./robot.mjs";
+import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
 
 const env = (name, fallback) => (process.env[name] ?? "").trim() || fallback;
@@ -101,26 +102,53 @@ const RESERVE_VISITORS = BigInt(env("FAUCET_RESERVE_VISITORS", "2"));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The faucet's ADA. A provider that fails is an error, never a balance of 0
+ * (which would say the faucet is empty): with the provider key it asks the
+ * address itself, where "not found" is an address never paid.
+ */
 async function balance() {
+  if (CHAIN_KEY) {
+    const r = await fetch(`${CHAIN_BASE}/addresses/${faucetAddress}`, { headers: { project_id: CHAIN_KEY }, signal: AbortSignal.timeout(20_000) });
+    if (r.status === 404) return 0n;
+    if (!r.ok) throw Object.assign(new Error(`the provider answered ${r.status}`), { status: 503 });
+    const body = await r.json();
+    return BigInt(body.amount?.find((a) => a.unit === "lovelace")?.quantity ?? "0");
+  }
   const utxos = await provider.fetchAddressUTxOs(faucetAddress);
   return utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((t, a) => t + BigInt(a.quantity), 0n);
 }
 
+/** Whether the chain shows a transaction (an error when the provider cannot say). */
+async function seen(txHash) {
+  return (await provider.fetchUTxOs(txHash)).length > 0;
+}
+
+/**
+ * Sign and send one of the faucet's transactions, sure of the answer
+ * (sender.mjs): a lost or late answer is checked on the chain first. Returns
+ * what the queue needs to wait until it settled.
+ */
+async function sendBuilt(built) {
+  await built.sign();
+  const txHash = await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen });
+  return { txHash, inputs: (built.inputs ?? []).map((i) => ({ txHash: i.txHash, outputIndex: i.outputIndex })) };
+}
+
 // One payment at a time: each spends the faucet's own outputs, so the next
-// waits until the chain shows the last one.
-let queue = Promise.resolve();
+// waits until the chain shows the last one and no longer lists the coins it
+// spent; nothing can hold the queue for good (sender.mjs).
+const queue = new SendQueue({ settle: (r) => settledAt({ ...r, seen, listed: () => provider.fetchAddressUTxOs(faucetAddress) }) });
+
 function pay(address, { topup = false } = {}) {
-  const job = queue.then(async () => {
+  return queue.run(async () => {
     // A visitor's payment keeps the reserve back; a top-up only the reserve itself.
     if ((await balance()) < (MIN_BALANCE_ADA + (topup ? TOPUP_ADA + AMOUNT_ADA * RESERVE_VISITORS : AMOUNT_ADA * (1n + RESERVE_VISITORS))) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
     if (topup) {
       // Two coins when it is enough for two (operations that run together spend one each).
       const coins = TOPUP_ADA >= 40n ? [TOPUP_ADA - 20n, 20n] : [TOPUP_ADA];
-      const built = await builder.build(coins.map((ada) => output({ address, value: { lovelace: ada * ADA } })), { payer: wallet });
-      await built.sign();
-      await built.submit();
-      return built.txHash;
+      return sendBuilt(await builder.build(coins.map((ada) => output({ address, value: { lovelace: ada * ADA } })), { payer: wallet }));
     }
     // Everything a new business needs, in one transaction: its test ADA, split
     // so that its first transactions can go out at the same time (two coins
@@ -137,21 +165,8 @@ function pay(address, { topup = false } = {}) {
       ],
       { payer: wallet },
     );
-    await built.sign();
-    await built.submit();
-    return built.txHash;
-  });
-  // The visitor gets the answer as soon as the payment is sent; the next
-  // payment waits until the chain shows this one (it spends its change).
-  queue = job
-    .then(async (txHash) => {
-      for (let i = 0; i < 60; i++) {
-        if ((await provider.fetchUTxOs(txHash).catch(() => [])).length > 0) break;
-        await wait(3000);
-      }
-    })
-    .catch(() => {});
-  return job;
+    return sendBuilt(built);
+  }).then((r) => r.txHash);
 }
 
 function send(res, status, body, origin) {
@@ -206,7 +221,8 @@ async function passThrough(req, res, path, search, origin) {
   });
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
-  if (req.method === "GET" && upstream.status === 200) chainCache.set(url, { status: 200, type, body }, ttl);
+  // Kept only when it is a real answer: valid JSON with something in it.
+  if (req.method === "GET" && upstream.status === 200 && cacheable(body)) chainCache.set(url, { status: 200, type, body }, ttl);
   // "Not there yet" is a normal answer while waiting for a transaction, or for
   // an empty address: say it as an empty list, not as a failed request in the
   // visitor's console (the app reads both the same way).
@@ -238,11 +254,8 @@ async function body(req, limit) {
 }
 
 /** Run a job that spends the faucet's wallet after the one before it. */
-function enqueue(task) {
-  const job = queue.then(task);
-  queue = job.catch(() => {});
-  return job;
-}
+/** Other jobs on the faucet's wallet (test managers' fees, taking back), in the same queue. */
+const enqueue = (task) => queue.run(task, "a job");
 
 // The test helpers for one person trying everything alone: test contacts,
 // and test managers (robot.mjs). Test network only, like the faucet.
@@ -281,7 +294,11 @@ const server = createServer(async (req, res) => {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
     // Writes only from the site's own pages, as JSON (see sameSiteJson).
     if (req.method === "POST" && parts[0] !== "chain" && !sameSiteJson(req.headers, ALLOW_ORIGIN)) throw new BoardError(415, "send JSON from the site");
-    if (req.method === "GET" && route === "/health") return send(res, 200, await health(), origin);
+    if (req.method === "GET" && route === "/health") {
+      // Not known is said as such, and not kept: the next look asks again.
+      const h = await health().catch((error) => ({ ok: false, error: `the balance could not be read (${String(error?.message ?? error).slice(0, 80)})` }));
+      return send(res, h.ok ? 200 : 503, h, origin);
+    }
 
     if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);
     if (parts[0] === "robots") {
@@ -324,9 +341,12 @@ const server = createServer(async (req, res) => {
       const refusal = limits.take(keys, limits.topupRefusal(address));
       if (refusal) return send(res, 429, { error: refusal }, origin);
       let txHash;
+      const undo = limits.recordTopup(address);
       try {
         txHash = await pay(address, { topup: true });
-        limits.recordTopup(address);
+      } catch (error) {
+        if (!error?.timedOut) undo();
+        throw error;
       } finally {
         limits.release(keys);
       }
@@ -342,10 +362,14 @@ const server = createServer(async (req, res) => {
     const refusal = limits.take(keys, limits.refusal(ip, address));
     if (refusal) return send(res, 429, { error: refusal }, origin);
     let txHash;
+    // Counted before paying, so a crash after the payment cannot pay twice;
+    // given back when the payment surely did not go out (not when it is unsure).
+    const undo = limits.record(ip, address);
     try {
       txHash = await pay(address);
-      // Counted only once paid: a refused or failed payment does not use up the visitor's turn.
-      limits.record(ip, address);
+    } catch (error) {
+      if (!error?.timedOut) undo();
+      throw error;
     } finally {
       limits.release(keys);
     }
@@ -367,14 +391,29 @@ const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
 const LOW_VISITORS = Number(env("FAUCET_LOW_VISITORS", "5"));
 const KEEPER_MIN_ADA_EACH = 1_500_000n;
 /** Scheduled outputs the executor will not try again (refused, or not worth it), by out-ref. */
-const skipped = new Map();
+// Installments the executor leaves alone for a day: the script would not take
+// them, or they do not pay for themselves. Kept on disk across restarts. A
+// network error or a coin spent meanwhile is tried again the next minute.
+const SKIPPED_FILE = join(DATA_DIR, "keeper-skipped.json");
+const skipped = new Map(readJsonOr(SKIPPED_FILE, []));
+const saveSkipped = () => {
+  try {
+    writeAtomic(SKIPPED_FILE, JSON.stringify([...skipped]));
+  } catch (error) {
+    console.error(`${new Date().toISOString()} keeper: skipped list not saved: ${String(error?.message ?? error).slice(0, 120)}`);
+  }
+};
+/** At most this many installments a minute, so visitors are not kept waiting behind them. */
+const KEEPER_PER_TICK = Number(env("KEEPER_PER_TICK", "3"));
 async function keep() {
   const { executeSchedule, findSchedules, scheduledPaymentAddress, tusdAsset, unitOf } = await import("kaja-off-chain");
   const tip = await tipTime();
   const facts = { now: tip, scriptAddress: scheduledPaymentAddress("preprod"), unit: unitOf(tusdAsset()), minAdaEach: KEEPER_MIN_ADA_EACH };
   for (const [ref, at] of skipped) if (Date.now() - at > 86_400_000) skipped.delete(ref);
   const all = await findSchedules(provider, "preprod");
+  let sent = 0;
   for (const item of all) {
+    if (sent >= KEEPER_PER_TICK) break;
     const ref = `${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`;
     if (skipped.has(ref)) continue;
     // Only what the script would accept, in the test dollar, carrying the ADA it needs.
@@ -382,32 +421,30 @@ async function keep() {
     if (why === "not due") continue;
     if (why) {
       skipped.set(ref, Date.now());
+      saveSkipped();
       console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… skipped: ${why}`);
       continue;
     }
-    // Built and sent in turn with the faucet's other payments; one that fails
-    // is not tried again, and the next one goes on.
-    const job = queue.then(async () => {
-      const built = await executeSchedule({ provider, network: "preprod", wallet }, item.utxo, await tipTime());
-      if (!paysForItself(built, item.schedule)) throw Object.assign(new Error("its fee and ADA exceed what it carries"), { skip: true });
-      await built.sign();
-      await built.submit();
-      return built.txHash;
-    });
-    // The next payment waits until the chain shows this one (it spends its change).
-    queue = job
-      .then(async (txHash) => {
-        for (let i = 0; i < 40; i++) {
-          if ((await provider.fetchUTxOs(txHash).catch(() => [])).length > 0) break;
-          await wait(3000);
+    // Built and sent in turn with the faucet's other payments.
+    sent += 1;
+    const txHash = await queue
+      .run(async () => {
+        const built = await executeSchedule({ provider, network: "preprod", wallet }, item.utxo, await tipTime());
+        if (!paysForItself(built, item.schedule)) throw Object.assign(new Error("its fee and ADA exceed what it carries"), { skip: true });
+        return sendBuilt(built);
+      }, "an installment")
+      .then((r) => r.txHash)
+      .catch((error) => {
+        const text = String(error?.message ?? error);
+        // Left alone for a day only when it would never go: the script refuses it, or it does not pay for itself.
+        const never = error?.skip || /ScriptFailure|validation failed|failed script|PlutusFailure/i.test(text);
+        if (never) {
+          skipped.set(ref, Date.now());
+          saveSkipped();
         }
-      })
-      .catch(() => {});
-    const txHash = await job.catch((error) => {
-      skipped.set(ref, Date.now());
-      console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… skipped: ${String(error?.message ?? error).slice(0, 160)}`);
-      return null;
-    });
+        console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… ${never ? "skipped" : "not sent, again next minute"}: ${text.slice(0, 160)}`);
+        return null;
+      });
     if (txHash) console.log(`${new Date().toISOString()} executed an installment of ${item.schedule.amount} to ${item.schedule.beneficiary.slice(0, 20)}… in ${txHash}`);
   }
 }
@@ -429,7 +466,11 @@ async function recycle() {
   }
 }
 if (env("RECYCLE", "on") === "on") {
-  const tick = () => recycle().finally(() => setTimeout(tick, 10 * 60_000));
+  const tick = () =>
+    recycle()
+      .then(() => robots.purge())
+      .catch((error) => console.error(`${new Date().toISOString()} recycle: ${String(error?.message ?? error).slice(0, 200)}`))
+      .finally(() => setTimeout(tick, 10 * 60_000));
   setTimeout(tick, 60_000);
 }
 

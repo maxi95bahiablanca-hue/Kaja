@@ -5,8 +5,8 @@
 // key, no recovery phrase, no signature. Each invitation has two random
 // tokens, one for each side; only a token's holder can write that side.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { readJsonOr } from "./limits.mjs";
+import { mkdirSync } from "node:fs";
+import { readJsonOr, writeAtomic } from "./limits.mjs";
 import { join } from "node:path";
 
 const MAX_INVITES = 5_000;
@@ -69,8 +69,13 @@ export class Board {
 
   #save() {
     if (!this.file) return;
-    writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data));
-    renameSync(`${this.file}.tmp`, this.file);
+    // A disk that fails costs only what a restart would forget: the answer
+    // stays true (an invitation made is made), and the service goes on.
+    try {
+      writeAtomic(this.file, JSON.stringify(this.data));
+    } catch (error) {
+      console.error(`${new Date().toISOString()} board not saved: ${String(error?.message ?? error).slice(0, 120)}`);
+    }
   }
 
   #invite(inviteId, tokenValue) {
@@ -224,14 +229,19 @@ export class Board {
       .slice(0, 50);
   }
 
-  /** The owner answers: approved (with the payment's transaction) or rejected. */
+  /**
+   * The owner answers: "paying" first (taken before paying, so a second tab
+   * or a second tap cannot pay it again), then approved (with the payment's
+   * transaction), or back to pending if the payment did not go; or rejected.
+   */
   answer(requestId, tokenValue, { status, tx }, now = Date.now()) {
     const r = own(this.data.requests, requestId);
     if (!r) throw new BoardError(404, "no such request");
     const { side } = this.#invite(r.invite, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner answers");
-    if (status !== "approved" && status !== "rejected") throw new BoardError(400, "approved or rejected");
-    if (r.status !== "pending") throw new BoardError(409, "already answered");
+    const allowed = { pending: ["paying", "approved", "rejected"], paying: ["approved", "pending", "rejected"] }[r.status] ?? [];
+    if (!["paying", "approved", "rejected", "pending"].includes(status)) throw new BoardError(400, "paying, approved, pending or rejected");
+    if (!allowed.includes(status)) throw new BoardError(409, r.status === "paying" ? "it is being paid" : "already answered");
     this.#write(now);
     Object.assign(r, { status, answeredAt: now, ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
     this.#save();

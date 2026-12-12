@@ -176,3 +176,39 @@ test("paid on chain is paid: a board that fails to take the note does not make i
   await robots.tick();
   assert.equal(calls.filter((c) => c[0] === "pay").length, 1);
 });
+
+test("funded once: an accept that fails does not pay the robot's fees again", async () => {
+  const { board, robots, calls, invite } = setup();
+  robots.start(invite.id, invite.managerToken, "1.2.3.4");
+  const accept = board.accept.bind(board);
+  board.accept = () => {
+    throw new Error("disk full");
+  };
+  await robots.tick();
+  await robots.tick();
+  board.accept = accept;
+  await robots.tick();
+  assert.equal(calls.filter((c) => c[0] === "fund").length, 1);
+  assert.equal(board.getInvite(invite.id, invite.ownerToken).status, "accepted");
+});
+
+test("paid once: a payment sent but slow to show is not sent again", async () => {
+  const { board, robots, chain, calls, invite, advance } = setup();
+  robots.start(invite.id, invite.managerToken, "1.2.3.4");
+  await robots.tick();
+  board.setPocket(invite.id, invite.ownerToken, plan(50n * USD));
+  await robots.tick();
+  chain.state.balance = 50n * USD;
+  await robots.tick();
+  advance(20_000);
+  chain.pay = async (_view, _wallet, p, onSent) => {
+    calls.push(["pay", p]);
+    onSent(TX);
+    throw new Error("the transaction did not show up");
+  };
+  await robots.tick();
+  advance(1_000);
+  await robots.tick();
+  await robots.tick();
+  assert.equal(calls.filter((c) => c[0] === "pay").length, 1);
+});

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
+import { cacheable } from "./chain.mjs";
 
 const addr = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
 const tx = "ab".repeat(32);
@@ -39,4 +40,13 @@ test("the cache keeps an answer for its seconds and the budget counts a minute",
   assert.equal(budget.allow("x", 1), true);
   assert.equal(budget.allow("x", 2), false);
   assert.equal(budget.allow("x", 60_001), true);
+});
+
+test("only a real answer is kept: valid JSON with something in it", () => {
+  assert.equal(cacheable(Buffer.from('{"hash":"ab"}')), true);
+  assert.equal(cacheable(Buffer.from('[{"a":1}]')), true);
+  assert.equal(cacheable(Buffer.from("[]")), false);
+  assert.equal(cacheable(Buffer.from("{}")), false);
+  assert.equal(cacheable(Buffer.from("")), false);
+  assert.equal(cacheable(Buffer.from("<html>502</html>")), false);
 });

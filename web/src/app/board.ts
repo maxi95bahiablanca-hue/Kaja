@@ -25,7 +25,7 @@ export type PayRequest = {
   amount: string;
   note: string;
   createdAt: number;
-  status: "pending" | "approved" | "rejected" | "paid";
+  status: "pending" | "paying" | "approved" | "rejected" | "paid";
   tx?: string;
 };
 
@@ -55,7 +55,7 @@ export const askApproval = (id: string, token: string, r: { to: string; toName: 
   call<PayRequest>(`/invites/${encodeURIComponent(id)}/requests`, { method: "POST", body: { token, ...r } });
 export const listRequests = (id: string, token: string) =>
   call<PayRequest[]>(`/invites/${encodeURIComponent(id)}/requests`, { token });
-export const answerRequest = (id: string, token: string, status: "approved" | "rejected", tx?: string) =>
+export const answerRequest = (id: string, token: string, status: "paying" | "pending" | "approved" | "rejected", tx?: string) =>
   call<PayRequest>(`/requests/${encodeURIComponent(id)}`, { method: "POST", body: { token, status, tx } });
 
 /** The link a manager opens: the app, with the invitation and the manager's token. */
