@@ -35,4 +35,12 @@ describe("opening the app in a new browser", () => {
     // Only this browser's claim id (to ask again for the same one), nothing of a business.
     expect([...store.m.keys()]).toEqual(["kaja.app.claim.v1"]);
   });
+
+  it("another tab of the first visit already has a wallet: it is not overwritten", async () => {
+    const store = memory({ "kaja.demo-owner.v1": '["mine"]' });
+    const storage = { "kaja.demo-owner.v1": '["theirs"]', "kaja.app.shop.v3.k": "{}" };
+    expect(await claimPrepared("/grifo", async () => ({ ok: true, json: async () => ({ storage }) }), store)).toBe(false);
+    expect(store.m.get("kaja.demo-owner.v1")).toBe('["mine"]');
+    expect(store.m.has("kaja.app.shop.v3.k")).toBe(false);
+  });
 });

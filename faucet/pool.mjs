@@ -6,7 +6,7 @@
 // An entry is what the app keeps in the browser for one business (its test
 // wallet's words, the business, its activity): test keys only, handed out
 // once, to one visitor, then forgotten here. Nothing of an entry is logged.
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { readJsonOr } from "./limits.mjs";
@@ -29,8 +29,39 @@ export const redact = (text) =>
  * its way, for half an hour), or "forget" it (nothing came).
  */
 export function strayAction(lovelace, keptAt, now = Date.now()) {
+  // A day of trying is enough (what it holds may not be sweepable: too little ADA for its tokens).
+  if (now - keptAt > DAY_MS) return "forget";
   if (lovelace >= 2_000_000n) return "sweep";
   return now - keptAt < 30 * 60_000 ? "wait" : "forget";
+}
+
+/**
+ * The processes in process group `pgid` that are this service's pool
+ * browser: the runner (`runner`, the exact pool-fill.mjs) or a browser on its profile.
+ */
+export function poolProcesses(pgid, profile, runner, proc = "/proc") {
+  const out = [];
+  let pids = [];
+  try {
+    pids = readdirSync(proc).filter((d) => /^\d+$/.test(d));
+  } catch {
+    return out;
+  }
+  for (const pid of pids) {
+    try {
+      const stat = readFileSync(`${proc}/${pid}/stat`, "utf-8");
+      // Fields after the command's closing parenthesis: state, ppid, pgrp, ...
+      const pgrp = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+      if (pgrp !== pgid) continue;
+      const argv = readFileSync(`${proc}/${pid}/cmdline`, "utf-8").split("\0");
+      const isRunner = argv[1] === runner;
+      const browser = typeof profile === "string" && profile.length > 10 && argv.some((a) => a.includes(profile));
+      if (isRunner || browser) out.push(Number(pid));
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return out;
 }
 
 export class Pool {

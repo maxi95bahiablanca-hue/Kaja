@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Pool, redact, strayAction } from "./pool.mjs";
+import { Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -107,4 +107,28 @@ test("a failed business's wallet with nothing in it yet is waited for half an ho
   assert.equal(strayAction(0n, 0, 10 * 60_000), "wait");
   assert.equal(strayAction(1_000_000n, 0, 29 * 60_000), "wait");
   assert.equal(strayAction(0n, 0, 31 * 60_000), "forget");
+  // What cannot be swept is not tried forever.
+  assert.equal(strayAction(2_100_000n, 0, 25 * 3_600_000), "forget");
+});
+
+test("after a restart, only the pool's own processes of the old group are killed, never another program's", () => {
+  const proc = mkdtempSync(join(tmpdir(), "kaja-proc-"));
+  try {
+    const fake = (pid, pgrp, argv, comm = "node") => {
+      mkdirSync(join(proc, String(pid)));
+      writeFileSync(join(proc, String(pid), "stat"), `${pid} (${comm}) S 1 ${pgrp} ${pgrp} 0 -1`);
+      writeFileSync(join(proc, String(pid), "cmdline"), argv.join("\0"));
+    };
+    const runner = "/srv/kaja/faucet/pool-fill.mjs";
+    fake(100, 100, ["node", runner]);
+    fake(101, 100, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-abc123"], "chrome (x)");
+    // The same group number reused by a customer's bot, and another copy of the runner elsewhere.
+    fake(102, 100, ["node", "/opt/bot/index.js"]);
+    fake(200, 200, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
+    fake(103, 100, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
+    assert.deepEqual(poolProcesses(100, "/tmp/kaja-pool-abc123", runner, proc).sort(), [100, 101]);
+    assert.deepEqual(poolProcesses(100, undefined, runner, proc), [100]);
+  } finally {
+    rmSync(proc, { recursive: true, force: true });
+  }
 });

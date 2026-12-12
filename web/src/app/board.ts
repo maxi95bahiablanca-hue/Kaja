@@ -41,6 +41,8 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown; t
     method: init?.method ?? "GET",
     headers,
     body: init?.body ? JSON.stringify(init.body) : undefined,
+    // Never waited for forever: a refresh waits for it.
+    signal: AbortSignal.timeout(30_000),
   });
   const body = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "board", status: response.status });

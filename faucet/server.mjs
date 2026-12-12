@@ -25,7 +25,7 @@ import { Board, BoardError, httpStatus } from "./board.mjs";
 import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
-import { Pool, redact, strayAction } from "./pool.mjs";
+import { Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -328,12 +328,14 @@ let failuresInARow = 0;
 const MAX_FAILURES = Number(env("FAUCET_POOL_MAX_FAILURES", "3"));
 /** The pool's browser of a run before a restart (its process group and profile): gone at start. */
 const FILL_PID_FILE = join(DATA_DIR, "pool-fill.pid.json");
+const POOL_FILL = new URL("./pool-fill.mjs", import.meta.url).pathname;
 {
   const last = readJsonOr(FILL_PID_FILE, null);
-  // Only if that group is still the pool's browser (a pid is reused: never another program's group).
-  if (last?.pgid > 1 && isPoolFill(last.pgid)) {
+  // Only the processes of that group that are still the pool's (a pid is
+  // reused: never another program's): its runner, or a browser on its profile.
+  if (last?.pgid > 1) for (const pid of poolProcesses(last.pgid, last.profile, POOL_FILL)) {
     try {
-      process.kill(-last.pgid, "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {
       // Already gone.
     }
@@ -347,15 +349,6 @@ const FILL_PID_FILE = join(DATA_DIR, "pool-fill.pid.json");
     rmSync(`${last.out}.failed`, { force: true });
   }
   rmSync(FILL_PID_FILE, { force: true });
-}
-
-/** Whether a process is the pool's browser runner (its command line names pool-fill.mjs). */
-function isPoolFill(pid) {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf-8").includes("pool-fill.mjs");
-  } catch {
-    return false;
-  }
 }
 
 /** The owner's wallet of a business, from the words the app keeps for it. */
@@ -391,14 +384,18 @@ async function takeBack(storage, keptAt) {
 
 /** The strays' ADA back to the faucet, one at a time; kept (and tried again later) while it fails. */
 let settling = false;
+const strayNext = new Map();
 async function settleStrays() {
   if (settling) return;
   settling = true;
   try {
     for (const stray of [...pool.strays]) {
+      if ((strayNext.get(stray.id) ?? 0) > Date.now()) continue;
       try {
         if (await takeBack(stray.storage, stray.at)) pool.settled(stray.id);
       } catch (error) {
+        // Tried again in ten minutes (forgotten a day after it was kept: strayAction).
+        strayNext.set(stray.id, Date.now() + 10 * 60_000);
         if (!error?.quiet) console.error(`${new Date().toISOString()} pool: taking back failed, tried again later: ${redact(String(error?.message ?? error)).slice(0, 160)}`);
       }
     }
@@ -414,7 +411,8 @@ async function fillPool() {
   // there (FAUCET_POOL_MIN_ADA can only ask for more).
   const boxCost = AMOUNT_ADA + 3n * TOPUP_ADA + 15n;
   const reserve = MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS) + boxCost;
-  const asked = BigInt(Math.max(0, Math.ceil(Number(env("FAUCET_POOL_MIN_ADA", "0")) || 0)));
+  const minAda = Number(env("FAUCET_POOL_MIN_ADA", "0"));
+  const asked = Number.isFinite(minAda) && minAda > 0 ? BigInt(Math.ceil(minAda)) : 0n;
   if ((await balance()) < (asked > reserve ? asked : reserve) * ADA) return;
   filling = true;
   try {
@@ -426,7 +424,7 @@ async function fillPool() {
     // Its own process group: the browser it starts goes with it. Only what it
     // needs from the environment (no provider key, no wallet file).
     const keep = ["PATH", "HOME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR"];
-    const child = spawn(process.execPath, [new URL("./pool-fill.mjs", import.meta.url).pathname], {
+    const child = spawn(process.execPath, [POOL_FILL], {
       env: {
         ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
         POOL_APP_URL,
@@ -451,12 +449,18 @@ async function fillPool() {
         // Already gone.
       }
     };
-    const relay = (chunk) => {
-      for (const line of String(chunk).split("\n")) if (line.startsWith("pool-fill ")) console.log(`${new Date().toISOString()} ${redact(line).slice(0, 160)}`);
+    // Whole lines only (a chunk can cut a link in two), each with no link or address in it (a payment link's holds its key).
+    const byLine = (each) => {
+      let rest = "";
+      return (chunk) => {
+        const lines = (rest + String(chunk)).split("\n");
+        rest = lines.pop().slice(-4_000);
+        for (const line of lines) if (line.trim()) each(redact(line));
+      };
     };
-    child.stdout.on("data", relay);
-    // Its errors, a few lines, with no link or address in them (a payment link's holds its key).
-    child.stderr.on("data", (chunk) => console.error(`${new Date().toISOString()} pool-fill: ${redact(chunk).split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`));
+    child.stdout.on("data", byLine((line) => line.startsWith("pool-fill ") && console.log(`${new Date().toISOString()} ${line.slice(0, 160)}`)));
+    let errorLines = 0;
+    child.stderr.on("data", byLine((line) => errorLines++ < 20 && console.error(`${new Date().toISOString()} pool-fill: ${line.slice(0, 300)}`)));
     const timer = setTimeout(killGroup, 35 * 60_000);
     // Once, whether it exits or could not start at all.
     let finished = false;

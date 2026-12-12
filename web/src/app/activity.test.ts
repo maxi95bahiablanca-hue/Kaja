@@ -61,4 +61,16 @@ describe("two tabs of one business on one browser's storage", () => {
     expect(b.loadActivity("o").map((r) => r.id)).toEqual(["p"]);
     vi.unstubAllGlobals();
   });
+
+  it("a row this page dropped on purpose (quiet work that failed) does not come back, even with a transaction", async () => {
+    const m = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) });
+    vi.resetModules();
+    const a = await import("./store");
+    a.saveActivity("o", [{ id: "q", at: Date.now(), kind: "schedule", title: "q", status: "waiting", tx: "aa" }]);
+    a.dropActivity("q", true);
+    a.saveActivity("o", []);
+    expect(a.loadActivity("o")).toEqual([]);
+    vi.unstubAllGlobals();
+  });
 });

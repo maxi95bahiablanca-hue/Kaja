@@ -39,6 +39,7 @@ export function ManagerApp(p: {
   const lastBalance = useRef<bigint | null>(null);
   const lastPlan = useRef<string | null>(null);
   const busyPolling = useRef(false);
+  const refreshSeq = useRef(0);
 
   // A payment that settled later (it was unsure, the page closed): told to the owner then (the board keeps one record per transaction).
   useEffect(() => {
@@ -140,8 +141,11 @@ export function ManagerApp(p: {
 
   const refresh = useCallback(async () => {
     if (!shop) return;
+    // Only the latest read counts: an older one answering late (a round freed after hanging) is dropped.
+    const seq = ++refreshSeq.current;
     try {
       const next = await kaja.status(shop);
+      if (seq !== refreshSeq.current) return;
       // Money the owner put into the pocket: a row in this manager's activity.
       const before = lastBalance.current;
       const now = next.managers[0]?.balance;

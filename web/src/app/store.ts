@@ -161,16 +161,21 @@ export function loadActivity(owner: string): Activity[] {
   }
 }
 
-/** Rows this page dropped on purpose: a merge never brings them back. */
+/**
+ * Rows this page dropped: its own (`own`, work it ran and dropped on purpose)
+ * never come back in a merge; others' (left working by a closed page) only
+ * while nothing was sent for them.
+ */
 const dropped = new Set<string>();
-export const dropActivity = (id: string) => dropped.add(id);
+const droppedOwn = new Set<string>();
+export const dropActivity = (id: string, own = false) => (own ? droppedOwn : dropped).add(id);
 
 /**
  * Keep the activity: this page's rows as they are here, merged with rows
  * another tab of the same business kept meanwhile (by id), newest first.
  */
 export const saveActivity = (owner: string, list: Activity[]) => {
-  write(`${ACTIVITY}.${owner}`, JSON.stringify(mergeActivity(list, loadActivity(owner), dropped).slice(0, 200)));
+  write(`${ACTIVITY}.${owner}`, JSON.stringify(mergeActivity(list, loadActivity(owner), dropped, droppedOwn).slice(0, 200)));
 };
 
 /**
@@ -191,9 +196,9 @@ export function keptOnEnter(rows: Activity[], now = Date.now()): { kept: Activit
  * id), newest first. A row this page dropped stays dropped only while nothing
  * was sent for it: once another tab sent it (it has a transaction), it is kept.
  */
-export function mergeActivity(mine: Activity[], stored: Activity[], gone: Set<string> = new Set()): Activity[] {
+export function mergeActivity(mine: Activity[], stored: Activity[], gone: Set<string> = new Set(), goneOwn: Set<string> = new Set()): Activity[] {
   const ids = new Set(mine.map((a) => a.id));
-  const theirs = stored.filter((a) => !ids.has(a.id) && !(gone.has(a.id) && !a.tx));
+  const theirs = stored.filter((a) => !ids.has(a.id) && !goneOwn.has(a.id) && !(gone.has(a.id) && !a.tx));
   return theirs.length === 0 ? mine : [...mine, ...theirs].sort((a, b) => b.at - a.at);
 }
 

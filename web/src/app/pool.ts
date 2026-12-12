@@ -47,6 +47,8 @@ export async function claimPrepared(faucetUrl: string, fetchFn: Fetch = (u, i) =
   if (!response.ok) return false;
   const { storage } = ((await response.json().catch(() => ({}))) ?? {}) as { storage?: Record<string, unknown> };
   if (!storage || typeof storage[OWNER_KEY] !== "string") return false;
+  // Another tab of this first visit took one (or made a wallet) meanwhile: that one stays.
+  if (store.getItem(OWNER_KEY)) return false;
   for (const [k, v] of Object.entries(storage)) if (k.startsWith("kaja.") && k !== LANG && typeof v === "string") store.setItem(k, v);
   return true;
 }

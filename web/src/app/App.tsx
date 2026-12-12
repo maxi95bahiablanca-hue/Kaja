@@ -648,7 +648,7 @@ export function App() {
         const why = explain(error);
         if (row.quiet) {
           // Work done in the background: a failure leaves no row and no message.
-          dropActivity(id);
+          dropActivity(id, true);
           setActivity((list) => {
             const next = list.filter((a) => a.id !== id);
             saveActivity(owner, next);
@@ -1438,15 +1438,17 @@ function Preparing(p: {
           throw error;
         }),
       );
-      if (ok === undefined && (await kaja.balances()).ada < 100_000_000n) {
+      // A balance that cannot be read (the service restarting) is a failure too: the person can try again.
+      const low = ok === undefined && (await kaja.balances().then((b) => b.ada < 100_000_000n, () => true));
+      if (low) {
         if (why) p.setToast(p.explain(why));
         setFailed(true);
         return;
       }
     }
-    const shop = await p.track({ kind: "open", title: t.onboarding.opened }, (step) =>
-      kaja.openShop(readName(kaja.keyHash) || t.onboarding.defaultName, step, (n) => setStage(n)),
-    );
+    const shop = await p
+      .track({ kind: "open", title: t.onboarding.opened }, (step) => kaja.openShop(readName(kaja.keyHash) || t.onboarding.defaultName, step, (n) => setStage(n)))
+      .catch(() => undefined);
     if (!shop) {
       setFailed(true);
       return;
