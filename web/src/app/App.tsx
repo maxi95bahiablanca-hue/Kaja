@@ -2259,7 +2259,9 @@ function ApproveSheet(p: {
         </div>
       )}
       {!isKeyAddress(request.to) && <p className="err" role="alert">{t.approvals.notPerson}</p>}
-      <button className="btn accent" disabled={p.busy || !isKeyAddress(request.to) || (!known && !checked) || (p.pocket !== undefined && p.pocket < BigInt(request.amount))} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
+      {/* Its payment from this browser not settled yet (it may have gone): not offered again until the chain says. */}
+      {p.unsettled && <p className="lede">{t.approvals.settling}</p>}
+      <button className="btn accent" disabled={p.busy || !!p.unsettled || !isKeyAddress(request.to) || (!known && !checked) || (p.pocket !== undefined && p.pocket < BigInt(request.amount))} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
       <button className="btn ghost" style={{ marginTop: 8 }} disabled={p.busy} onClick={p.onReject}>{t.approvals.reject}</button>
     </SheetFrame>
   );

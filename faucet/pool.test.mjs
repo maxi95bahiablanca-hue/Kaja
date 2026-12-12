@@ -129,6 +129,8 @@ test("after a run or a restart, the pool's runner and its browser (in its own gr
     fake(103, 100, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
     fake(200, 200, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
     fake(250, 250, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-zzz999"]);
+    // A profile whose name starts like this one's is another run's.
+    fake(260, 260, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-abc1234"]);
     const found = poolProcesses(100, "/tmp/kaja-pool-abc123", runner, proc).sort((a, b) => a.pid - b.pid);
     assert.deepEqual(found, [{ pid: 100, group: 100 }, { pid: 150, group: 150 }, { pid: 151, group: null }]);
     const killed = [];

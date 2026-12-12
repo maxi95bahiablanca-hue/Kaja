@@ -57,7 +57,7 @@ export function poolProcesses(pgid, profile, runner, proc = "/proc") {
       const pgrp = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
       const argv = readFileSync(`${proc}/${pid}/cmdline`, "utf-8").split("\0");
       const isRunner = pgrp === pgid && argv[1] === runner;
-      const onProfile = typeof profile === "string" && profile.length > 10 && argv.some((a) => a.includes(profile));
+      const onProfile = typeof profile === "string" && profile.length > 10 && argv.some((a) => a === profile || a === `--user-data-dir=${profile}` || a.startsWith(`${profile}/`) || a.startsWith(`--user-data-dir=${profile}/`));
       if (isRunner || onProfile) out.push({ pid: Number(pid), group: pgrp === Number(pid) ? pgrp : null });
     } catch {
       // Gone meanwhile.

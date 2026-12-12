@@ -135,17 +135,15 @@ test("a request is taken before it is paid: a second tab cannot pay it again", (
   assert.throws(() => board.answer(r.id, ownerToken, { status: "pending" }, 6_000), /already answered/);
 });
 
-test("a request left paying by a page that never said how it went waits again after half an hour", () => {
+test("a request left paying by a page that never said how it went stays paying: only the owner, having checked, puts it back", () => {
   const board = new Board();
   const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
   const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
   board.answer(r.id, ownerToken, { status: "paying" }, 1_000);
-  assert.equal(board.requests(id, managerToken, 1_000 + 29 * 60_000)[0].status, "paying");
-  assert.equal(board.requests(id, managerToken, 1_000 + 31 * 60_000)[0].status, "pending");
-  // Taken again, and its payment told: it stays.
-  board.answer(r.id, ownerToken, { status: "paying" }, 2 * 3_600_000);
-  board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }, 2 * 3_600_000 + 1);
-  assert.equal(board.requests(id, managerToken, 9 * 3_600_000)[0].status, "approved");
+  // Half an hour later, another of the owner's devices: it cannot be paid again.
+  assert.equal(board.requests(id, managerToken)[0].status, "paying");
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }, 1_000 + 31 * 60_000), /being paid/);
+  assert.equal(board.answer(r.id, ownerToken, { status: "pending" }, 1_000 + 32 * 60_000).status, "pending");
 });
 
 test("a request or a report to a script's address is refused: money there is no person's", () => {
