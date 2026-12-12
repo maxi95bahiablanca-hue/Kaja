@@ -517,7 +517,7 @@ export function App() {
               });
             }}
             onBrake={() =>
-              void track({ kind: "brake", title: t.home.brake }, (step) => kaja.setBrake(shop, !(status?.brake === "on"), step))
+              void track({ kind: "brake", title: t.home.brake }, (step) => kaja.setBrake(shop, status?.brake === "pending" ? true : !(status?.brake === "on"), step))
             }
           />
         )}
@@ -1097,7 +1097,7 @@ function Home(p: {
   shop: AppShop;
   status: AppStatus | null;
   activity: Activity[];
-  brakeState: "off" | "on" | "starting" | "releasing";
+  brakeState: "off" | "on" | "starting" | "releasing" | "pending";
   busy: boolean;
   onSheet: (s: Sheet) => void;
   onTab: (t: Tab) => void;

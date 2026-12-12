@@ -73,6 +73,7 @@ import {
 } from "kaja-off-chain";
 
 import deploymentJson from "../../../deployments/preprod.json";
+import { brakeState } from "./brake";
 import type { AppShop, ManagerEntry } from "./store";
 
 export const NETWORK = "preprod" as const;
@@ -159,7 +160,7 @@ export type AppStatus = {
   lotSize: bigint;
   lotPrice: bigint;
   base: bigint;
-  brake: "off" | "on" | "starting" | "releasing";
+  brake: "off" | "on" | "starting" | "releasing" | "pending";
   managers: ManagerStatus[];
 };
 
@@ -705,7 +706,7 @@ export class KajaApp {
       lotSize: prices.lotSize,
       lotPrice: prices.lotPrice,
       base: prices.base,
-      brake: brake?.paused ? (pending && !pending.paused ? "releasing" : "on") : pending?.paused ? "on" : "off",
+      brake: brakeState(brake, Date.now()),
       managers,
     };
   }

@@ -19,6 +19,16 @@ describe("money", () => {
     expect(parseMoney("abc", "es")).toBeNull();
     expect(parseMoney("1,2345678", "es")).toBeNull();
     expect(parseMoney("", "en")).toBeNull();
+    // A dot groups thousands only in exact groups of three: otherwise it is the decimal point.
+    expect(parseMoney("1.5", "es")).toBe(1_500_000n);
+    expect(parseMoney("1.50", "es")).toBe(1_500_000n);
+    expect(parseMoney("1.500", "es")).toBe(1_500_000_000n);
+    expect(parseMoney("12.345.678", "es")).toBe(12_345_678_000_000n);
+    expect(parseMoney("1,5", "es")).toBe(1_500_000n);
+    expect(parseMoney("1.2345", "es")).toBe(1_234_500n);
+    expect(parseMoney("1.5,3", "es")).toBeNull();
+    expect(parseMoney("1,500", "en")).toBe(1_500_000_000n);
+    expect(parseMoney("1.5", "en")).toBe(1_500_000n);
   });
 
   it("writes amounts with their sign and currency", () => {

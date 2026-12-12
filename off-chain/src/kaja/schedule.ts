@@ -27,7 +27,7 @@ import {
 import { addressToData, slotStart } from "@contracts-library/meshjs";
 
 import { bundledBlueprint, findValidator, LANGUAGE_VERSION } from "../contract.js";
-import { findWalletUtxo, planSafeSpend, safeSpendParts } from "./pocket.js";
+import { findWalletUtxo, noteText, planSafeSpend, safeSpendParts } from "./pocket.js";
 import { inlineDatumOnly, withReferenceScripts, findReferenceScripts } from "./references.js";
 import { type AssetId, unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -167,7 +167,7 @@ export async function createSchedule(
           ],
           datum: { type: "inline", data: scheduleToData(schedule) },
         }),
-        opts.note && opts.note.trim() ? message({ text: opts.note.trim().slice(0, 256) }) : false,
+        opts.note && opts.note.trim() ? message({ text: noteText(opts.note) }) : false,
       ],
       refs,
     ),

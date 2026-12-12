@@ -24,7 +24,7 @@ import {
 } from "@meshsdk/core";
 import { slotStart } from "@contracts-library/meshjs";
 
-import { depositIntoWalletParts, findWalletUtxo, planSafeSpend, safeSpendParts } from "./pocket.js";
+import { depositIntoWalletParts, findWalletUtxo, noteText, planSafeSpend, safeSpendParts } from "./pocket.js";
 import { findReferenceScripts, withReferenceScripts } from "./references.js";
 import { unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -108,7 +108,7 @@ export async function sendByLink(
             { unit: unitOf(safe.asset), quantity: opts.amount.toString() },
           ],
         }),
-        note ? message({ text: note.slice(0, 256) }) : false,
+        note ? message({ text: noteText(note) }) : false,
       ],
       refs,
     ),

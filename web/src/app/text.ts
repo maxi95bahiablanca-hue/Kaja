@@ -49,7 +49,7 @@ const es = {
     movements: "Últimos movimientos",
     noMovements: "Acá vas a ver cada pago y cada carga.",
     brake: "Freno",
-    brakeText: { off: "Frena todos los pagos de los encargados", on: "Frenado: los encargados no pueden pagar", starting: "Frenando…", releasing: "Soltando el freno…" },
+    brakeText: { off: "Frena todos los pagos de los encargados", on: "Frenado: los encargados no pueden pagar", starting: "Frenando…", releasing: "Soltando el freno…", pending: "Quedó propuesto sin aplicar y ya no frena: tocá para aplicarlo" },
     closed: "cerrado",
   },
   tabs: { home: "Inicio", movements: "Movimientos", agenda: "Agenda", more: "Más" },
@@ -369,7 +369,7 @@ const en: Text = {
     movements: "Latest activity",
     noMovements: "Every payment and load shows up here.",
     brake: "Brake",
-    brakeText: { off: "Stops every manager payment", on: "On: managers cannot pay", starting: "Pulling the brake…", releasing: "Releasing the brake…" },
+    brakeText: { off: "Stops every manager payment", on: "On: managers cannot pay", starting: "Pulling the brake…", releasing: "Releasing the brake…", pending: "Proposed but never applied, so it no longer holds: tap to apply it" },
     closed: "closed",
   },
   tabs: { home: "Home", movements: "Activity", agenda: "Schedule", more: "More" },
@@ -672,7 +672,14 @@ export const day = (ms: number, lang: Lang) =>
 export function parseMoney(text: string, lang: Lang): bigint | null {
   let t = text.trim().replace(/\s|USD/gi, "");
   if (!t) return null;
-  if (lang === "es") t = t.replace(/\./g, "").replace(",", ".");
+  // A separator is for thousands only in exact groups of three after the
+  // first group ("1.500", "12.345.678"); otherwise it is the decimal point.
+  // In Spanish the comma is the decimal point and the dot groups thousands;
+  // in English the other way around. "1.5" is one and a half either way.
+  const [thousands, decimal] = lang === "es" ? [".", ","] : [",", "."];
+  const grouped = new RegExp(`^\\d{1,3}(\\${thousands}\\d{3})+(\\${decimal}\\d*)?$`);
+  if (grouped.test(t)) t = t.split(thousands).join("");
+  if (lang === "es") t = t.includes(",") ? t.replace(",", ".") : t;
   else t = t.replace(/,/g, "");
   if (!/^\d+(\.\d{0,6})?$/.test(t)) return null;
   const [w, f = ""] = t.split(".");

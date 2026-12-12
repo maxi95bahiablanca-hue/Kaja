@@ -27,15 +27,15 @@ Only what is built and tested is listed as done.
 | Specification: actors, rules, invariants, threat model | Done: [`spec/kaja.md`](spec/kaja.md) |
 | Rule R3 `brake`, the panic brake | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
 | Rule R1 `daily_cap_token`, the daily cap per token | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/) |
-| Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/); installed in every pocket |
-| The subscription: 10 USD a month per safe, the first month free, +5 USD for every 6,000 USD the safe loads into pockets in the month, collected by the top-up that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, `subscription_gate` and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
+| Rule R2 `suppliers_only`, the supplier allow-list | Done and tested: [`on-chain/validators/kaja/`](on-chain/validators/kaja/). R1, R2 and R3 run as separate scripts in pockets made before `pocket_rules`; new pockets run them all in `pocket_rules` (below) |
+| The subscription: 10 USD a month per safe, the first month free, +5 USD for every 6,000 USD the safe loads into pockets in the month, collected by the top-up that crosses it; 7 days of grace; prices in a Settings instance with 30 days' notice, under ceilings fixed in each safe (`subscription` on the safe, the gate in every pocket, inside `pocket_rules` for new ones, and `deposit_from_safe` on every pocket) | Done and tested, with mutants: [`on-chain/validators/kaja/`](on-chain/validators/kaja/), [spec §7.7](spec/kaja.md#77-the-subscription-implemented) |
 | Scheduled payments (`scheduled_payment`): rent, wages, regular suppliers paid on their date; anyone may execute an installment once it is due and it can only reach the beneficiary; the owner cancels | Done and tested, with mutants; executed on preprod by the faucet's executor: [`on-chain/validators/kaja/scheduled_payment.ak`](on-chain/validators/kaja/scheduled_payment.ak), [spec §7.8](spec/kaja.md#78-scheduled_payment-implemented) |
 | `pocket_rules`: a pocket's rules (R1, R2, R3, the subscription gate, the fee bound) as one script. A manager's payment drops from 0.75–0.78 ADA to 0.50–0.51 ADA in fees (measured on the devnet with preprod's fee parameters). New pockets use it; older pockets keep their five scripts | Done and tested, with mutants; run end to end on the devnet: [`on-chain/validators/kaja/pocket_rules.ak`](on-chain/validators/kaja/pocket_rules.ak), [spec §7.9](spec/kaja.md#79-pocket_rules-a-pockets-rules-as-one-script-implemented) |
 | Paying by link: the owner sends money from the safe to anyone, with no wallet and no registration needed; the link opens the app, which makes a wallet in the browser, and the recipient receives it with one tap (the fee comes out of the link). The owner can take it back while nobody has used it. A bank alias, CBU or CVU typed where an ADA Handle goes is recognized and leads here | Done and run end to end on the devnet: a native script, no validator of ours ([spec §7.10](spec/kaja.md#710-paying-by-link-implemented-no-validator-of-ours)) |
 | Test tokens `tUSD` (dollar) and `tARS` (peso) for devnet and preprod (faucets, no value); a safe's currency is a parameter | Minting policies done and tested: [`on-chain/validators/kaja/tusd.ak`](on-chain/validators/kaja/tusd.ak), [`tars.ak`](on-chain/validators/kaja/tars.ak) |
 | Transactions: create the safe (with its subscription) and a pocket with all its rules, deposit, top up a pocket from the safe (paying the subscription when due), pay months ahead, pay a supplier, pause and release, edit the suppliers, close a pocket and take back its scripts' ADA | Built and run end to end on a local devnet: [`off-chain/src/kaja/`](off-chain/src/kaja/) |
-| Other transactions (scheduled payments, changing a manager or a rule) | Planned |
-| Web app: a guided tour with one browser wallet (test tUSD, create a shop, fill the pocket, pay as the manager, the chain refusing an overspend and a payment under the brake, close the pocket) | Built: [`web/`](web/), `just frontend`; the whole tour run on preprod in a headless browser (see [Web app](#web-app)) |
+| Other transactions (changing a pocket's manager or rules after it is made) | Planned |
+| Web app: the site and the app (enter without an account or with a wallet; the safe, pay, the schedule, managers by invitation with a daily budget and approved suppliers, approvals, the brake, payment links; on the test network, test contacts and a test manager so one person can try everything) | Built: [`web/`](web/), `just frontend`; the whole tour run on preprod in a headless browser (see [Web app](#web-app)) |
 | Preprod deployment | Deployed: see [Preprod deployment](#preprod-deployment) |
 
 ## Team
@@ -178,11 +178,17 @@ your.site {
 		reverse_proxy 127.0.0.1:3071
 	}
 	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		root * /path/to/web/dist
 		file_server
 	}
 }
 ```
+
+The Content-Security-Policy is the one `vite preview` sends too
+([`web/vite.config.ts`](web/vite.config.ts)): scripts and connections only
+from the site itself (and the WebAssembly the wallet code compiles), fonts
+from Google Fonts, no framing.
 
 Build the web with `VITE_CHAIN_URL=/grifo/chain VITE_FAUCET_URL=/grifo`, and
 run the service with the provider key in its environment
@@ -198,8 +204,7 @@ wallet extension, and the site at 1280:
 <img src="docs/screenshots/app-entry.webp" width="180" alt="La entrada de la app" />
 <img src="docs/screenshots/app-owner.webp" width="180" alt="El panel del dueño, con un pedido de aprobación" />
 <img src="docs/screenshots/app-pay.webp" width="180" alt="Pagar desde la caja, con una descripción" />
-<img src="docs/screenshots/app-invite.webp" width="180" alt="El encargado abre la invitación" />
-<img src="docs/screenshots/app-manager.webp" width="180" alt="El panel del encargado: disponible hoy y su pedido aprobado" />
+<img src="docs/screenshots/app-manager.webp" width="180" alt="El panel del encargado: disponible hoy, sus proveedores y sus pedidos" />
 </p>
 <p><img src="docs/screenshots/site-1280.webp" width="640" alt="The site at 1280 px" /></p>
 
