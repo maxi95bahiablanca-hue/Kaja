@@ -67,7 +67,7 @@ export function Page() {
             </div>
             <p className="trust">{s.hero.trust}</p>
           </div>
-          <Phone src="/shots/owner.webp" alt={s.hero.shotAlt} eager />
+          <Phone src={`/shots/${lang === "en" ? "en/" : ""}owner.webp`} alt={s.hero.shotAlt} eager />
         </section>
 
         <section className="section" aria-labelledby="benefits-title">
@@ -100,8 +100,8 @@ export function Page() {
             <p className="soon">{s.how.soon}</p>
           </div>
           <div className="phones">
-            <Phone src="/shots/manager.webp" alt={s.how.managerAlt} />
-            <Phone src="/shots/pay.webp" alt={s.how.payAlt} />
+            <Phone src={`/shots/${lang === "en" ? "en/" : ""}manager.webp`} alt={s.how.managerAlt} />
+            <Phone src={`/shots/${lang === "en" ? "en/" : ""}pay.webp`} alt={s.how.payAlt} />
           </div>
         </section>
 
