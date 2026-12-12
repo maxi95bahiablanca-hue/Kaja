@@ -1097,9 +1097,24 @@ function failingTests(dir, module) {
   });
 }
 
+/** Every scratch copy made, removed on exit: also on Ctrl-C or when killed. */
+const scratchDirs = new Set();
+const cleanUp = () => {
+  for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
+  scratchDirs.clear();
+};
+process.on("exit", cleanUp);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    cleanUp();
+    process.exit(130);
+  });
+}
+
 /** A scratch copy of this component, including the dependencies already fetched. */
 function scratchCopy() {
   const dir = mkdtempSync(join(tmpdir(), "kaja-mutants-"));
+  scratchDirs.add(dir);
   cpSync(componentDir, dir, { recursive: true });
   return dir;
 }

@@ -1,7 +1,8 @@
 {
   "name": "kaja-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for kaja — importable as a library",
+  "license": "Apache-2.0",
+  "description": "Kaja's off-chain transaction builders (safe, pockets, subscription, schedules, links) and the template's gift card, importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

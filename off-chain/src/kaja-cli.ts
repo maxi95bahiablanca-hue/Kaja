@@ -110,11 +110,15 @@ function blueprintHash(): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-async function connect(): Promise<ChainProvider> {
+/** The public site's read-only chain pass-through (it adds its own key): enough to check the deployment. */
+const PUBLIC_CHAIN = "https://kaja.metaboss.com.ar/grifo/chain";
+
+async function connect(opts: { readOnly?: boolean } = {}): Promise<ChainProvider> {
   if (network !== "preprod" && network !== "preview") {
     throw new Stop(`KAJA_NETWORK must be preprod or preview (got "${network}"): this tool only targets test networks.`);
   }
-  const config = publicProviderConfig(network);
+  // Checking needs no key: without one, the public site's pass-through reads the chain.
+  const config = publicProviderConfig(network) ?? (opts.readOnly && network === "preprod" ? { kind: "blockfrost" as const, url: PUBLIC_CHAIN } : null);
   if (config === null) {
     throw new Stop(
       `No provider key for ${network}. Set DEMETER_API_KEY (https://demeter.run) or BLOCKFROST_PROJECT_ID ` +
@@ -283,11 +287,14 @@ async function deploy(again: boolean): Promise<void> {
 
 async function verify(): Promise<void> {
   const d = readDeployment();
+  // What forms the deployment (the test tokens, the script store, the price
+  // Settings) must match; other validators may have changed since (a pocket's
+  // or a safe's scripts are made per business), and that is only said.
   const problems = deploymentMismatches(d);
   if (d.blueprintHash !== blueprintHash()) {
-    problems.push("the validators were rebuilt since the deployment (blueprint/plutus.json changed)");
+    console.log("Note: the blueprint changed since the deployment (scripts made per business, or not deployed, changed); what the deployment is made of is checked below.");
   }
-  const provider = await connect();
+  const provider = await connect({ readOnly: true });
   for (const [currency, record] of Object.entries(d.subscription.prices)) {
     const priceUtxo = await findPriceUtxo(provider, record.settings, network);
     if (priceUtxo === undefined) {

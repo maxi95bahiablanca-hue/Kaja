@@ -30,6 +30,10 @@ export type Network = keyof typeof NETWORK_IDS;
  * when neither is set.
  */
 export function publicProviderConfig(network: Network): ProviderConfig | null {
+  // A Blockfrost-compatible pass-through that adds its own key (the public
+  // site's /grifo/chain): no key here at all. Read-only checks use it.
+  const passThrough = (process.env.KAJA_CHAIN_URL ?? "").trim();
+  if (passThrough) return { kind: "blockfrost", url: passThrough.replace(/\/+$/, "") };
   const demeter = (process.env.DEMETER_API_KEY ?? "").trim().replace(/^dmtr_/, "");
   if (demeter) {
     return {
@@ -83,7 +87,7 @@ export type EnvResult =
  * default preview).
  */
 export function loadEnv(
-  envFiles = ["../.env", ".env.local", ".env"],
+  envFiles = ["../.env.local", "../.env", ".env.local", ".env"],
 ): EnvResult {
   for (const path of envFiles) {
     if (existsSync(path)) loadDotenv({ path, override: false });

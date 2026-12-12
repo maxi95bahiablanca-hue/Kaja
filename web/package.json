@@ -1,6 +1,7 @@
 {
   "name": "kaja-web",
   "private": true,
+  "license": "Apache-2.0",
   "version": "0.0.0",
   "description": "Kaja's web app: the shop owner's and the manager's screens, on preprod",
   "type": "module",

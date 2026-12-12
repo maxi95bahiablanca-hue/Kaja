@@ -1,5 +1,5 @@
 // Publishes (or clears) the Yaci devnet connection details in the project's
-// shared ../.env, so off-chain/devnet consumers find them at the standard
+// git-ignored ../.env.local (next to the committed ../.env), so off-chain/devnet consumers find them at the standard
 // keys defined by the cardano-init interface contract.
 //
 //   node scripts/set-env.mjs            # write the devnet connection details
@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 
 // This script lives at test/scripts/; the project root is two levels up.
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const envPath = resolve(projectRoot, ".env");
+// The git-ignored .env.local: the committed .env keeps only CARDANO_NETWORK.
+const envPath = resolve(projectRoot, ".env.local");
 
 const clear = process.argv.includes("--clear");
 

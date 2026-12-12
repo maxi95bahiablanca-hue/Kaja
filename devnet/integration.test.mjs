@@ -22,6 +22,8 @@ import { fileURLToPath } from "node:url";
 // This file lives at test/; the project root is one level up.
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envPath = resolve(projectRoot, ".env");
+// Where `just dev` writes the devnet's details (git-ignored); it wins over .env.
+const localEnvPath = resolve(projectRoot, ".env.local");
 const blueprintPath = resolve(projectRoot, "blueprint", "plutus.json");
 
 /** Minimal .env reader: `KEY=value` lines, last wins, no interpolation. */
@@ -51,7 +53,7 @@ function fail(msg) {
 // `just test` (scripts/devnet-test.sh) starts an ephemeral devnet and passes
 // INDEXER_URL via the environment; otherwise we read the shared ../.env (e.g. a
 // persistent devnet started with `just dev`). The environment wins.
-const fileEnv = readEnv(envPath);
+const fileEnv = { ...readEnv(envPath), ...readEnv(localEnvPath) };
 const indexerUrl = (process.env.INDEXER_URL ?? fileEnv.INDEXER_URL ?? "").trim();
 
 // When set, a devnet is mandatory: every graceful skip below becomes a hard

@@ -57,7 +57,8 @@ function loadWords() {
  * environment only. Without it, the pass-through is off and the faucet reads
  * the chain through Koios.
  */
-const CHAIN_KEY = env("DEMETER_PROJECT_ID", "").replace(/^dmtr_/, "");
+// The same key the off-chain tools read (DEMETER_API_KEY) works here too.
+const CHAIN_KEY = (env("DEMETER_PROJECT_ID", "") || env("DEMETER_API_KEY", "")).replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner

@@ -11,6 +11,7 @@ default:
     @just --list
 
 # --- On-chain (Aiken) ---
+
 build-on-chain:
     @echo '{{BOLD + CYAN}}▶ on-chain · building · Aiken{{NORMAL}}'
     @just -f on-chain/Justfile build
@@ -20,6 +21,7 @@ test-on-chain:
     @just -f on-chain/Justfile test
 
 # --- Off-chain (MeshJS) ---
+
 build-off-chain:
     @echo '{{BOLD + CYAN}}▶ off-chain · building · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile build
@@ -29,6 +31,7 @@ test-off-chain:
     @just -f off-chain/Justfile test
 
 # --- Web app (Vite + React) ---
+
 build-web:
     @echo '{{BOLD + CYAN}}▶ web · building · Vite{{NORMAL}}'
     @just -f web/Justfile build
@@ -42,6 +45,7 @@ frontend: build-on-chain build-off-chain
     @just -f web/Justfile dev
 
 # --- Faucet (test ADA for the web's "try without a wallet") ---
+
 build-faucet:
     @echo '{{BOLD + CYAN}}▶ faucet · checking · Node{{NORMAL}}'
     @just -f faucet/Justfile build
@@ -51,17 +55,21 @@ test-faucet:
     @just -f faucet/Justfile test
 
 # --- Devnet (Yaci DevKit) ---
+
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
+
 build: build-on-chain build-off-chain build-web build-faucet
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
+
+# Every test: validators, off-chain, web, faucet, and the devnet end to end.
 test: build-on-chain test-on-chain test-off-chain test-web test-faucet test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 

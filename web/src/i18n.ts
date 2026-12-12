@@ -75,8 +75,8 @@ const es = {
   price: {
     title: "Cuánto cuesta",
     big: "10 USD",
-    lede: "por mes, el primero gratis. +5 USD por cada 6.000 USD que muevan tus encargados en el mes, se cobra solo.",
-    items: ["Primer mes gratis", "Sin permanencia: te vas cuando quieras", "Cualquier cambio de precio se avisa con 30 días"],
+    lede: "cada 30 días, los primeros gratis. +5 USD por cada 6.000 USD que salgan de la caja en esos 30 días (a bolsillos, agenda o links), se cobra solo.",
+    items: ["Primeros 30 días gratis", "Sin permanencia: te vas cuando quieras", "Cualquier cambio de precio se avisa con 30 días"],
   },
   final: { title: "Probala hoy", text: "Entrás, abrís tu caja y le das un presupuesto a tu primer encargado.", cta: "Entrar" },
   footer: { text: "Kaja · red de prueba.", dev: "Para desarrolladores" },
@@ -121,8 +121,8 @@ const en: Strings = {
   price: {
     title: "Pricing",
     big: "10 USD",
-    lede: "a month, the first one free. +5 USD for every 6,000 USD your managers move in the month, charged automatically.",
-    items: ["First month free", "No lock-in: leave whenever you want", "Any price change is announced 30 days ahead"],
+    lede: "every 30 days, the first 30 free. +5 USD for every 6,000 USD that leave the safe in those 30 days (to pockets, the schedule or links), charged automatically.",
+    items: ["First 30 days free", "No lock-in: leave whenever you want", "Any price change is announced 30 days ahead"],
   },
   final: { title: "Try it today", text: "Enter, open your safe and give your first manager a budget.", cta: "Enter" },
   footer: { text: "Kaja · test network.", dev: "For developers" },

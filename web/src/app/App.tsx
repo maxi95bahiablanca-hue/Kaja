@@ -439,8 +439,8 @@ export function App() {
     const now = await kaja.schedules().catch(() => null);
     if (!now) return;
     const before = loadSeen(kaja.keyHash);
-    // Only cancellations that went through: a failed one leaves the schedule there.
-    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule" && a.status === "done").map((a) => a.note ?? ""));
+    // Cancellations under way or done (a failed one leaves the schedule there): not installments.
+    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule" && a.status !== "failed").map((a) => a.note ?? ""));
     const paid: Activity[] = [];
     for (const old of before) {
       const same = (x: ScheduleItem) => x.schedule.beneficiary === old.beneficiary && String(x.schedule.amount) === old.amount && x.schedule.every === old.every;
@@ -1578,7 +1578,7 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
             <div className="meta">
               <div className="t">{setAside ? t.movements.setAside : a.title}</div>
               <div className="s">
-                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.kind === "unschedule" ? t.kinds.unschedule : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>

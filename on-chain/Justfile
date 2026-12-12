@@ -17,7 +17,9 @@ test:
 
 # Mutation check: break one condition of a rule at a time and require that the
 # tests named for it fail. Slower than `test`, so it is a target of its own.
-# Pass a rule to check only that one: `just mutants brake`.
+# Pass a rule to check only that one: `just mutants brake`. All of them take about an
+# hour; MUTATION_JOBS=n runs n at once. Scratch copies in /tmp/kaja-mutants-* are
+# removed on exit, also on Ctrl-C.
 mutants *rules:
     @node scripts/mutation-check.mjs {{rules}}
 
