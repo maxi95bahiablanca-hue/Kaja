@@ -155,3 +155,17 @@ test("a file written whole or not at all; an empty file starts empty", () => {
   assert.equal(readJsonOr(file, "fallback"), "fallback");
   assert.ok(readdirSync(dir).some((f) => f.startsWith("x.json.corrupt-")));
 });
+
+test("a business from the pool handed over late, its top-ups used while it was prepared, can still get its top-ups", () => {
+  const limits = new Limits({ topupsPerAddress: 3, topupEveryMs: 60_000 });
+  const t0 = Date.UTC(2026, 11, 12, 10);
+  limits.record("pool:x", b, t0);
+  for (let i = 0; i < 3; i++) limits.recordTopup(b, t0 + i * 120_000);
+  // Taken by a visitor two days later: as if funded now, with its top-ups ahead.
+  const later = t0 + 2 * 86_400_000;
+  assert.match(limits.topupRefusal(b, later), /funded today/);
+  limits.handOver(b, later);
+  assert.equal(limits.topupRefusal(b, later + 1), null);
+  limits.handOver("not an address", later);
+  assert.equal(limits.lastByAddress.has("not an address"), false);
+});

@@ -7,7 +7,7 @@ import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from 
 import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
-import { unsettledLike } from "./pending";
+import { unreportedPayments, unsettledLike } from "./pending";
 import { acceptSecret, type Activity, type AppShop, loadManagerView, loadShop, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
 import { type Lang, money, parseMoney, splitMoney, TEXT, when } from "./text";
 
@@ -43,7 +43,7 @@ export function ManagerApp(p: {
   // A payment that settled later (it was unsure, the page closed): told to the owner then (the board keeps one record per transaction).
   useEffect(() => {
     // Only this invitation's payments (a phone may hold more than one).
-    const unreported = p.activity.filter((a) => a.kind === "pay" && a.inviteId === join.id && a.status === "done" && a.tx && a.to && a.amount && !isReported(join.id, a.tx));
+    const unreported = unreportedPayments(p.activity, join.id, (tx) => isReported(join.id, tx));
     for (const a of unreported)
       void reportPayment(join.id, tok, { to: a.to!, toName: a.title, amount: (-BigInt(a.amount!)).toString(), note: a.note ?? "", tx: a.tx! }).then(
         () => markReported(join.id, a.tx!),

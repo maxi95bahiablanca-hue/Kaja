@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Pool } from "./pool.mjs";
+import { Pool, redact } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -69,4 +69,33 @@ test("kept on disk for the service only; what was taken is no longer there", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a business that failed after being funded is kept, on disk, until what it holds is taken back", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kaja-pool-"));
+  try {
+    const pool = new Pool({ dir });
+    const id = pool.keepStray(business(7));
+    assert.equal(pool.keepStray({ other: "x" }), null);
+    const again = new Pool({ dir });
+    assert.equal(again.strays.length, 1);
+    assert.equal(again.count, 0, "never handed to a visitor");
+    again.settled(id);
+    assert.equal(new Pool({ dir }).strays.length, 0);
+    assert.equal(statSync(join(dir, "pool.json")).mode & 0o777, 0o600);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a business's wallet address goes with it, so its top-ups are given again when it is taken", () => {
+  const pool = new Pool();
+  pool.add(business(1), "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t");
+  assert.equal(pool.take("1.1.1.1").address, "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t");
+});
+
+test("what is logged has no link, link key or address in it", () => {
+  const line = redact("TimeoutError at https://kaja.example/app.html#cobrar=abc.DEF-123 paying addr_test1qq3z8c65mr63w534n6wa5ch7udp0vk and #cobrar=zz9");
+  assert.ok(!/https?:|abc\.DEF|addr_test1|zz9/.test(line), line);
+  assert.match(line, /TimeoutError/);
 });

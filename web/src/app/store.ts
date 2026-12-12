@@ -173,6 +173,17 @@ export const saveActivity = (owner: string, list: Activity[]) => {
   write(`${ACTIVITY}.${owner}`, JSON.stringify(mergeActivity(list, loadActivity(owner), dropped).slice(0, 200)));
 };
 
+/**
+ * Rows left working by a closed page: with a transaction, kept as unsure (the
+ * chain decides); without one, nothing went out and the row goes.
+ */
+export function keptOnEnter(rows: Activity[]): { kept: Activity[]; dropped: string[] } {
+  const kept = rows
+    .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
+    .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
+  return { kept, dropped: rows.filter((a) => !kept.some((x) => x.id === a.id)).map((a) => a.id) };
+}
+
 export function mergeActivity(mine: Activity[], stored: Activity[], gone: Set<string> = new Set()): Activity[] {
   const ids = new Set(mine.map((a) => a.id));
   const theirs = stored.filter((a) => !ids.has(a.id) && !gone.has(a.id));

@@ -79,3 +79,19 @@ export const unsettledFor = (rows: Activity[], requestId: string, same?: { to: s
  */
 export const unsettledLike = (rows: Activity[], to: string, amount: bigint) =>
   rows.some((a) => open(a) && a.kind === "pay" && a.to === to && a.amount === (-amount).toString());
+
+/**
+ * Whether a payment link left "sending", whose money is not there, can be
+ * forgotten (with its key): its operation surely did not go. Nothing was
+ * signed (a failed row with no transaction), or a day passed after it was
+ * taken as not gone; with no row at all (another page's), after ten minutes.
+ */
+export function linkGoneForSure(row: Activity | undefined, link: { at: number }, now: number): boolean {
+  if (!row) return now - link.at > 10 * 60_000;
+  if (row.status !== "failed") return false;
+  return !row.tx || now - (row.sentAt ?? row.at) > LOOK_AGAIN_FOR_MS;
+}
+
+/** A manager's payments that settled and were not told to the owner yet: this invitation's only (a phone may hold more than one). */
+export const unreportedPayments = (rows: Activity[], inviteId: string, reported: (tx: string) => boolean) =>
+  rows.filter((a) => a.kind === "pay" && a.inviteId === inviteId && a.status === "done" && !!a.tx && !!a.to && !!a.amount && !reported(a.tx));

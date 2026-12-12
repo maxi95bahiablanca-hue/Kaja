@@ -9,7 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
 import { relabel } from "./relabel";
-import { settle, unsettledFor, unsettledLike } from "./pending";
+import { linkGoneForSure, settle, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { claimPrepared, firstVisit } from "./pool";
 import { GoogleMark, Icon } from "./icons";
@@ -30,6 +30,7 @@ import {
   type SentLink,
   saveJoin,
   dropActivity,
+  keptOnEnter,
   joinToken,
   forgetAll,
   saveSession,
@@ -306,12 +307,9 @@ export function App() {
         // Rows left working by a closed page: with a transaction, it is
         // checked on the chain (done when it shows, failed when it never
         // does); without one, nothing went out and the row goes.
-        const kept0 = loadActivity(k.keyHash)
-          .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
-          .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
+        const { kept: kept0, dropped: dropped0 } = keptOnEnter(loadActivity(k.keyHash));
         // Rows dropped here stay dropped (the merge with other tabs must not bring them back).
-        const all0 = loadActivity(k.keyHash);
-        for (const a of all0) if (!kept0.some((x) => x.id === a.id)) dropActivity(a.id);
+        for (const id of dropped0) dropActivity(id);
         saveActivity(k.keyHash, kept0);
         setActivity(relabel(kept0, initialLang()));
         const kept = loadShop(k.keyHash);
@@ -534,12 +532,8 @@ export function App() {
       if (there === undefined) continue;
       if (there !== null) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).map((x) => (x.id === l.id ? { ...x, state: "waiting" } : x)) }));
       else {
-        // Its money is not there: dropped (with its key) only once its operation surely did not go, a day after.
-        const row = activityRef.current.find((a) => a.link === l.id);
-        // Its operation surely did not go: nothing was signed (no transaction), or a day passed after it was taken as not gone.
-        // With no row at all (another page's), the old ten minutes.
-        const goneForSure = row ? row.status === "failed" && (!row.tx || Date.now() - (row.sentAt ?? row.at) > 24 * 3_600_000) : Date.now() - l.at > 10 * 60_000;
-        if (goneForSure) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
+        // Its money is not there: dropped (with its key) only once its operation surely did not go.
+        if (linkGoneForSure(activityRef.current.find((a) => a.link === l.id), l, Date.now())) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
       }
     }
     const waiting = (shop.links ?? []).filter((l) => l.state === "waiting" && Date.now() - l.at > 60_000);
@@ -2341,6 +2335,8 @@ function More(p: {
         <button className="row" onClick={() => fileInput.current?.click()}><div className="ic"><Icon name="file" /></div><div className="meta"><div className="t">{t.more.open}</div></div></button>
         <button className="row" onClick={() => p.setLang(lang === "es" ? "en" : "es")}><div className="ic"><Icon name="globe" /></div><div className="meta"><div className="t">{t.more.lang}</div></div></button>
         <a className="row" href={REPO} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}><div className="ic"><Icon name="code" /></div><div className="meta"><div className="t">{t.more.inside}</div></div></a>
+        {/* Entered on its own with a test wallet: a wallet extension is one step away (the entry screen offers it). */}
+        {kaja.kind === "browser" && <button className="row" onClick={p.onSignOut}><div className="ic"><Icon name="wallet" /></div><div className="meta"><div className="t">{t.entry.wallet}</div></div></button>}
         <button className="row" onClick={p.onSignOut}><div className="ic"><Icon name="logout" /></div><div className="meta"><div className="t">{t.more.signOut}</div></div></button>
         {kaja.kind === "browser" && (
           <button className="row" onClick={() => window.confirm(t.more.forgetConfirm) && p.onForget()}><div className="ic warn"><Icon name="x" /></div><div className="meta"><div className="t">{t.more.forget}</div><div className="s" style={{ whiteSpace: "normal" }}>{t.more.forgetText}</div></div></button>

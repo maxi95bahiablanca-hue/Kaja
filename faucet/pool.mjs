@@ -13,6 +13,16 @@ import { readJsonOr } from "./limits.mjs";
 
 const DAY_MS = 86_400_000;
 
+/**
+ * A line for the log with no address or link in it: a payment link's address
+ * holds its key, and a wallet's address says whose it is.
+ */
+export const redact = (text) =>
+  String(text ?? "")
+    .replace(/https?:\/\/\S+/g, "<url>")
+    .replace(/#[a-z]+=[\w.~-]+/gi, "<hash>")
+    .replace(/\b(?:addr_test1|stake_test1)[0-9a-z]+/g, "<address>");
+
 export class Pool {
   /**
    * `dir`: where it is kept (one file, readable by the service only); none
@@ -26,6 +36,9 @@ export class Pool {
     const saved = readJsonOr(this.file, null);
     this.ready = Array.isArray(saved?.ready) ? saved.ready.filter((e) => e && typeof e.id === "string" && e.storage && typeof e.storage === "object") : [];
     this.taken = new Map(Array.isArray(saved?.taken) ? saved.taken : []);
+    // Businesses whose preparation failed after their wallet was funded: kept
+    // (on disk, for the service only) until what they hold went back to the faucet.
+    this.strays = Array.isArray(saved?.strays) ? saved.strays.filter((e) => e && typeof e.id === "string" && e.storage && typeof e.storage === "object") : [];
     // A business handed out, kept in memory only (never on disk) for ten
     // minutes, for the same browser asking again (its answer was lost).
     this.recent = new Map();
@@ -34,7 +47,7 @@ export class Pool {
   #save() {
     if (!this.file) return;
     try {
-      writeFileSync(`${this.file}.tmp`, JSON.stringify({ ready: this.ready, taken: [...this.taken] }), { mode: 0o600 });
+      writeFileSync(`${this.file}.tmp`, JSON.stringify({ ready: this.ready, taken: [...this.taken], strays: this.strays }), { mode: 0o600 });
       chmodSync(`${this.file}.tmp`, 0o600);
       renameSync(`${this.file}.tmp`, this.file);
     } catch (error) {
@@ -51,13 +64,31 @@ export class Pool {
     return this.ready.length < this.size;
   }
 
-  /** A business prepared: `storage` is the browser's keys and values for it. */
-  add(storage) {
+  /**
+   * A business prepared: `storage` is the browser's keys and values for it;
+   * `address`, its owner's wallet (given its top-ups again when it is taken).
+   */
+  add(storage, address = "") {
     if (!storage || typeof storage !== "object" || !Object.keys(storage).some((k) => k === "kaja.demo-owner.v1")) throw new Error("not a prepared business");
     const id = `${this.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    this.ready.push({ id, createdAt: this.now(), storage });
+    this.ready.push({ id, createdAt: this.now(), storage, ...(address ? { address } : {}) });
     this.#save();
     return id;
+  }
+
+  /** A business that failed after being funded: kept until what it holds is taken back (`settled`). */
+  keepStray(storage) {
+    if (!storage || typeof storage !== "object" || typeof storage["kaja.demo-owner.v1"] !== "string") return null;
+    const id = `${this.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    this.strays.push({ id, at: this.now(), storage });
+    this.#save();
+    return id;
+  }
+
+  /** What it held went back to the faucet (or it held nothing): forgotten. */
+  settled(id) {
+    this.strays = this.strays.filter((e) => e.id !== id);
+    this.#save();
   }
 
   /** null when this connection may take one now, or why not. */
@@ -78,7 +109,7 @@ export class Pool {
     for (const [k, v] of this.recent) if (now - v.at > 10 * 60_000) this.recent.delete(k);
     // The same browser asking again (same id, same connection): the same business, not another.
     const again = claimId ? this.recent.get(claimId) : undefined;
-    if (again && again.ip === ip) return { id: again.id, storage: again.storage };
+    if (again && again.ip === ip) return { id: again.id, storage: again.storage, address: again.address, again: true };
     const why = this.refusal(ip);
     if (why) return { refusal: why };
     const entry = this.ready.shift();
@@ -86,8 +117,8 @@ export class Pool {
     const fresh = !t || this.now() - t.first >= DAY_MS;
     this.taken.set(ip, { first: fresh ? this.now() : t.first, count: fresh ? 1 : t.count + 1 });
     this.#save();
-    if (typeof claimId === "string" && claimId.length >= 16) this.recent.set(claimId, { id: entry.id, storage: entry.storage, ip, at: now });
-    return { id: entry.id, storage: entry.storage };
+    if (typeof claimId === "string" && claimId.length >= 16) this.recent.set(claimId, { id: entry.id, storage: entry.storage, address: entry.address, ip, at: now });
+    return { id: entry.id, storage: entry.storage, address: entry.address };
   }
 
   #prune() {

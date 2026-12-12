@@ -8,11 +8,13 @@
 // page, POOL_SECRET marks its own requests to the service (so they do not use
 // up a visitor's limits; it is sent to the service only), POOL_CHROME is the
 // browser. It prints its steps, never a key.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import puppeteer from "puppeteer-core";
+
+import { redact } from "./pool.mjs";
 
 const APP = process.env.POOL_APP_URL;
 const SECRET = process.env.POOL_SECRET ?? "";
@@ -41,6 +43,10 @@ async function page(context = browser) {
     else r.continue();
   });
   await p.evaluateOnNewDocument(`if (!localStorage.getItem("kaja.lang.v1")) localStorage.setItem("kaja.lang.v1", "es")`);
+  // The app's own warnings, to see where a preparation stops (no address in them: a link's holds its key).
+  p.on("console", (m) => {
+    if (m.type() === "warn" && m.text().startsWith("kaja:")) log(redact(m.text()).slice(0, 200));
+  });
   return p;
 }
 
@@ -96,6 +102,10 @@ try {
   const o = on(owner);
   // #fresh: prepare a new business (the app would otherwise take one from this pool).
   await owner.goto(`${APP}#fresh`, { waitUntil: "domcontentloaded" });
+  // Its words, kept for the service as soon as the app made them (before the
+  // faucet funds them): whatever happens next, even a restart, its ADA can come back.
+  await owner.waitForFunction(() => !!localStorage.getItem("kaja.demo-owner.v1"), { timeout: 120_000 });
+  writeFileSync(`${OUT}.failed`, JSON.stringify(await dump(owner)), { mode: 0o600 });
   await owner.waitForFunction(() => document.body.textContent.includes("Saldo de la caja"));
   await o.type("Nombre del negocio", "Café Central").catch(() => {});
   await owner.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Guardar" && !b.disabled)?.click());
@@ -157,11 +167,14 @@ try {
   log("test manager asked for approval");
 
   writeFileSync(OUT, JSON.stringify(await dump(owner)), { mode: 0o600 });
+  rmSync(`${OUT}.failed`, { force: true });
   done = true;
   log("ready");
 } catch (error) {
-  // Said without any address in it (a link's address holds its key).
-  console.error(`pool-fill failed: ${String(error?.message ?? error).replace(/https?:\/\/\S+/g, "<url>").slice(0, 300)}`);
+  // Where it stopped, for the service's owner only.
+  if (owner && process.env.POOL_SHOT) await owner.screenshot({ path: process.env.POOL_SHOT }).then(() => chmodSync(process.env.POOL_SHOT, 0o600)).catch(() => {});
+  // Said without any link or address in it (a link's holds its key).
+  console.error(`pool-fill failed: ${redact(String(error?.message ?? error)).slice(0, 300)}`);
   process.exitCode = 1;
 } finally {
   // Failed after the wallet was funded: its words are kept (POOL_OUT.failed) so the service takes its ADA back.

@@ -808,7 +808,7 @@ export class KajaApp {
 
   /** Receive a link into this wallet. Its fee comes out of the link itself. */
   async claimLink(key: string, ownerKeyHash: string, step: Step): Promise<string> {
-    const built = await this.retry(() => claimLink({ provider: this.provider, network: NETWORK }, key, ownerKeyHash, this.address));
+    const built = await this.retry(async () => claimLink({ provider: this.provider, network: NETWORK }, key, ownerKeyHash, this.address, await this.tipTime()));
     return this.send(built, step, { signed: true });
   }
 
@@ -817,9 +817,10 @@ export class KajaApp {
   /** The owner's scheduled payments, soonest first; those at an earlier version of the script (not executed any more) say so. */
   async schedules(): Promise<{ utxo: UTxO; schedule: Schedule; legacy?: boolean }[]> {
     // Earlier versions' schedules only change when the owner cancels one: read once per visit (and after a cancel).
-    this.legacyCache ??= findLegacySchedules(this.provider, NETWORK, this.address).catch(() => {
+    // A failed read is not kept (read again next time) and not "none": it is an error, and the last list read stays.
+    this.legacyCache ??= findLegacySchedules(this.provider, NETWORK, this.address).catch((error: unknown) => {
       this.legacyCache = null;
-      return [];
+      throw error;
     });
     const [mine, old] = await Promise.all([findSchedules(this.provider, NETWORK, this.address), this.legacyCache]);
     return [...mine, ...old.map((x) => ({ ...x, legacy: true }))].sort((a, b) => a.schedule.due - b.schedule.due);

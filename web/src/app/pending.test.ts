@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { settle, unsettledFor, UNSURE_FOR_MS } from "./pending";
+import { linkGoneForSure, LOOK_AGAIN_FOR_MS, settle, unreportedPayments, unsettledFor, UNSURE_FOR_MS } from "./pending";
 import type { Activity } from "./store";
 
 const row = (over: Partial<Activity>): Activity => ({ id: "r", at: 0, kind: "pay", title: "x", status: "unsure", ...over });
@@ -47,5 +47,32 @@ describe("only the chain's real answer decides", () => {
     const rows = [row({ status: "unsure", kind: "pay", to: "addr_test1x", amount: "-5000000", tx: "aa" })];
     expect(unsettledLike(rows, "addr_test1x", 5_000_000n)).toBe(true);
     expect(unsettledLike(rows, "addr_test1x", 6_000_000n)).toBe(false);
+  });
+});
+
+describe("a payment link left sending, its money not there", () => {
+  const link = { at: 0 };
+  it("is forgotten at once when its operation never signed anything", () => {
+    expect(linkGoneForSure(row({ kind: "link", status: "failed" }), link, 61_000)).toBe(true);
+  });
+  it("is kept a day when its operation was sent and taken as not gone", () => {
+    const r = row({ kind: "link", status: "failed", expired: true, tx: "aa", sentAt: 0 });
+    expect(linkGoneForSure(r, link, 3_600_000)).toBe(false);
+    expect(linkGoneForSure(r, link, LOOK_AGAIN_FOR_MS + 1)).toBe(true);
+  });
+  it("is kept while its operation is still being settled", () => {
+    expect(linkGoneForSure(row({ kind: "link", status: "unsure", tx: "aa" }), link, 2 * LOOK_AGAIN_FOR_MS)).toBe(false);
+  });
+  it("with no row here (another page made it), after ten minutes", () => {
+    expect(linkGoneForSure(undefined, link, 9 * 60_000)).toBe(false);
+    expect(linkGoneForSure(undefined, link, 11 * 60_000)).toBe(true);
+  });
+});
+
+describe("a manager's payments told to the owner", () => {
+  it("only this invitation's, settled, not told yet", () => {
+    const pay = (id: string, inviteId: string | undefined, over: Partial<Activity> = {}) => row({ id, kind: "pay", status: "done", tx: `t${id}`, to: "addr_test1x", amount: "-1", inviteId, ...over });
+    const rows = [pay("a", "inv1"), pay("b", "inv2"), pay("c", "inv1", { status: "unsure" }), pay("d", "inv1"), pay("e", undefined)];
+    expect(unreportedPayments(rows, "inv1", (tx) => tx === "td").map((r) => r.id)).toEqual(["a"]);
   });
 });

@@ -170,6 +170,18 @@ export class Limits {
     };
   }
 
+  /**
+   * A business prepared ahead (the pool) handed to a visitor now: its wallet
+   * counts as funded now, with its top-ups for the day ahead, whatever its
+   * preparation used and however long it waited.
+   */
+  handOver(address, now = Date.now()) {
+    if (!isTestAddress(address)) return;
+    this.lastByAddress.set(address, now);
+    this.topups.delete(address);
+    this.#save();
+  }
+
   /** Record a payment made now. */
   record(ip, address, now = Date.now()) {
     this.#rollDay(now);

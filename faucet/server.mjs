@@ -25,7 +25,7 @@ import { Board, BoardError, httpStatus } from "./board.mjs";
 import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
-import { Pool } from "./pool.mjs";
+import { Pool, redact } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -315,38 +315,107 @@ const POOL_APP_URL = env("FAUCET_POOL_APP_URL", "");
 const pool = new Pool({ dir: DATA_DIR, size: Number(env("FAUCET_POOL_SIZE", "3")), perIpPerDay: Number(env("FAUCET_POOL_PER_IP_PER_DAY", "4")) });
 let filling = false;
 let nextFillAt = 0;
-/** Failures in a row: after three the pool stops filling (each one may cost a visitor's worth of ADA) until a restart. */
+/** Failures in a row: after FAUCET_POOL_MAX_FAILURES (3) the pool stops filling (each one may cost a visitor's worth of ADA) until a restart. */
 let failuresInARow = 0;
+const MAX_FAILURES = Number(env("FAUCET_POOL_MAX_FAILURES", "3"));
+/** The pool's browser of a run before a restart (its process group and profile): gone at start. */
+const FILL_PID_FILE = join(DATA_DIR, "pool-fill.pid.json");
+{
+  const last = readJsonOr(FILL_PID_FILE, null);
+  if (last?.pgid > 1) {
+    try {
+      process.kill(-last.pgid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+  if (typeof last?.profile === "string" && last.profile.startsWith(join(tmpdir(), "kaja-pool-"))) rmSync(last.profile, { recursive: true, force: true });
+  if (typeof last?.out === "string" && last.out.startsWith(join(DATA_DIR, "pool-fill-"))) {
+    // A business cut short by the restart: its words (kept by the browser as soon as it had them) go to the strays, so its ADA comes back.
+    const kept = readJsonOr(`${last.out}.failed`, null);
+    if (kept) pool.keepStray(kept);
+    rmSync(last.out, { force: true });
+    rmSync(`${last.out}.failed`, { force: true });
+  }
+  rmSync(FILL_PID_FILE, { force: true });
+}
+
+/** The owner's wallet of a business, from the words the app keeps for it. */
+async function ownerWallet(storage) {
+  const words = JSON.parse(storage["kaja.demo-owner.v1"] ?? "[]");
+  if (!Array.isArray(words) || words.length < 12) return null;
+  const from = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+  await from.init();
+  return { wallet: from, address: await from.getChangeAddress() };
+}
 
 /** What a business that failed halfway holds in its own wallet comes back to the faucet. */
 async function takeBack(storage) {
-  const words = JSON.parse(storage["kaja.demo-owner.v1"] ?? "[]");
-  if (!Array.isArray(words) || words.length < 12) return;
-  const from = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
-  await from.init();
-  const utxos = await provider.fetchAddressUTxOs(await from.getChangeAddress());
-  if (utxos.length === 0) return;
-  const r = await queue.run(async () => sendBuilt(await new TxBuilder({ network: "preprod", provider }).build([], { payer: from, sendAllTo: faucetAddress })), "taking back");
-  console.log(`${new Date().toISOString()} pool: took back what a failed business held, in ${r.txHash}`);
+  const owner = await ownerWallet(storage);
+  if (!owner) return;
+  // A provider that fails is an error (it is tried again), not an empty wallet.
+  const utxos = await provider.fetchAddressUTxOs(owner.address);
+  const lovelace = utxos.flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((t, a) => t + BigInt(a.quantity), 0n);
+  if (lovelace < 2n * ADA) return;
+  const r = await queue.run(async () => sendBuilt(await new TxBuilder({ network: "preprod", provider }).build([], { payer: owner.wallet, sendAllTo: faucetAddress })), "taking back");
+  console.log(`${new Date().toISOString()} pool: took back ${lovelace / ADA} tADA a failed business held, in ${r.txHash}`);
 }
+
+/** The strays' ADA back to the faucet, one at a time; kept (and tried again later) while it fails. */
+let settling = false;
+async function settleStrays() {
+  if (settling) return;
+  settling = true;
+  try {
+    for (const stray of [...pool.strays]) {
+      try {
+        await takeBack(stray.storage);
+        pool.settled(stray.id);
+      } catch (error) {
+        console.error(`${new Date().toISOString()} pool: taking back failed, tried again later: ${redact(String(error?.message ?? error)).slice(0, 160)}`);
+      }
+    }
+  } finally {
+    settling = false;
+  }
+}
+
 async function fillPool() {
-  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt || failuresInARow >= 3) return;
+  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt || failuresInARow >= MAX_FAILURES) return;
   // A business costs a visitor's payment, its top-ups and a test manager's
-  // fees: filled only when, after that, the reserve for visitors is still there.
+  // fees: filled only when, after that, the reserve for visitors is still
+  // there (FAUCET_POOL_MIN_ADA can only ask for more).
   const boxCost = AMOUNT_ADA + 3n * TOPUP_ADA + 15n;
-  if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS) + boxCost) * ADA) return;
+  const reserve = MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS) + boxCost;
+  const asked = BigInt(env("FAUCET_POOL_MIN_ADA", "0"));
+  if ((await balance()) < (asked > reserve ? asked : reserve) * ADA) return;
   filling = true;
   poolRun = randomBytes(6).toString("hex");
   const out = join(DATA_DIR, `pool-fill-${poolRun}.json`);
   // Its browser's profile is made here, so it is removed here whatever happens to the child.
   const profile = mkdtempSync(join(tmpdir(), "kaja-pool-"));
   const started = Date.now();
-  // Its own process group: the browser it starts goes with it.
+  // Its own process group: the browser it starts goes with it. Only what it
+  // needs from the environment (no provider key, no wallet file).
+  const keep = ["PATH", "HOME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR"];
   const child = spawn(process.execPath, [new URL("./pool-fill.mjs", import.meta.url).pathname], {
-    env: { ...process.env, POOL_APP_URL, POOL_SECRET, POOL_OUT: out, POOL_PROFILE: profile, POOL_CHROME: env("FAUCET_POOL_CHROME", "/usr/bin/google-chrome") },
+    env: {
+      ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
+      POOL_APP_URL,
+      POOL_SECRET,
+      POOL_OUT: out,
+      POOL_PROFILE: profile,
+      POOL_SHOT: join(DATA_DIR, "pool-fill-last-failure.png"),
+      POOL_CHROME: env("FAUCET_POOL_CHROME", "/usr/bin/google-chrome"),
+    },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
+  try {
+    writeAtomic(FILL_PID_FILE, JSON.stringify({ pgid: child.pid, profile, out }), 0o600);
+  } catch {
+    // Without it, a restart in the middle leaves the browser to the timer below.
+  }
   const killGroup = () => {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -355,38 +424,42 @@ async function fillPool() {
     }
   };
   const relay = (chunk) => {
-    for (const line of String(chunk).split("\n")) if (line.startsWith("pool-fill ")) console.log(`${new Date().toISOString()} ${line.slice(0, 160)}`);
+    for (const line of String(chunk).split("\n")) if (line.startsWith("pool-fill ")) console.log(`${new Date().toISOString()} ${redact(line).slice(0, 160)}`);
   };
   child.stdout.on("data", relay);
-  // Its errors, a few lines, with no address in them (a payment link's address holds its key).
-  child.stderr.on("data", (chunk) =>
-    console.error(`${new Date().toISOString()} pool-fill: ${String(chunk).replace(/https?:\/\/\S+/g, "<url>").split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`),
-  );
+  // Its errors, a few lines, with no link or address in them (a payment link's holds its key).
+  child.stderr.on("data", (chunk) => console.error(`${new Date().toISOString()} pool-fill: ${redact(chunk).split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`));
   const timer = setTimeout(killGroup, 35 * 60_000);
   child.on("exit", (code) => {
     clearTimeout(timer);
     killGroup();
     rmSync(profile, { recursive: true, force: true });
-    try {
-      if (code !== 0) throw new Error(`exited with ${code}`);
-      pool.add(JSON.parse(readFileSync(out, "utf-8")));
-      failuresInARow = 0;
-      console.log(`${new Date().toISOString()} pool: a business is ready in ${Math.round((Date.now() - started) / 1000)} s (${pool.count} ready)`);
-    } catch (error) {
-      failuresInARow += 1;
-      nextFillAt = Date.now() + 15 * 60_000;
-      console.error(`${new Date().toISOString()} pool: preparing failed (${String(error?.message ?? error).slice(0, 120)}); ${failuresInARow >= 3 ? "three in a row: the pool stops until a restart" : "again in 15 min"}`);
-      // What it was given comes back (its words were kept for that only).
-      const failed = readJsonOr(`${out}.failed`, null);
-      if (failed) void takeBack(failed).catch((e) => console.error(`${new Date().toISOString()} pool: taking back failed: ${String(e?.message ?? e).slice(0, 120)}`));
-    } finally {
-      rmSync(out, { force: true });
-      rmSync(`${out}.failed`, { force: true });
-      filling = false;
-    }
+    rmSync(FILL_PID_FILE, { force: true });
+    void (async () => {
+      try {
+        if (code !== 0) throw new Error(`exited with ${code}`);
+        const storage = JSON.parse(readFileSync(out, "utf-8"));
+        const owner = await ownerWallet(storage).catch(() => null);
+        pool.add(storage, owner?.address ?? "");
+        failuresInARow = 0;
+        console.log(`${new Date().toISOString()} pool: a business is ready in ${Math.round((Date.now() - started) / 1000)} s (${pool.count} ready)`);
+      } catch (error) {
+        failuresInARow += 1;
+        nextFillAt = Date.now() + 15 * 60_000;
+        console.error(`${new Date().toISOString()} pool: preparing failed (${redact(String(error?.message ?? error)).slice(0, 120)}); ${failuresInARow >= MAX_FAILURES ? `${failuresInARow} in a row: the pool stops until a restart` : "again in 15 min"}`);
+        // What it was given comes back: its words are kept (on disk, for the service only) until it did.
+        const failed = readJsonOr(`${out}.failed`, null);
+        if (failed) pool.keepStray(failed);
+        void settleStrays();
+      } finally {
+        rmSync(out, { force: true });
+        rmSync(`${out}.failed`, { force: true });
+        filling = false;
+      }
+    })();
   });
 }
-const poolTick = () => fillPool().catch((error) => console.error(`${new Date().toISOString()} pool: ${String(error?.message ?? error).slice(0, 160)}`)).finally(() => setTimeout(poolTick, 60_000));
+const poolTick = () => settleStrays().then(fillPool).catch((error) => console.error(`${new Date().toISOString()} pool: ${String(error?.message ?? error).slice(0, 160)}`)).finally(() => setTimeout(poolTick, 60_000));
 setTimeout(poolTick, 20_000);
 
 /** What /health says, kept for 15 s: it reads the chain. */
@@ -458,6 +531,8 @@ const server = createServer(async (req, res) => {
       const { claimId } = await body(req, 2_000).catch(() => ({}));
       const taken = pool.take(ip, typeof claimId === "string" ? claimId.slice(0, 64) : "");
       if (taken.refusal) return send(res, taken.refusal === "none ready" ? 404 : 429, { error: taken.refusal }, origin);
+      // Its wallet counts as funded now: its top-ups are there for the visitor.
+      if (!taken.again && taken.address) limits.handOver(taken.address);
       console.log(`${new Date().toISOString()} pool: a business went to a visitor (${pool.count} ready)`);
       void fillPool().catch(() => {});
       return send(res, 200, { storage: taken.storage }, origin);

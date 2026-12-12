@@ -23,7 +23,8 @@ being able to do anything else with the money.
   link received, a scheduled payment, a test manager whose request waits for
   your approval) and sees its panel at once; each browser its own, and a
   reload comes back to it. When none is ready, one is prepared in a couple of
-  minutes. To enter with your own wallet instead: More, then Sign out.
+  minutes. To enter with your own wallet instead: More, then Enter with a
+  wallet.
 
 **Pitch** (who pays, how Kaja earns, measured costs, path to mainnet), in
 Spanish and English: [`docs/PITCH.md`](docs/PITCH.md).
@@ -106,7 +107,9 @@ page (`FAUCET_POOL_APP_URL`, [`faucet/pool-fill.mjs`](faucet/pool-fill.mjs)),
 one at a time, and only while the faucet keeps its reserve for visitors. A
 visitor's browser takes one with `POST /grifo/pool/claim`: test keys only,
 handed out once, to one browser, then forgotten by the service; a few per
-connection a day. `app.html#fresh` prepares a new one instead.
+connection a day. `app.html#fresh` prepares a new one instead. A preparation
+that fails after its wallet was funded gives its test ADA back to the faucet;
+after three failures in a row the pool stops until the service restarts.
 
 ```bash
 just frontend       # builds the validators and the off-chain library, then serves http://localhost:5173
