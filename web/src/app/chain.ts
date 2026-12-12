@@ -99,8 +99,17 @@ type Cip30 = { enable: () => Promise<TxWallet & { getNetworkId: () => Promise<nu
 const CHAIN_URL = (import.meta.env.VITE_CHAIN_URL ?? "").trim().replace(/\/+$/, "");
 const usesBlockfrost = CHAIN_URL.length > 0;
 
+/** A random id for this page, so the site's service budgets each page on its own. */
+const PAGE_SESSION = Math.random().toString(36).slice(2, 12);
+
 function makeProvider() {
-  if (usesBlockfrost) return blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "");
+  if (usesBlockfrost) {
+    const provider = blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "");
+    // This page's own budget at the site's service (see faucet/server.mjs).
+    const http = (provider as unknown as { _axiosInstance?: { defaults: { headers: { common: Record<string, string> } } } })._axiosInstance;
+    if (http && CHAIN_URL.startsWith("/")) http.defaults.headers.common["x-kaja-session"] = PAGE_SESSION;
+    return provider;
+  }
   return koiosProvider();
 }
 
@@ -207,6 +216,11 @@ export class KajaApp {
     return { provider: this.provider, network: NETWORK, wallet };
   }
 
+  /** Whether the chain shows a transaction (false when it does not yet, or cannot be asked). */
+  async txSeen(txHash: string): Promise<boolean> {
+    return (await this.provider.fetchUTxOs(txHash).catch(() => [])).length > 0;
+  }
+
   async balances(): Promise<{ ada: bigint; usd: bigint }> {
     const utxos = await this.provider.fetchAddressUTxOs(this.address).catch(() => []);
     return { ada: sum(utxos, "lovelace"), usd: sum(utxos, UNIT) };
@@ -263,6 +277,9 @@ export class KajaApp {
     step("signing");
     // A link's claim comes signed by the link's own key.
     if (!opts.signed) await built.sign();
+    // Its hash is kept before it is sent: a page closed meanwhile can check
+    // it on the chain when it comes back, instead of forgetting a payment.
+    step("signing", built.txHash);
     // A public provider's submission endpoint can fail on its side (its node
     // socket, a 5xx): check whether the transaction went out, and send the
     // same signed transaction again; it is never rebuilt.

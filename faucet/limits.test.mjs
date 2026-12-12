@@ -19,19 +19,20 @@ test("pays only test-network addresses", () => {
   assert.equal(isTestAddress(`${a}<script>`), false);
 });
 
-test("one payment per IP and per address every ten minutes", () => {
+test("one payment a minute per connection (several people may share it), one every ten minutes per address", () => {
   const l = new Limits();
   const t = Date.UTC(2026, 11, 10, 12);
   assert.equal(l.refusal("1.1.1.1", a, t), null);
   l.record("1.1.1.1", a, t);
-  assert.match(l.refusal("1.1.1.1", b, t + 60_000), /every 10 minutes/);
+  assert.match(l.refusal("1.1.1.1", b, t + 30_000), /a minute from one connection/);
+  assert.equal(l.refusal("1.1.1.1", b, t + 60_000), null);
   assert.match(l.refusal("2.2.2.2", a, t + 60_000), /this address/);
   assert.equal(l.refusal("2.2.2.2", b, t + 60_000), null);
-  assert.equal(l.refusal("1.1.1.1", b, t + 10 * 60_000), null);
+  assert.equal(l.refusal("2.2.2.2", a, t + 10 * 60_000), null);
 });
 
 test("daily limits per IP and in all, reset the next UTC day", () => {
-  const l = new Limits({ everyMs: 0, perIpPerDay: 2, perDay: 3 });
+  const l = new Limits({ everyMs: 0, ipEveryMs: 0, perIpPerDay: 2, perDay: 3 });
   const t = Date.UTC(2026, 11, 10, 12);
   l.record("1.1.1.1", a, t);
   l.record("1.1.1.1", b, t);
@@ -55,7 +56,8 @@ test("the limits survive a restart: they are kept on disk", () => {
   const first = new Limits({ everyMs: 600_000, file });
   first.record("1.2.3.4", a, 1_000_000);
   const second = new Limits({ everyMs: 600_000, file });
-  assert.match(second.refusal("1.2.3.4", b, 1_000_000 + 60_000), /one request every/);
+  assert.match(second.refusal("1.2.3.4", b, 1_000_000 + 30_000), /a minute from one connection/);
+  assert.match(second.refusal("5.6.7.8", a, 1_000_000 + 60_000), /this address/);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -87,7 +89,7 @@ test("a top-up goes only to an address funded today, a few times, minutes apart"
 });
 
 test("requests sent together: the first holds the turn, the others are refused until it is done", () => {
-  const limits = new Limits({ everyMs: 600_000 });
+  const limits = new Limits({ everyMs: 600_000, ipEveryMs: 600_000 });
   const a = "addr_test1" + "q".repeat(60);
   const keys = ["ip:1.1.1.1", `address:${a}`];
   assert.equal(limits.take(keys, limits.refusal("1.1.1.1", a)), null);
@@ -97,7 +99,7 @@ test("requests sent together: the first holds the turn, the others are refused u
   // Paid: recorded, then released; the usual limits answer from then on.
   limits.record("1.1.1.1", a);
   limits.release(keys);
-  assert.match(limits.refusal("1.1.1.1", a), /every 10 minutes/);
+  assert.match(limits.refusal("1.1.1.1", a), /from one connection/);
   // Failed: released without a record, the turn is not used up.
   const b = "addr_test1" + "w".repeat(60);
   const other = ["ip:3.3.3.3", `address:${b}`];
@@ -123,7 +125,7 @@ test("a turn is counted before paying and given back only when the payment surel
   const limits = new Limits({ everyMs: 600_000, perIpPerDay: 5 });
   const a = "addr_test1" + "q".repeat(60);
   const undo = limits.record("1.1.1.1", a);
-  assert.match(limits.refusal("1.1.1.1", a), /every 10 minutes/);
+  assert.match(limits.refusal("1.1.1.1", a), /from one connection/);
   undo();
   assert.equal(limits.refusal("1.1.1.1", a), null);
   limits.record("1.1.1.1", "addr_test1" + "z".repeat(60));

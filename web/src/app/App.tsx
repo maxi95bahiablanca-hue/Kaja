@@ -244,7 +244,8 @@ export function App() {
     (error: unknown): string => {
       const e = error as { kajaCode?: string; status?: number; message?: string; info?: string };
       if (e?.kajaCode === "wrongNetwork") return t.errors.wrongNetwork;
-      if (e?.kajaCode === "board" && e.status === 410) return t.errors.inviteGone;
+      // An invitation link that expired, was used, or never was: said as such.
+      if (e?.kajaCode === "board" && [403, 404, 409, 410].includes(e.status ?? 0)) return t.errors.inviteGone;
       if (e?.kajaCode === "faucet") return e.status === 429 ? t.errors.faucetWait : e.status === 503 ? t.errors.faucetEmpty : t.errors.faucetDown;
       const text = typeof error === "string" ? error : String(e?.info ?? e?.message ?? error);
       if (/declin|reject|cancel/i.test(text) && /user|sign/i.test(text)) return t.errors.cancelled;
@@ -271,11 +272,34 @@ export function App() {
         // A wallet made in this browser tops itself up when an operation needs test ADA.
         k.faucetUrl = FAUCET_URL;
         saveSession(how.kind === "browser" ? { kind: "browser" } : { kind: "wallet", wallet: how.wallet });
-        // Rows left working by a closed page: done if a transaction went out, else dropped.
+        // Rows left working by a closed page: with a transaction, it is
+        // checked on the chain (done when it shows, failed when it never
+        // does); without one, nothing went out and the row goes.
         const kept0 = loadActivity(k.keyHash)
           .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
-          .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "done" as const } : a));
+          .map((a) => (a.status === "signing" ? { ...a, status: "waiting" as const } : a));
         saveActivity(k.keyHash, kept0);
+        const unsure = kept0.filter((a) => a.status === "waiting" && a.tx);
+        if (unsure.length > 0)
+          void (async () => {
+            const settle = (id: string, patch: Partial<Activity>) =>
+              setActivity((list) => {
+                const next = list.map((a) => (a.id === id ? { ...a, ...patch } : a));
+                saveActivity(k.keyHash, next);
+                return next;
+              });
+            for (let n = 0, open = [...unsure]; n < 30 && open.length > 0; n++) {
+              for (const a of [...open]) {
+                if (await k.txSeen(a.tx!)) {
+                  settle(a.id, { status: "done" });
+                  open = open.filter((x) => x.id !== a.id);
+                }
+              }
+              if (open.length === 0) break;
+              if (n === 29) for (const a of open) settle(a.id, { status: "failed", error: TEXT[initialLang()].errors.notConfirmed });
+              await new Promise((r) => setTimeout(r, 10_000));
+            }
+          })();
         setActivity(kept0);
         const kept = loadShop(k.keyHash);
         setShopState(kept);
@@ -486,6 +510,50 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
+  // Cancelling a scheduled payment: asked first; what comes back goes back
+  // into the safe (it comes out of the script to this wallet, then is loaded).
+  const [cancelling, setCancelling] = useState<string[]>([]);
+  const cancelSchedule = async (item: ScheduleItem, title: string) => {
+    if (!kaja || !shop) return;
+    const key = seenKey(item);
+    if (cancelling.includes(key)) return;
+    const held = BigInt(item.utxo.output.amount.find((a) => a.unit !== "lovelace")?.quantity ?? "0");
+    if (!window.confirm(t.agenda.cancelConfirm(title, money(held, lang)))) return;
+    setCancelling((list) => [...list, key]);
+    try {
+      await track({ kind: "unschedule", title, amount: held, who: t.you, note: key }, async (step) => {
+        const tx = await kaja.cancelScheduled(item.utxo, step);
+        if (held > 0n) await kaja.load(shop, held, step);
+        return tx;
+      });
+    } finally {
+      setCancelling((list) => list.filter((k) => k !== key));
+      void pollSchedules();
+    }
+  };
+
+  // A sheet just closed: the rest of a double tap must not reach what was
+  // behind it (another sheet, a button).
+  const hadSheet = useRef(false);
+  useEffect(() => {
+    if (sheet) {
+      hadSheet.current = true;
+      return;
+    }
+    if (!hadSheet.current) return;
+    hadSheet.current = false;
+    const swallow = (e: Event) => {
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    document.addEventListener("click", swallow, true);
+    const t0 = setTimeout(() => document.removeEventListener("click", swallow, true), 400);
+    return () => {
+      clearTimeout(t0);
+      document.removeEventListener("click", swallow, true);
+    };
+  }, [sheet]);
+
   // ------------------------------------------------------------ screens
 
   if (claim) return <ClaimApp t={t} lang={lang} link={claim.link} explain={explain} />;
@@ -542,7 +610,7 @@ export function App() {
             invites={(shop.invites ?? []).map((inv) => ({ inv, state: inviteState[inv.id] }))}
             soon={(schedules ?? []).filter((x) => !x.legacy && x.schedule.due - Date.now() < 24 * 3_600_000)}
             onCancelScheduled={(item, title) =>
-              void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
+              void cancelSchedule(item, title)
             }
             requests={pendingRequests}
             onRejectInvite={(inv) => {
@@ -594,10 +662,11 @@ export function App() {
             busy={busy}
             items={schedules}
             paid={activity.filter((a) => a.kind === "installment")}
+            cancelling={cancelling}
             setting={activity.filter((a) => a.kind === "schedule" && (a.status === "signing" || a.status === "waiting"))}
             onAdd={() => setSheet({ kind: "schedule" })}
             onCancel={(item, title) =>
-              void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
+              void cancelSchedule(item, title)
             }
           />
         )}
@@ -693,6 +762,8 @@ export function App() {
           shop={shop}
           request={sheet.request}
           i={sheet.i}
+          pocket={status?.managers[sheet.i]?.balance}
+          onTopUp={() => setSheet({ kind: "manager", i: sheet.i })}
           busy={busy}
           onClose={() => setSheet(null)}
           onApprove={() => {
@@ -890,6 +961,7 @@ function Agenda(p: {
   items: ScheduleItem[] | null;
   paid: Activity[];
   setting?: Activity[];
+  cancelling?: string[];
   onAdd: () => void;
   onCancel: (item: ScheduleItem, title: string) => void;
 }) {
@@ -920,7 +992,11 @@ function Agenda(p: {
             </div>
             <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
               <div className="amt">{money(item.schedule.amount, lang)}</div>
-              <button className="linkbtn" disabled={p.busy} onClick={() => p.onCancel(item, nameOf(item.schedule.beneficiary))}>{t.agenda.cancel}</button>
+              {p.cancelling?.includes(seenKey(item)) ? (
+                <span className="linkbtn" aria-live="polite"><Icon name="loader" className="spin" small /> {t.agenda.cancelling}</span>
+              ) : (
+                <button className="linkbtn" disabled={p.busy || (p.cancelling?.length ?? 0) > 0} onClick={() => p.onCancel(item, nameOf(item.schedule.beneficiary))}>{t.agenda.cancel}</button>
+              )}
             </div>
           </div>
         ))}
@@ -931,6 +1007,8 @@ function Agenda(p: {
           <Movements t={t} lang={lang} list={p.paid} />
         </>
       )}
+      {/* Room under the last row, so the round button never covers its Cancel. */}
+      <div aria-hidden="true" style={{ height: 80 }} />
       <button className="fab" onClick={p.onAdd} disabled={p.busy} aria-label={t.agenda.add} title={t.agenda.add}><Icon name="plus" /></button>
     </>
   );
@@ -965,7 +1043,11 @@ function ScheduleSheet(p: {
   // The first payment at 09:00, local time, on the chosen day.
   const firstDue = new Date(`${date}T09:00:00`).getTime();
   const every = repeat === "weekly" ? 7 * DAY : 30 * DAY;
-  const ok = amount && isTestAddress(to) && Number.isFinite(firstDue) && total <= (status?.safe ?? 0n);
+  // Not before today (a past date would be "paid" at once, with a date in the past).
+  const past = date < localDay(new Date());
+  const timesOff = repeat !== "once" && times !== "" && String(count) !== times;
+  const over = total > (status?.safe ?? 0n);
+  const ok = amount && isTestAddress(to) && Number.isFinite(firstDue) && !past && !over;
   return (
     <SheetFrame title={t.agenda.add} onClose={p.onClose}>
       <RecipientPicker t={t} lang={lang} kaja={p.kaja} contacts={contacts} value={recipient} onChange={setRecipient} />
@@ -977,6 +1059,9 @@ function ScheduleSheet(p: {
       </div>
       <label className="field"><span className="k">{repeat === "once" ? t.agenda.when : t.agenda.first}</span><input type="date" lang={lang === "es" ? "es-AR" : "en"} value={date} min={localDay(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
       {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
+      {past && <p className="err" role="alert" style={{ margin: "4px 2px 8px" }}>{t.agenda.pastDate}</p>}
+      {timesOff && <p className="hint" style={{ margin: "4px 2px 8px" }}>{t.agenda.timesRange(count)}</p>}
+      {amount && over ? <p className="err" role="alert" style={{ margin: "4px 2px 8px" }}>{t.pay.overSafe(money(status?.safe ?? 0n, lang))}</p> : null}
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={notePlaceholder(t, contacts, to)} maxLength={120} /></label>
       {amount ? <p className="hint">{t.agenda.total(money(total, lang))}</p> : null}
       <button className="btn accent" disabled={p.busy || !ok} onClick={() => amount && recipient && p.onSchedule({ beneficiary: to, name: recipient.name, amount, firstDue, every, count, note: note.trim(), save: recipient.isNew && recipient.name.length > 0 })}>
@@ -1141,7 +1226,8 @@ function Preparing(p: {
     void run();
   }, [run]);
 
-  const soon = () => p.setToast(t.onboarding.soon);
+  // While it is prepared, "in a few seconds"; once preparing failed, what to do instead.
+  const soon = () => p.setToast(failed ? t.onboarding.retryFirst : t.onboarding.soon);
   const shown = Math.min(stage, total);
   return (
     <div className="app">
@@ -1348,19 +1434,24 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
         const incoming = amount > 0n;
         const link = a.link ? links?.find((l) => l.id === a.link) : undefined;
         const linkState = link ? { waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state] : null;
+        // Set aside for the schedule: money that leaves the safe but is not
+        // paid to anyone yet. Each installment, later, is paid out of it: it
+        // shows, but does not come out of the safe a second time.
+        const setAside = a.kind === "schedule";
+        const fromSetAside = a.kind === "installment";
         return (
           <div key={a.id} className="row money" onClick={link && onLink ? () => onLink(link) : onOpen ? () => onOpen(a) : undefined} style={(link && onLink) || onOpen ? { cursor: "pointer" } : undefined}>
             <div className={`ic${incoming ? " ok" : ""}`}>
-              <Icon name={working ? "loader" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
+              <Icon name={working ? "loader" : setAside || fromSetAside ? "calendar" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
             </div>
             <div className="meta">
-              <div className="t">{a.title}</div>
+              <div className="t">{setAside ? t.movements.setAside : a.title}</div>
               <div className="s">
-                {[a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[setAside ? a.title : fromSetAside ? t.movements.fromSetAside : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
-            <div className={`amt big-amt${incoming ? " in" : ""}`}>{money(amount, lang, { sign: true })}</div>
+            <div className={`amt big-amt${incoming ? " in" : ""}${fromSetAside ? " soft" : ""}`}>{fromSetAside ? money(-amount, lang) : money(amount, lang, { sign: true })}</div>
           </div>
         );
       })}
@@ -1407,7 +1498,7 @@ export function SheetFrame({ title, lede, onClose, children }: { title: string; 
       <div className="scrim" onClick={onClose} />
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="grabber" />
-        <h2>{title}<button className="close" onClick={onClose} aria-label="Cerrar"><Icon name="x" /></button></h2>
+        <h2>{title}<button className="close" onClick={onClose} aria-label={document.documentElement.lang === "en" ? "Close" : "Cerrar"}><Icon name="x" /></button></h2>
         {lede && <p className="lede">{lede}</p>}
         {children}
       </div>
@@ -1580,7 +1671,8 @@ function RecipientPicker(p: { t: T; lang: Lang; kaja: KajaApp; contacts: Contact
         <>
           <label className={`field${address && !isTestAddress(address) ? " bad" : ""}`}><span className="k">{t.pay.address}</span><input value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder={t.pay.addressPh} spellCheck={false} autoCapitalize="off" /></label>
           <label className="field"><span className="k">{t.contacts.newName}</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.pay.toPh} maxLength={40} /></label>
-          <button className="btn sm" disabled={!isTestAddress(address) || !name.trim()} onClick={() => pick(address)}>{t.done}</button>
+          {address && !isTestAddress(address) && <p className="err" role="alert" style={{ margin: "4px 2px 8px" }}>{address.startsWith("addr1") ? t.pay.mainnet : t.pay.payBad}</p>}
+          <button className="btn sm" disabled={!isTestAddress(address)} onClick={() => pick(address)}>{t.done}</button>
         </>
       )}
     </div>
@@ -1615,6 +1707,7 @@ function PaySheet(p: {
         <>
           <AmountInput lang={lang} value={text} onChange={setText} autoFocus />
           <p className="hint">{from < 0 ? t.pay.fromSafe : t.pay.fromPocket(shop.managers[from].name)} · {t.pay.left(money(available, lang))}</p>
+          {amount && amount > available ? <p className="err" role="alert" style={{ margin: "0 2px 8px", textAlign: "center" }}>{from < 0 ? t.pay.overSafe(money(available, lang)) : t.pay.overPocket(money(available, lang))}</p> : null}
           {shop.managers.length > 0 && (
             <div className="seg" style={{ justifyContent: "center" }}>
               <button className={`chipbtn${from < 0 ? " on" : ""}`} onClick={() => setFrom(-1)}>{t.pay.fromSafe}</button>
@@ -1667,6 +1760,7 @@ function AddManagerSheet(p: {
   onInvite: (m: { name: string; cap: bigint; supplier?: { name: string; address: string } }) => void;
   onAdd: (m: { name: string; managerAddress: string; cap: bigint; suppliers: string[]; supplierNames: { name: string; address: string }[] }) => void;
 }) {
+  const [inviting, setInviting] = useState(false);
   const { t, lang } = p;
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
@@ -1706,13 +1800,15 @@ function AddManagerSheet(p: {
       {!direct ? (
         <button
           className="btn accent"
-          disabled={p.busy || !inviteOk}
-          onClick={() =>
-            capUnits &&
-            p.onInvite({ name: name.trim(), cap: capUnits, supplier: supAddress ? { name: supName.trim() || `${supAddress.slice(0, 12)}…`, address: supAddress } : undefined })
-          }
+          disabled={p.busy || !inviteOk || inviting}
+          onClick={() => {
+            // One invitation per tap: a double tap must not make a second, unseen one.
+            if (!capUnits || inviting) return;
+            setInviting(true);
+            void Promise.resolve(p.onInvite({ name: name.trim(), cap: capUnits, supplier: supAddress ? { name: supName.trim() || `${supAddress.slice(0, 12)}…`, address: supAddress } : undefined })).finally(() => setInviting(false));
+          }}
         >
-          <Icon name="send" />{t.invite.send}
+          {inviting ? <Icon name="loader" className="spin" /> : <Icon name="send" />}{t.invite.send}
         </button>
       ) : (
       <button
@@ -1840,6 +1936,9 @@ function ApproveSheet(p: {
   shop: AppShop;
   request: PayRequest;
   i: number;
+  /** What the manager's pocket holds now, if known. */
+  pocket?: bigint;
+  onTopUp: () => void;
   busy: boolean;
   onClose: () => void;
   onApprove: () => void;
@@ -1870,7 +1969,15 @@ function ApproveSheet(p: {
         </label>
       )}
       <p className="legal" style={{ marginBottom: 14 }}>{t.approvals.from(name)}</p>
-      <button className="btn accent" disabled={p.busy || (!known && !checked)} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
+      {/* It is paid from the manager's pocket: when it holds less, say so first. */}
+      {p.pocket !== undefined && p.pocket < BigInt(request.amount) && (
+        <div className="card notice" role="alert">
+          <div className="ic warn"><Icon name="alert" /></div>
+          <div className="meta"><div className="t">{t.approvals.short(money(p.pocket, lang))}</div></div>
+          <button className="btn sm" style={{ width: "auto" }} onClick={p.onTopUp}>{t.approvals.topUp}</button>
+        </div>
+      )}
+      <button className="btn accent" disabled={p.busy || (!known && !checked) || (p.pocket !== undefined && p.pocket < BigInt(request.amount))} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
       <button className="btn ghost" style={{ marginTop: 8 }} disabled={p.busy} onClick={p.onReject}>{t.approvals.reject}</button>
     </SheetFrame>
   );

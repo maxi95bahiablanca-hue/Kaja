@@ -50,8 +50,10 @@ export function isTestAddress(address) {
  */
 export class Limits {
   /** `file`: where they are kept, so a restart does not reset them. */
-  constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100, topupsPerAddress = 3, topupEveryMs = 2 * 60_000, file = null } = {}) {
-    Object.assign(this, { everyMs, perIpPerDay, perDay, topupsPerAddress, topupEveryMs, file });
+  constructor({ everyMs = 10 * 60_000, ipEveryMs = 60_000, perIpPerDay = 5, perDay = 100, topupsPerAddress = 3, topupEveryMs = 2 * 60_000, file = null } = {}) {
+    // One connection is often several people (an office, a jury on one wifi):
+    // it waits only a minute between payments; one address waits `everyMs`.
+    Object.assign(this, { everyMs, ipEveryMs, perIpPerDay, perDay, topupsPerAddress, topupEveryMs, file });
     this.topups = new Map();
     // Payments under way: a second request for the same connection or address waits its turn.
     this.inFlight = new Set();
@@ -90,10 +92,10 @@ export class Limits {
   refusal(ip, address, now = Date.now()) {
     this.#rollDay(now);
     if (this.inFlight.has(`ip:${ip}`) || this.inFlight.has(`address:${address}`)) return "a payment for you is already under way: wait a moment";
-    const wait = (last) => (last !== undefined && now - last < this.everyMs ? Math.ceil((this.everyMs - (now - last)) / 60_000) : 0);
-    const byIp = wait(this.lastByIp.get(ip));
-    if (byIp) return `one request every ${this.everyMs / 60_000} minutes: try again in ${byIp} min`;
-    const byAddress = wait(this.lastByAddress.get(address));
+    const wait = (last, every) => (last !== undefined && now - last < every ? Math.ceil((every - (now - last)) / 60_000) : 0);
+    const byIp = wait(this.lastByIp.get(ip), this.ipEveryMs);
+    if (byIp) return `one request a minute from one connection: try again in ${byIp} min`;
+    const byAddress = wait(this.lastByAddress.get(address), this.everyMs);
     if (byAddress) return `this address was funded a moment ago: try again in ${byAddress} min`;
     if ((this.dayCount.get(ip) ?? 0) >= this.perIpPerDay) return "the daily limit for this connection was reached";
     if (this.total >= this.perDay) return "the faucet's daily limit was reached";

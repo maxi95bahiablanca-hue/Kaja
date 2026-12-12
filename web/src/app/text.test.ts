@@ -15,7 +15,7 @@ describe("money", () => {
     expect(parseMoney("1.234,5", "es")).toBe(1_234_500_000n);
     expect(parseMoney("1,234.5", "en")).toBe(1_234_500_000n);
     expect(parseMoney("100", "es")).toBe(100_000_000n);
-    expect(parseMoney("0,000001", "es")).toBe(1n);
+    expect(parseMoney("0,000001", "es")).toBeNull();
     expect(parseMoney("abc", "es")).toBeNull();
     expect(parseMoney("1,2345678", "es")).toBeNull();
     expect(parseMoney("", "en")).toBeNull();
@@ -30,6 +30,9 @@ describe("money", () => {
     expect(parseMoney("1,500", "en")).toBe(1_500_000_000n);
     expect(parseMoney("1.5", "en")).toBe(1_500_000n);
     expect(parseMoney("1,5", "en")).toBeNull();
+    expect(parseMoney("0,001", "es")).toBeNull();
+    expect(parseMoney("0.009", "en")).toBeNull();
+    expect(parseMoney("0,01", "es")).toBe(10_000n);
     expect(parseMoney("1,50", "en")).toBeNull();
     expect(parseMoney("1,2345", "en")).toBeNull();
     expect(parseMoney("12,345,678", "en")).toBe(12_345_678_000_000n);
