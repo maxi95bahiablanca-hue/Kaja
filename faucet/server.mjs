@@ -275,7 +275,7 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
     // Writes only from the site's own pages, as JSON (see sameSiteJson).
-    if (req.method === "POST" && parts[0] !== "chain" && !sameSiteJson(req.headers)) throw new BoardError(415, "send JSON from the site");
+    if (req.method === "POST" && parts[0] !== "chain" && !sameSiteJson(req.headers, ALLOW_ORIGIN)) throw new BoardError(415, "send JSON from the site");
     if (req.method === "GET" && route === "/health") return send(res, 200, await health(), origin);
 
     if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);

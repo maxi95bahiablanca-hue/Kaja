@@ -65,6 +65,11 @@ test("writes are JSON, and not from another site", () => {
   assert.equal(sameSiteJson({ "content-type": "text/plain", "sec-fetch-site": "same-origin" }), false);
   assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "cross-site" }), false);
   assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "same-site" }), false);
+  // The origin the service was told to allow (FAUCET_ALLOW_ORIGIN), and only it.
+  const dev = "http://localhost:5173";
+  assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "cross-site", origin: dev }, dev), true);
+  assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "cross-site", origin: "https://evil.example" }, dev), false);
+  assert.equal(sameSiteJson({ "content-type": "text/plain", "sec-fetch-site": "cross-site", origin: dev }, dev), false);
 });
 
 test("a top-up goes only to an address funded today, a few times, minutes apart", () => {

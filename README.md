@@ -186,9 +186,16 @@ your.site {
 ```
 
 The Content-Security-Policy is the one `vite preview` sends too
-([`web/vite.config.ts`](web/vite.config.ts)): scripts and connections only
+([`web/src/csp.ts`](web/src/csp.ts)): scripts and connections only
 from the site itself (and the WebAssembly the wallet code compiles), fonts
-from Google Fonts, no framing.
+from Google Fonts, no framing. A build that reads from elsewhere needs those
+origins added, as `cspFor` does for `vite preview`: with neither
+`VITE_CHAIN_URL` nor `VITE_KOIOS_URL` the app reads Koios directly
+(`connect-src` adds `https://preprod.koios.rest`); a `VITE_CHAIN_URL`,
+`VITE_KOIOS_URL` or `VITE_FAUCET_URL` on another origin adds that origin; and
+with `VITE_UTXOS_PROJECT_ID` the UTXOS sign-in adds `https://utxos.dev
+https://*.utxos.dev` to `script-src` and `connect-src`, and a `frame-src` with
+them.
 
 Build the web with `VITE_CHAIN_URL=/grifo/chain VITE_FAUCET_URL=/grifo`, and
 run the service with the provider key in its environment

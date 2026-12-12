@@ -150,11 +150,13 @@ export class Limits {
  * another site can send a "simple" POST without asking; it cannot send JSON
  * without the server allowing it, and browsers say where requests come from.
  */
-export function sameSiteJson(headers) {
+export function sameSiteJson(headers, allowOrigin = "") {
   const type = String(headers?.["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return false;
   const site = String(headers?.["sec-fetch-site"] ?? "");
-  return site === "" || site === "same-origin" || site === "none";
+  if (site === "" || site === "same-origin" || site === "none") return true;
+  // The one other origin the service was told to allow (FAUCET_ALLOW_ORIGIN: a dev server).
+  return allowOrigin !== "" && String(headers?.origin ?? "") === allowOrigin;
 }
 
 /**
