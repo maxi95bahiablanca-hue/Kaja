@@ -113,7 +113,7 @@ export function ManagerApp(p: {
             <div className="section-h"><h2>{t.manager.suppliers}</h2><span className="linkbtn">{view.manager.pocket.pocket.suppliers.length}</span></div>
             <div className="card">
               {view.manager.pocket.pocket.suppliers.map((a) => (
-                <div key={a} className="row"><div className="ic"><Icon name="store" small /></div><div className="meta"><div className="t">{nameOf(a)}</div><div className="s">{a.slice(0, 18)}…{a.slice(-6)}</div></div></div>
+                <div key={a} className="row"><div className="ic"><Icon name="store" small /></div><div className="meta"><div className="t">{nameOf(a)}</div></div></div>
               ))}
               {view.manager.pocket.pocket.suppliers.length === 0 && <p className="empty">{t.manager.noSuppliers}</p>}
             </div>
