@@ -171,6 +171,8 @@ export type AppStatus = {
   inPockets: bigint;
   paidUntil: number;
   loaded: bigint;
+  /** When the counting period ends (the subscription counts in fixed periods, not calendar months). */
+  periodEnd: number;
   lotSize: bigint;
   lotPrice: bigint;
   base: bigint;
@@ -178,6 +180,8 @@ export type AppStatus = {
   managers: ManagerStatus[];
   /** The safe was made by an earlier version of the scripts: this one cannot spend it. */
   outdated: boolean;
+  /** The safe is not on the chain (closed, or never made). */
+  missing: boolean;
 };
 
 export class KajaApp {
@@ -214,6 +218,17 @@ export class KajaApp {
 
   private input(wallet: TxWallet = this.wallet): ShopInput {
     return { provider: this.provider, network: NETWORK, wallet };
+  }
+
+  /** What the safe started with, once openShop made it (for the first row of the money list). */
+  openedWith = 0n;
+
+  /** Told when an operation also paid the subscription that was due (the app lists it). */
+  onCharge: (due: bigint) => void = () => {};
+
+  private charged(spend: { due?: bigint } | undefined, txHash: string): string {
+    if (spend?.due && spend.due > 0n) this.onCharge(spend.due);
+    return txHash;
   }
 
   /** Whether the chain shows a transaction (false when it does not yet, or cannot be asked). */
@@ -449,7 +464,8 @@ export class KajaApp {
     onStage(3);
     // The safe starts with the test dollars the wallet holds (up to 1,000).
     const usd = (await this.balances()).usd;
-    await this.build(draft.safe, step, usd > 1_000n * USD ? 1_000n * USD : usd);
+    this.openedWith = usd > 1_000n * USD ? 1_000n * USD : usd;
+    await this.build(draft.safe, step, this.openedWith);
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch {
@@ -540,8 +556,8 @@ export class KajaApp {
   async payFromSafe(shop: AppShop, to: string, amount: bigint, note: string, step: Step): Promise<string> {
     return this.exclusive(5_000_000n, async () => {
       const priceUtxo = await this.priceUtxo();
-      const { built } = await this.retry(async () => payFromSafe(this.input(), shop.safe, { to, amount, now: await this.tipTime(), priceUtxo, note }));
-      return this.send(built, step);
+      const { built, spend } = await this.retry(async () => payFromSafe(this.input(), shop.safe, { to, amount, now: await this.tipTime(), priceUtxo, note }));
+      return this.charged(spend, await this.send(built, step));
     });
   }
 
@@ -549,8 +565,8 @@ export class KajaApp {
   async topUp(shop: AppShop, i: number, amount: bigint, step: Step): Promise<string> {
     return this.exclusive(5_000_000n, async () => {
       const priceUtxo = await this.priceUtxo();
-      const { built } = await this.retry(async () => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: await this.tipTime(), priceUtxo }));
-      return this.send(built, step);
+      const { built, spend } = await this.retry(async () => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: await this.tipTime(), priceUtxo }));
+      return this.charged(spend, await this.send(built, step));
     });
   }
 
@@ -709,8 +725,8 @@ export class KajaApp {
   async sendByLink(shop: AppShop, linkHash: string, amount: bigint, note: string, step: Step): Promise<string> {
     return this.exclusive(10_000_000n, async () => {
       const priceUtxo = await this.priceUtxo();
-      const { built } = await this.retry(async () => sendByLink(this.input(), shop.safe, { linkHash, amount, now: await this.tipTime(), priceUtxo, note }));
-      return this.send(built, step);
+      const { built, spend } = await this.retry(async () => sendByLink(this.input(), shop.safe, { linkHash, amount, now: await this.tipTime(), priceUtxo, note }));
+      return this.charged(spend, await this.send(built, step));
     });
   }
 
@@ -753,8 +769,8 @@ export class KajaApp {
   ): Promise<string> {
     return this.exclusive(30_000_000n, async () => {
       const priceUtxo = await this.priceUtxo();
-      const { built } = await this.retry(async () => createSchedule(this.input(), shop.safe, { ...p, now: await this.tipTime(), priceUtxo }));
-      return this.send(built, step);
+      const { built, spend } = await this.retry(async () => createSchedule(this.input(), shop.safe, { ...p, now: await this.tipTime(), priceUtxo }));
+      return this.charged(spend, await this.send(built, step));
     });
   }
 
@@ -768,6 +784,8 @@ export class KajaApp {
   // ------------------------------------------------------------ reading
 
   async status(shop: AppShop): Promise<AppStatus> {
+    // The chain's clock, not the phone's: the day's limit renews at the chain's midnight.
+    const chainNow = await this.tipTime().catch(() => Date.now());
     const [safeUtxo, brake, priceUtxo, wallet] = await Promise.all([
       findWalletUtxo(this.provider, shop.safe, NETWORK),
       this.brakeSettings(shop).read().catch(() => null),
@@ -781,7 +799,7 @@ export class KajaApp {
           name: m.name,
           open: utxo !== undefined,
           balance: utxo ? sum([utxo], UNIT) : 0n,
-          left: utxo ? remainingToday(readCapState(utxo, m.pocket), m.pocket, Date.now()) : 0n,
+          left: utxo ? remainingToday(readCapState(utxo, m.pocket), m.pocket, chainNow) : 0n,
           cap: m.pocket.pocket.cap,
           suppliers: m.pocket.pocket.suppliers,
         };
@@ -798,12 +816,14 @@ export class KajaApp {
       inPockets: managers.reduce((t, m) => t + m.balance, 0n),
       paidUntil: sub?.paidUntil ?? 0,
       loaded: sub && sub.periodEnd === period ? sub.loaded : 0n,
+      periodEnd: period,
       lotSize: prices.lotSize,
       lotPrice: prices.lotPrice,
       base: prices.base,
       brake: brakeState(brake, Date.now()),
       managers,
       outdated: safeUtxo ? rulesOutdated(shop.safe, safeUtxo) : false,
+      missing: !safeUtxo,
     };
   }
 
@@ -816,5 +836,10 @@ export class KajaApp {
 
   safeAddress(shop: AppShop): string {
     return walletAddress(shop.safe, NETWORK);
+  }
+
+  /** A pocket's address, to see on the explorer everything paid from it. */
+  pocketAddress(shop: AppShop, i: number): string {
+    return walletAddress(shop.managers[i]!.pocket, NETWORK);
   }
 }

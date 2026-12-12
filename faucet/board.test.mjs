@@ -30,6 +30,9 @@ test("an invitation goes from open to accepted to ready, each side with its own 
   assert.throws(() => board.setPocket(id, ownerToken, "not json"));
   assert.equal(board.setPocket(id, ownerToken, '{"pocket":1}').status, "ready");
   assert.equal(board.getInvite(id, fresh).plan, '{"pocket":1}');
+  // Given again when it changes (new suppliers): the manager reads the new plan.
+  assert.equal(board.setPocket(id, ownerToken, '{"pocket":2}').status, "ready");
+  assert.equal(board.getInvite(id, fresh).plan, '{"pocket":2}');
 });
 
 test("a manager asks, only the owner answers, once", () => {

@@ -1,13 +1,13 @@
 // The manager's app: opened from the owner's invitation link. "Available
 // today", Pay (to an approved supplier, within the day's budget), and a
 // request to the owner for anything else.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from "./App";
 import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
-import { type Activity, type AppShop, loadManagerView, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
+import { type Activity, type AppShop, loadManagerView, loadShop, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
 import { type Lang, money, parseMoney, splitMoney, TEXT, when } from "./text";
 
 type T = (typeof TEXT)["es"];
@@ -15,6 +15,7 @@ type T = (typeof TEXT)["es"];
 export function ManagerApp(p: {
   t: T;
   lang: Lang;
+  setLang: (l: Lang) => void;
   kaja: KajaApp;
   join: { id: string; token: string };
   activity: Activity[];
@@ -34,6 +35,13 @@ export function ManagerApp(p: {
   const [tok, setTok] = useState(join.token);
   const [needAccept, setNeedAccept] = useState(false);
   const [accepting, setAccepting] = useState(false);
+  const lastBalance = useRef<bigint | null>(null);
+  const paidRecently = useRef(false);
+  const [toppedUp, setToppedUp] = useState<Activity[]>([]);
+  // The invitation no longer works (cancelled, expired, taken by another phone): said once, and no more polling.
+  const [gone, setGone] = useState(false);
+  // Opened in the owner's own browser: this wallet is the owner's, and must not take the manager's side.
+  const isOwner = loadShop(kaja.keyHash) !== null;
   useEffect(() => {
     void pairingCode(join.id, kaja.address).then(setCode);
   }, [join.id, kaja.address]);
@@ -44,9 +52,14 @@ export function ManagerApp(p: {
 
   // Accept the invitation with this wallet's address, then wait for the pocket.
   const sync = useCallback(async () => {
+    if (gone) return;
     try {
       const invite = await getInvite(join.id, tok);
       setShopName(invite.shop);
+      if (invite.status === "cancelled" || (invite.status === "open" && Date.now() - invite.createdAt > 24 * 3_600_000)) {
+        setGone(true);
+        return;
+      }
       // Accepting is the manager's choice, with a tap (accept()).
       if (invite.status === "open") {
         setNeedAccept(true);
@@ -59,12 +72,18 @@ export function ManagerApp(p: {
       }
       setRequests(await listRequests(join.id, tok));
     } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 403 || status === 404 || status === 410) {
+        setGone(true);
+        return;
+      }
       p.onError(error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [join.id, tok, kaja.address]);
+  }, [join.id, tok, kaja.address, gone]);
 
   const accept = async () => {
+    if (isOwner) return;
     setAccepting(true);
     try {
       const invite = await acceptInvite(join.id, tok, kaja.address, shopName);
@@ -83,7 +102,14 @@ export function ManagerApp(p: {
   const refresh = useCallback(async () => {
     if (!shop) return;
     try {
-      setStatus(await kaja.status(shop));
+      const next = await kaja.status(shop);
+      // Money the owner put into the pocket: a row in this manager's activity.
+      const before = lastBalance.current;
+      const now = next.managers[0]?.balance;
+      if (before !== null && now !== undefined && now > before && !paidRecently.current) setToppedUp((list) => [{ id: `in-${Date.now()}`, at: Date.now(), kind: "topup" as const, title: t.manager.fromOwner, amount: (now - before).toString(), status: "done" as const }, ...list]);
+      if (now !== undefined) lastBalance.current = now;
+      paidRecently.current = false;
+      setStatus(next);
     } catch {
       // Next time.
     }
@@ -110,11 +136,22 @@ export function ManagerApp(p: {
     <div className="app">
       <header className="top">
         <div className="brand"><div className="logo"><i /></div><span className="name">{shopName || "Kaja"}</span></div>
+        <button className="linkbtn" style={{ marginLeft: "auto", marginRight: 10 }} onClick={() => p.setLang(lang === "es" ? "en" : "es")} aria-label={t.more.lang}>{lang === "es" ? "EN" : "ES"}</button>
         <button className="avatar" onClick={p.onSignOut} aria-label={t.more.signOut} title={t.more.signOut}><Icon name="logout" small /></button>
       </header>
       <div className="testnet"><span className="dot" />{t.testnet}</div>
       <main className="content" style={{ paddingBottom: 32 }}>
-        {!view && needAccept ? (
+        {gone && !view ? (
+          <div className="card" style={{ padding: 20, marginTop: 24 }}>
+            <h1 className="page-title" style={{ fontSize: 22, margin: "4px 0 8px" }}>{t.manager.goneTitle}</h1>
+            <p className="lede" style={{ fontSize: 14.5 }}>{t.manager.goneText}</p>
+          </div>
+        ) : !view && needAccept && isOwner ? (
+          <div className="card" style={{ padding: 20, marginTop: 24 }}>
+            <h1 className="page-title" style={{ fontSize: 22, margin: "4px 0 8px" }}>{t.manager.ownerTitle}</h1>
+            <p className="lede" style={{ fontSize: 14.5 }}>{t.manager.ownerText}</p>
+          </div>
+        ) : !view && needAccept ? (
           <div className="card" style={{ padding: 20, marginTop: 24 }}>
             <h1 className="page-title" style={{ fontSize: 22, margin: "4px 0 8px" }}>{t.manager.acceptTitle(shopName)}</h1>
             <p className="lede" style={{ fontSize: 14.5 }}>{t.manager.acceptText}</p>
@@ -137,8 +174,9 @@ export function ManagerApp(p: {
               {mine && <div className="sub">{t.manager.ofPerDay(money(mine.cap, lang))} · {t.manager.inPocket(money(mine.balance, lang))}</div>}
               {mine && <div className="meter" style={{ marginTop: 14 }}><span style={{ transform: `scaleX(${Number(canPay) / Number(mine.cap || 1n)})` }} /></div>}
             </section>
-            {status?.brake === "on" && <p className="err" style={{ margin: "14px 4px 0" }}>{t.manager.braked}</p>}
-            <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={p.busy || !mine?.open || status?.brake === "on"} onClick={() => setPaying(true)}><Icon name="send" />{t.pay.title}</button>
+            {(status?.brake === "on" || status?.brake === "releasing") && <p className="err" style={{ margin: "14px 4px 0" }}>{t.manager.braked}</p>}
+            {mine && !mine.open && <p className="err" style={{ margin: "14px 4px 0" }}>{t.manager.pocketClosed}</p>}
+            <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={p.busy || !mine?.open || status?.brake === "on" || status?.brake === "releasing"} onClick={() => setPaying(true)}><Icon name="send" />{t.pay.title}</button>
 
             <div className="section-h"><h2>{t.manager.suppliers}</h2><span className="linkbtn">{view.manager.pocket.pocket.suppliers.length}</span></div>
             <div className="card">
@@ -148,11 +186,12 @@ export function ManagerApp(p: {
               {view.manager.pocket.pocket.suppliers.length === 0 && <p className="empty">{t.manager.noSuppliers}</p>}
             </div>
 
-            {requests.length > 0 && (
+            {/* Asked for: what this manager paid directly is in their activity, not here again. */}
+            {requests.some((r) => r.status !== "paid") && (
               <>
                 <div className="section-h"><h2>{t.manager.requests}</h2></div>
                 <div className="card">
-                  {requests.slice(0, 5).map((r) => (
+                  {requests.filter((r) => r.status !== "paid").slice(0, 5).map((r) => (
                     <div key={r.id} className="row">
                       <div className={`ic${r.status === "pending" ? " warn" : r.status === "approved" || r.status === "paid" ? " ok" : ""}`}><Icon name={r.status === "pending" ? "clock" : r.status === "approved" || r.status === "paid" ? "check" : "x"} /></div>
                       <div className="meta"><div className="t">{r.toName || nameOf(r.to)}</div><div className="s">{t.manager.requestState[r.status]} · {when(r.createdAt, lang)}{r.note ? ` · «${r.note}»` : ""}</div></div>
@@ -170,6 +209,7 @@ export function ManagerApp(p: {
               lang={lang}
               list={[
                 ...p.activity,
+                ...toppedUp,
                 ...requests
                   .filter((r) => r.status === "approved" && r.tx)
                   .map((r) => ({ id: `ok-${r.id}`, at: r.createdAt, kind: "request" as const, title: nameOf(r.to), amount: `-${r.amount}`, note: t.manager.approvedByOwner, status: "done" as const, tx: r.tx })),
@@ -195,7 +235,15 @@ export function ManagerApp(p: {
               .track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note, to: x.to }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step))
               .then((tx) => {
                 // The owner's list shows it too, with its name and note.
-                if (tx) void reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).catch(() => {});
+                // Tried a few times; if the board never takes it, said (the payment itself went out).
+                if (tx)
+                  void (async () => {
+                    for (let n = 0; n < 4; n++) {
+                      if (await reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).then(() => true, () => false)) return;
+                      await new Promise((r) => setTimeout(r, 3_000 * (n + 1)));
+                    }
+                    p.onError(new Error(t.manager.notReported));
+                  })();
                 void refresh();
               });
           }}
@@ -251,8 +299,13 @@ function ManagerPaySheet(p: {
       <AmountInput lang={lang} value={text} onChange={setText} />
       <p className="hint">{t.manager.leftToday(money(p.left < p.balance ? p.left : p.balance, lang))}</p>
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
-      {valid && !direct && <p className="hint" style={{ color: "var(--stop)" }}>{!listed ? t.manager.needsApprovalOther : t.manager.needsApprovalCap}</p>}
-      {direct || !valid ? (
+      {/* More than the pocket holds: neither paying nor asking can do it; the owner has to top it up first. */}
+      {valid && amount! > p.balance ? (
+        <p className="err" role="alert" style={{ margin: "6px 2px" }}>{t.errors.pocketHolds(money(p.balance, lang))}</p>
+      ) : valid && !direct ? (
+        <p className="hint" style={{ color: "var(--stop)" }}>{!listed ? t.manager.needsApprovalOther : t.manager.needsApprovalCap}</p>
+      ) : null}
+      {valid && amount! > p.balance ? null : direct || !valid ? (
         <button className="btn accent" disabled={p.busy || !valid} onClick={() => amount && p.onPay({ to, name, amount, note })}>{t.pay.button(amount ? money(amount, lang) : "")}</button>
       ) : (
         <button className="btn accent" disabled={p.busy} onClick={() => amount && p.onAsk({ to, name, amount, note })}><Icon name="send" />{t.manager.ask}</button>

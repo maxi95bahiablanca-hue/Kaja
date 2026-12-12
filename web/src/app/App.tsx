@@ -16,6 +16,7 @@ import {
   type Activity,
   type ActivityKind,
   type AppShop,
+  type ManagerEntry,
   loadActivity,
   loadJoin,
   loadSession,
@@ -256,6 +257,14 @@ export function App() {
       if (/Nothing waits at this link/.test(text)) return t.link.gone;
       if (/ERR_NETWORK|Network Error|Failed to fetch/i.test(text)) return t.errors.network;
       if (/insufficient|not enough|are missing|no ADA-only UTxO/i.test(text)) return t.errors.funds;
+      // The pocket's own refusals, said plainly.
+      const cap = /Over today's cap: (\d+) left/.exec(text);
+      if (cap) return t.errors.overCap(money(BigInt(cap[1]!), lang));
+      const holds = /The pocket holds (\d+)/.exec(text);
+      if (holds) return t.errors.pocketHolds(money(BigInt(holds[1]!), lang));
+      if (/is not one of the pocket's suppliers/.test(text)) return t.errors.notSupplier;
+      if (/subscription lapsed/.test(text)) return t.errors.lapsed;
+      if (/No wallet UTxO|could not be read from the chain|safe or the brake could not be read/i.test(text)) return t.errors.safeMissing;
       const cause = (error as { cause?: unknown })?.cause;
       console.warn("kaja: error", text.slice(0, 400), cause ? `| cause: ${String((cause as Error)?.message ?? cause).slice(0, 600)}` : "");
       return t.errors.generic;
@@ -273,6 +282,13 @@ export function App() {
         const k = how.kind === "browser" ? await KajaApp.connectBrowser() : await KajaApp.connectWallet(how.cip30);
         // A wallet made in this browser tops itself up when an operation needs test ADA.
         k.faucetUrl = FAUCET_URL;
+        // The subscription an operation paid on the way: its own row, so the safe's money adds up.
+        k.onCharge = (due) =>
+          setActivity((list) => {
+            const next: Activity[] = [{ id: `sub-${Date.now()}`, at: Date.now(), kind: "subscription", title: TEXT[initialLang()].more.subscription, amount: (-due).toString(), status: "done" }, ...list];
+            saveActivity(k.keyHash, next);
+            return next;
+          });
         saveSession(how.kind === "browser" ? { kind: "browser" } : { kind: "wallet", wallet: how.wallet });
         // Rows left working by a closed page: with a transaction, it is
         // checked on the chain (done when it shows, failed when it never
@@ -293,7 +309,9 @@ export function App() {
             for (let n = 0, open = [...unsure]; n < 30 && open.length > 0; n++) {
               for (const a of [...open]) {
                 if (await k.txSeen(a.tx!)) {
-                  settle(a.id, { status: "done" });
+                  // An operation of several transactions may have stopped after this one: said so.
+                  const several = ["load", "unschedule", "manager", "open", "brake", "request"].includes(a.kind);
+                  settle(a.id, several ? { status: "done", error: TEXT[initialLang()].errors.lastStepUnsure } : { status: "done" });
                   open = open.filter((x) => x.id !== a.id);
                 }
               }
@@ -344,8 +362,26 @@ export function App() {
   // ------------------------------------------------------------ status
 
   /** The shared board: invitations answered, and managers' requests. */
+  /** The pocket's public plan, on the board for its manager: only their pocket's suppliers, by name and address. */
+  const publishPlan = async (s: AppShop, m: ManagerEntry) => {
+    if (!m.invite) return;
+    const suppliers = m.pocket.pocket.suppliers;
+    const theirs = (s.contacts ?? []).filter((c) => suppliers.includes(c.address)).map((c) => ({ name: c.name, address: c.address }));
+    await givePocket(m.invite.id, m.invite.ownerToken, managerViewToJson({ version: 1, shopName: s.name, safe: s.safe, pause: s.pause, manager: m, contacts: theirs }));
+  };
+
+  // The last status read, for polls that should not restart whenever it changes.
+  const statusRef = useRef<AppStatus | null>(null);
+  statusRef.current = status;
+
   const pollBoard = useCallback(async () => {
     if (!hasBoard || !shop) return;
+    // A pocket given but whose plan never reached the board (the page closed, the board failed): given again.
+    for (const m of shop.managers) {
+      if (!m.invite || m.invite.robot) continue;
+      const got = await getInvite(m.invite.id, m.invite.ownerToken).catch(() => null);
+      if (got?.status === "accepted") void publishPlan(shop, m).catch(() => {});
+    }
     const states: Record<string, { status: string; address?: string; robotCode?: string }> = {};
     for (const inv of shop.invites ?? []) {
       const got = await getInvite(inv.id, inv.ownerToken).catch(() => null);
@@ -357,13 +393,18 @@ export function App() {
       if (robot?.code) states[inv.id] = { ...states[inv.id]!, robotCode: robot.code };
     }
     setInviteState(states);
+    // An invitation nobody accepted in its day no longer works: it leaves the panel.
+    const stale = (shop.invites ?? []).filter((inv) => states[inv.id]?.status === "open" && Date.now() - inv.createdAt > 24 * 3_600_000);
+    if (stale.length > 0) updateShop((s) => ({ ...s, invites: (s.invites ?? []).filter((x) => !stale.some((y) => y.id === x.id)) }));
     const pending: { request: PayRequest; i: number }[] = [];
     const paid: Activity[] = [];
     for (const [i, m] of shop.managers.entries()) {
       if (!m.invite) continue;
       const list = await listRequests(m.invite.id, m.invite.ownerToken).catch(() => []);
+      // A closed pocket's requests can no longer be paid: not shown as waiting.
+      const closed = statusRef.current?.managers[i]?.open === false;
       for (const r of list) {
-        if (r.status === "pending") pending.push({ request: r, i });
+        if (r.status === "pending" && !closed) pending.push({ request: r, i });
         // What a manager paid within the rules: a row of the money list.
         // Named from the owner's contacts, never by the manager; and said to be the manager's report.
         if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: contactName(shop.contacts, r.to) ?? shortAddress(r.to), amount: `-${r.amount}`, note: [t.approvals.reported, r.note].filter(Boolean).join(" · "), who: m.name, to: r.to, status: "done", tx: r.tx });
@@ -389,16 +430,21 @@ export function App() {
     const now = await kaja.schedules().catch(() => null);
     if (!now) return;
     const before = loadSeen(kaja.keyHash);
-    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule").map((a) => a.note ?? ""));
+    // Only cancellations that went through: a failed one leaves the schedule there.
+    const cancelled = new Set(activity.filter((a) => a.kind === "unschedule" && a.status === "done").map((a) => a.note ?? ""));
     const paid: Activity[] = [];
     for (const old of before) {
       const same = (x: ScheduleItem) => x.schedule.beneficiary === old.beneficiary && String(x.schedule.amount) === old.amount && x.schedule.every === old.every;
       const next = now.find((x) => same(x) && x.schedule.due >= old.due + old.every);
       const still = now.find((x) => same(x) && x.schedule.due === old.due);
       if (still || cancelled.has(old.key)) continue;
-      if (next || old.remaining === 1) {
+      // The last one gone before its date was cancelled (maybe from another device), not paid.
+      if (next || (old.remaining === 1 && old.due <= Date.now())) {
         const name = (shop.contacts ?? []).find((c) => c.address === old.beneficiary)?.name ?? `${old.beneficiary.slice(0, 14)}…`;
-        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, to: old.beneficiary, status: "done", ...(next ? { tx: next.utxo.input.txHash } : {}) });
+        // Every installment paid since it was last seen (several, if the app was closed meanwhile).
+        const count = Math.max(1, old.remaining - (next ? next.schedule.remaining : 0));
+        for (let n = 0; n < count; n++)
+          paid.push({ id: `inst-${old.key}-${n}`, at: old.due + n * old.every, kind: "installment", title: name, amount: `-${old.amount}`, to: old.beneficiary, status: "done", ...(next && n === count - 1 ? { tx: next.utxo.input.txHash } : {}) });
       }
     }
     if (paid.length > 0)
@@ -415,6 +461,14 @@ export function App() {
   /** Links still waiting: once nothing waits at one, it was received (or taken back here). */
   const pollLinks = useCallback(async () => {
     if (!kaja || !shop) return;
+    // A link left "sending" by a closed page: waiting if its money is there, else forgotten after a while.
+    const sending = (shop.links ?? []).filter((l) => l.state === "sending" && Date.now() - l.at > 60_000);
+    for (const l of sending) {
+      const there = await kaja.linkWaiting(l.id).catch(() => undefined);
+      if (there === undefined) continue;
+      if (there !== null) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).map((x) => (x.id === l.id ? { ...x, state: "waiting" } : x)) }));
+      else if (Date.now() - l.at > 10 * 60_000) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
+    }
     const waiting = (shop.links ?? []).filter((l) => l.state === "waiting" && Date.now() - l.at > 60_000);
     if (waiting.length === 0) return;
     const gone = new Set<string>();
@@ -572,7 +626,7 @@ export function App() {
   if (join)
     return (
       <>
-        <ManagerApp t={t} lang={lang} kaja={kaja} join={join} activity={activity} busy={busy} track={track} onError={(e) => setToast(explain(e))} onSignOut={signOut} />
+        <ManagerApp t={t} lang={lang} setLang={setLang} kaja={kaja} join={join} activity={activity} busy={busy} track={track} onError={(e) => setToast(explain(e))} onSignOut={signOut} />
         {toast && <Toast text={toast} onClose={() => setToast(null)} />}
       </>
     );
@@ -585,7 +639,16 @@ export function App() {
         kaja={kaja}
         track={track}
         activity={activity}
-        onOpened={(s) => setShop(s)}
+        onOpened={(s) => {
+          setShop(s);
+          // What the safe started with: the first row of the money list, so it adds up from the start.
+          if (kaja.openedWith > 0n)
+            setActivity((list) => {
+              const next: Activity[] = [{ id: `first-${Date.now()}`, at: Date.now(), kind: "load", title: t.onboarding.firstLoad, amount: kaja.openedWith.toString(), status: "done" }, ...list];
+              saveActivity(kaja.keyHash, next);
+              return next;
+            });
+        }}
         toast={toast}
         setToast={setToast}
         onSignOut={signOut}
@@ -838,6 +901,7 @@ export function App() {
           lang={lang}
           shop={shop}
           i={sheet.i}
+          pocketUrl={`${EXPLORER}/address/${kaja.pocketAddress(shop, sheet.i)}`}
           status={status?.managers[sheet.i]}
           busy={busy}
           onClose={() => setSheet(null)}
@@ -851,11 +915,17 @@ export function App() {
             setSheet(null);
             void track({ kind: "suppliers", title: shop.managers[i].name, who: t.you }, async (step) => {
               const entry = await kaja.setSuppliers(shop, i, list, step);
-              updateShop((s) => ({
-                ...s,
-                managers: s.managers.map((m, j) => (j === i ? entry : m)),
-                contacts: [...(s.contacts ?? []), ...names.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))],
-              }));
+              let next = shop;
+              updateShop((s) => {
+                next = {
+                  ...s,
+                  managers: s.managers.map((m, j) => (j === i ? entry : m)),
+                  contacts: [...(s.contacts ?? []), ...names.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))],
+                };
+                return next;
+              });
+              // The manager's screen gets the new list too.
+              await publishPlan(next, entry).catch(() => {});
             });
           }}
           onClosePocket={() => {
@@ -908,9 +978,11 @@ export function App() {
           void (async () => {
             const { key, linkHash } = await kaja.newLink();
             const link: SentLink = { id: linkHash, key, name: x.name, note: x.note, amount: x.amount.toString(), at: Date.now(), state: "waiting" };
+            // Kept with its key before the money goes: a page closed meanwhile can still share it or take it back.
+            updateShop((shop) => ({ ...shop, links: [{ ...link, state: "sending" }, ...(shop.links ?? [])] }));
             const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
+            updateShop((shop) => ({ ...shop, links: tx ? (shop.links ?? []).map((l) => (l.id === linkHash ? link : l)) : (shop.links ?? []).filter((l) => l.id !== linkHash) }));
             if (!tx) return;
-            updateShop((shop) => ({ ...shop, links: [link, ...(shop.links ?? [])] }));
             setSheet({ kind: "linkReady", link });
           })();
         }} />
@@ -1056,7 +1128,8 @@ function ScheduleSheet(p: {
   const count = repeat === "once" ? 1 : Math.max(1, Math.min(60, Number(times) || 1));
   const total = amount ? amount * BigInt(count) : 0n;
   // The first payment at 09:00, local time, on the chosen day.
-  const firstDue = new Date(`${date}T09:00:00`).getTime();
+  // 09:00 in Argentina (the business's time), whatever the phone's clock says.
+  const firstDue = new Date(`${date}T09:00:00-03:00`).getTime();
   const every = repeat === "weekly" ? 7 * DAY : 30 * DAY;
   // Not before today (a past date would be "paid" at once, with a date in the past).
   const past = date < localDay(new Date());
@@ -1332,6 +1405,19 @@ function Home(p: {
           <button className="btn accent sm" style={{ width: "auto" }} disabled={p.busy} onClick={p.onNewSafe}>{t.home.outdatedButton}</button>
         </div>
       )}
+      {status?.missing && !status.outdated && (
+        <div className="card notice" role="alert" style={{ marginTop: 14 }}>
+          <div className="ic warn"><Icon name="alert" /></div>
+          <div className="meta"><div className="t">{t.errors.safeMissing}</div></div>
+        </div>
+      )}
+      {/* Before the managers are stopped by a lapsed subscription: said three days ahead. */}
+      {status && !status.missing && status.paidUntil > 0 && status.paidUntil - Date.now() < 3 * 86_400_000 && (
+        <button className="card notice" onClick={() => p.onTab("more")} style={{ marginTop: 14, textAlign: "left" }}>
+          <div className="ic warn"><Icon name="alert" /></div>
+          <div className="meta"><div className="t">{status.paidUntil < Date.now() ? t.home.subLapsed : t.home.subSoon(day(status.paidUntil, lang))}</div></div>
+        </button>
+      )}
       <section className="balance" aria-live="polite">
         <div className="label">{t.home.balance}</div>
         <div className="big">{status ? <>{whole}<small>{dec} USD</small></> : <span className="skeleton" />}</div>
@@ -1406,14 +1492,15 @@ function Home(p: {
               ) : (
                 <>
                   <div className="left">{s ? money(s.left < s.balance ? s.left : s.balance, lang) : "—"}</div>
-                  <div className="of">{p.brakeState === "on" ? t.home.braked : s && s.balance === 0n ? t.home.noMoney : t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
-                  <div className="meter"><span style={{ transform: `scaleX(${s ? Number(s.left) / Number(s.cap || 1n) : 0})` }} /></div>
+                  <div className="of">{p.brakeState === "on" || p.brakeState === "releasing" ? t.home.braked : s && s.balance === 0n ? t.home.noMoney : t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
+                  <div className="meter"><span style={{ transform: `scaleX(${s ? Number(s.left < s.balance ? s.left : s.balance) / Number(s.cap || 1n) : 0})` }} /></div>
                 </>
               )}
             </button>
           );
         })}
-        {p.shop.managers.length < 4 && (
+        {/* Up to four pockets at work: a closed one does not count. */}
+        {p.shop.managers.filter((_, i) => status?.managers[i]?.open !== false).length < 4 && (
           <button className="card mgr add" onClick={() => p.onSheet({ kind: "addManager" })}><Icon name="plus" />{t.home.addManager}</button>
         )}
       </div>
@@ -1434,7 +1521,7 @@ function Home(p: {
 }
 
 /** What moves money: everything else is account activity. */
-const MONEY: ActivityKind[] = ["load", "pay", "topup", "request", "schedule", "unschedule", "installment", "link", "linkback"];
+const MONEY: ActivityKind[] = ["load", "pay", "topup", "request", "schedule", "unschedule", "installment", "link", "linkback", "subscription"];
 export const moneyOnly = (list: Activity[]) => list.filter((a) => MONEY.includes(a.kind) && a.amount && a.status !== "failed");
 
 /** Money in and out: one row per operation, the amount large, signed and colored. */
@@ -1448,21 +1535,23 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
         const amount = BigInt(a.amount!);
         const incoming = amount > 0n;
         const link = a.link ? links?.find((l) => l.id === a.link) : undefined;
-        const linkState = link ? { waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state] : null;
+        const linkState = link ? { sending: t.movements.inProgress, waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state] : null;
         // Set aside for the schedule: money that leaves the safe but is not
         // paid to anyone yet. Each installment, later, is paid out of it: it
         // shows, but does not come out of the safe a second time.
         const setAside = a.kind === "schedule";
-        const fromSetAside = a.kind === "installment";
+        // Not money leaving the business: from the safe into a pocket, or out
+        // of what was set aside. Shown, without a sign, and not counted twice.
+        const fromSetAside = a.kind === "installment" || a.kind === "topup";
         return (
           <div key={a.id} className="row money" onClick={link && onLink ? () => onLink(link) : onOpen ? () => onOpen(a) : undefined} style={(link && onLink) || onOpen ? { cursor: "pointer" } : undefined}>
             <div className={`ic${incoming ? " ok" : ""}`}>
-              <Icon name={working ? "loader" : setAside || fromSetAside ? "calendar" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
+              <Icon name={working ? "loader" : a.kind === "topup" ? "users" : setAside || fromSetAside ? "calendar" : incoming ? "down" : "up"} className={working ? "spin" : undefined} />
             </div>
             <div className="meta">
               <div className="t">{setAside ? t.movements.setAside : a.title}</div>
               <div className="s">
-                {[setAside ? a.title : fromSetAside ? t.movements.fromSetAside : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
@@ -1489,7 +1578,7 @@ export function AccountActivity({ t, lang, list }: { t: T; lang: Lang; list: Act
               <div className="s">
                 {when(a.at, lang)}
                 {working && ` · ${t.status[a.status]}`}
-                {a.status === "failed" && ` · ${a.error ?? t.status.failed}`}
+                {a.status === "failed" ? ` · ${a.error ?? t.status.failed}` : a.error ? ` · ${a.error}` : ""}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
@@ -1865,6 +1954,8 @@ function ManagerSheet(p: {
   onMove: (amount: bigint) => void;
   onSuppliers: (list: string[], names: { name: string; address: string }[]) => void;
   onClosePocket: () => void;
+  /** Everything paid from the pocket, on the explorer (a manager added by address reports nothing to the board). */
+  pocketUrl?: string;
 }) {
   const { t, lang, shop, i, status } = p;
   const m = shop.managers[i];
@@ -1878,7 +1969,9 @@ function ManagerSheet(p: {
   return (
     <SheetFrame title={m.name} onClose={p.onClose}>
       <div className="kv"><span>{t.team.balance}</span><b>{status ? money(status.balance, lang) : "—"}</b></div>
-      <div className="kv"><span>{t.home.leftToday(money(m.pocket.pocket.cap, lang))}</span><b>{status ? money(status.left, lang) : "—"}</b></div>
+      <div className="kv"><span>{t.home.leftToday(money(m.pocket.pocket.cap, lang))}</span><b>{status ? money(status.left < status.balance ? status.left : status.balance, lang) : "—"}</b></div>
+      {!open && <p className="hint">{t.team.closedText}</p>}
+      {p.pocketUrl && <a className="linkbtn" href={p.pocketUrl} target="_blank" rel="noreferrer" style={{ display: "block", margin: "8px 2px" }}>{t.team.seePayments}</a>}
       {open && (
         <>
           <p className="label" style={{ margin: "16px 2px 0" }}>{t.team.move}</p>
@@ -2046,7 +2139,7 @@ function More(p: {
         </div>
         {status && (
           <>
-            <div className="kv" style={{ marginTop: 10 }}><span>{t.more.loaded(money(status.loaded, lang))}</span></div>
+            <div className="kv" style={{ marginTop: 10 }}><span>{t.more.loaded(money(status.loaded, lang), day(status.periodEnd, lang))}</span></div>
             <div className="kv"><span>{t.more.nextLot(money(nextLot, lang))}</span></div>
           </>
         )}
@@ -2129,7 +2222,7 @@ function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shop
   const { t, lang, link } = p;
   const text = t.link.message(p.shopName, money(BigInt(link.amount), lang), link.note, p.url);
   const canShare = typeof navigator.share === "function";
-  const state = { waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state];
+  const state = { sending: t.movements.inProgress, waiting: t.link.waiting, received: t.link.received, back: t.link.back }[link.state];
   return (
     <SheetFrame title={link.state === "waiting" ? t.link.readyTitle : t.kinds.link} onClose={p.onClose}>
       <div className="card" style={{ padding: 18, textAlign: "center" }}>

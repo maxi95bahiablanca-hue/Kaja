@@ -158,7 +158,8 @@ export class Board {
   setPocket(inviteId, tokenValue, plan) {
     const { invite, side } = this.#invite(inviteId, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner gives the pocket");
-    if (invite.status !== "accepted") throw new BoardError(409, "the invitation was not accepted");
+    // Given once accepted, and given again when it changes (new suppliers).
+    if (invite.status !== "accepted" && invite.status !== "ready") throw new BoardError(409, "the invitation was not accepted");
     if (typeof plan !== "string" || plan.length > MAX_PLAN) throw new BoardError(400, "the plan is missing or too large");
     JSON.parse(plan);
     this.#write();

@@ -27,7 +27,7 @@ import {
 import { addressToData, slotStart } from "@contracts-library/meshjs";
 
 import { bundledBlueprint, findValidator, LANGUAGE_VERSION } from "../contract.js";
-import { findWalletUtxo, noteText, planSafeSpend, safeSpendParts } from "./pocket.js";
+import { findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts } from "./pocket.js";
 import { inlineDatumOnly, withReferenceScripts, findReferenceScripts } from "./references.js";
 import { type AssetId, unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -168,7 +168,7 @@ export async function createSchedule(
   input: ShopInput,
   safe: SafePlan,
   opts: { beneficiary: string; amount: bigint; firstDue: number; every: number; count: number; now: number; priceUtxo: UTxO; note?: string; ttlMs?: number },
-): Promise<{ built: BuiltTx; schedule: Schedule }> {
+): Promise<{ built: BuiltTx; schedule: Schedule; spend: SafeSpend }> {
   if (opts.amount <= 0n || opts.count < 1 || (opts.count > 1 && opts.every <= 0)) throw new Error("A schedule needs a positive amount, at least one installment, and a period");
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
@@ -210,7 +210,7 @@ export async function createSchedule(
     ),
     { payer: input.wallet },
   );
-  return { built, schedule };
+  return { built, schedule, spend: spendPlan };
 }
 
 /**

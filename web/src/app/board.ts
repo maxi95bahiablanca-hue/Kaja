@@ -10,7 +10,8 @@ export type Invite = {
   managerToken?: string;
   shop: string;
   name: string;
-  status: "open" | "accepted" | "ready";
+  status: "open" | "accepted" | "ready" | "cancelled";
+  createdAt: number;
   address?: string;
   managerName?: string;
   plan?: string;

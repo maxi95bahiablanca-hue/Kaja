@@ -24,7 +24,7 @@ import {
 } from "@meshsdk/core";
 import { slotStart } from "@contracts-library/meshjs";
 
-import { depositIntoWalletParts, findWalletUtxo, noteText, planSafeSpend, safeSpendParts } from "./pocket.js";
+import { depositIntoWalletParts, findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts } from "./pocket.js";
 import { findReferenceScripts, withReferenceScripts } from "./references.js";
 import { unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -81,7 +81,7 @@ export async function sendByLink(
   input: ShopInput,
   safe: SafePlan,
   opts: { linkHash: string; amount: bigint; now: number; priceUtxo: UTxO; note?: string; ttlMs?: number },
-): Promise<{ built: BuiltTx; address: string }> {
+): Promise<{ built: BuiltTx; address: string; spend: SafeSpend }> {
   if (opts.amount <= 0n) throw new Error("A payment must be of a positive amount");
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
@@ -114,7 +114,7 @@ export async function sendByLink(
     ),
     { payer: input.wallet },
   );
-  return { built, address };
+  return { built, address, spend: spendPlan };
 }
 
 /**

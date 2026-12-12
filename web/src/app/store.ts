@@ -63,7 +63,8 @@ export type SentLink = {
   /** In the currency's smallest unit, as a decimal string. */
   amount: string;
   at: number;
-  state: "waiting" | "received" | "back";
+  /** "sending": kept (with its key) before the money goes, so a page closed meanwhile does not lose it. */
+  state: "sending" | "waiting" | "received" | "back";
 };
 
 /** What a manager's app keeps: the invitation, and once given, their pocket in the shop. */
