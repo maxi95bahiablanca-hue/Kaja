@@ -7,6 +7,7 @@ import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget } from "./brake";
+import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
 import {
@@ -23,6 +24,7 @@ import {
   type Contact,
   type SentLink,
   saveJoin,
+  forgetAll,
   saveSession,
   saveShop,
   shopFromJson,
@@ -82,7 +84,8 @@ const notePlaceholder = (t: T, contacts: Contact[], address?: string) => {
   return (kind && t.pay.notePhs[kind]) || t.pay.notePh;
 };
 
-export const isTestAddress = (a: string) => /^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(a.trim());
+/** An address someone can be paid at on the test network: a key's, with a good checksum (address.ts). */
+export const isTestAddress = (a: string) => isKeyAddress(a.trim());
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "K";
 
 export function App() {
@@ -101,8 +104,15 @@ export function App() {
   // A manager's invitation link, kept across reloads.
   const [join] = useState(() => {
     const fromLink = joinFromHash();
-    if (fromLink) saveJoin(fromLink);
-    return fromLink ?? loadJoin();
+    const saved = loadJoin();
+    if (fromLink) {
+      // The link's secret leaves the address bar (and the history) at once.
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      // Opened again after accepting: this phone keeps its own token.
+      if (saved?.id === fromLink.id) return saved;
+      saveJoin(fromLink);
+    }
+    return fromLink ?? saved;
   });
   const [pendingRequests, setPendingRequests] = useState<{ request: PayRequest; i: number }[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[] | null>(null);
@@ -317,7 +327,7 @@ export function App() {
     }
     for (const inv of shop.invites ?? []) {
       if (!inv.robot || !states[inv.id] || states[inv.id]!.status !== "accepted") continue;
-      const robot = await robotStatus(inv.id, inv.managerToken).catch(() => null);
+      const robot = await robotStatus(inv.id, inv.ownerToken).catch(() => null);
       if (robot?.code) states[inv.id] = { ...states[inv.id]!, robotCode: robot.code };
     }
     setInviteState(states);
@@ -329,7 +339,8 @@ export function App() {
       for (const r of list) {
         if (r.status === "pending") pending.push({ request: r, i });
         // What a manager paid within the rules: a row of the money list.
-        if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: r.toName || `${r.to.slice(0, 14)}…`, amount: `-${r.amount}`, note: r.note, who: m.name, to: r.to, status: "done", tx: r.tx });
+        // Named from the owner's contacts, never by the manager; and said to be the manager's report.
+        if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: contactName(shop.contacts, r.to) ?? shortAddress(r.to), amount: `-${r.amount}`, note: [t.approvals.reported, r.note].filter(Boolean).join(" · "), who: m.name, to: r.to, status: "done", tx: r.tx });
       }
     }
     setPendingRequests(pending);
@@ -549,7 +560,10 @@ export function App() {
                 const s = shopRef.current ?? shop;
                 const next = { ...s, managers: [...s.managers, withInvite], contacts: [...(s.contacts ?? []), ...(inv.supplier && !(s.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])], invites: (s.invites ?? []).filter((x) => x.id !== inv.id) };
                 setShop(next);
-                await givePocket(inv.id, inv.ownerToken, managerViewToJson({ version: 1, shopName: shop.name, safe: shop.safe, pause: shop.pause, manager: withInvite, contacts }));
+                // The manager sees only the suppliers of their own pocket, by name and address.
+                const suppliers = withInvite.pocket.pocket.suppliers;
+                const theirs = contacts.filter((c) => suppliers.includes(c.address)).map((c) => ({ name: c.name, address: c.address }));
+                await givePocket(inv.id, inv.ownerToken, managerViewToJson({ version: 1, shopName: shop.name, safe: shop.safe, pause: shop.pause, manager: withInvite, contacts: theirs }));
                 return next;
               }).then((next) => {
                 // A test manager starts with two days of its budget in its pocket.
@@ -597,10 +611,23 @@ export function App() {
             busy={busy}
             setLang={setLang}
             onPayAhead={() => void track({ kind: "subscription", title: t.more.subscription, amount: -(status?.base ?? 0n) }, (step) => kaja.payAhead(shop, 1, step))}
-            onOpenFile={(s) => setShop(s)}
+            onOpenFile={(s) => {
+              // Only this wallet's own business; and contacts that change are said first.
+              if (s.safe.ownerKeyHash !== kaja.keyHash) {
+                setToast(t.more.notYours);
+                return;
+              }
+              const { added, moved } = contactChanges(shop.contacts, s.contacts);
+              if ((added.length || moved.length) && !window.confirm(t.more.contactsChange(added, moved))) return;
+              setShop(s);
+            }}
             onRename={(name) => setShop({ ...shop, name })}
             activity={activity}
             onSignOut={signOut}
+            onForget={() => {
+              forgetAll();
+              signOut();
+            }}
           />
         )}
       </main>
@@ -673,7 +700,7 @@ export function App() {
             setSheet(null);
             setPendingRequests((list) => list.filter((x) => x.request.id !== request.id));
             const m = shop.managers[i];
-            void track({ kind: "request", title: request.toName || `${request.to.slice(0, 14)}…`, amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
+            void track({ kind: "request", title: contactName(shop.contacts, request.to) ?? shortAddress(request.to), amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
               const tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
               await answerRequest(request.id, m.invite!.ownerToken, "approved", tx);
               return tx;
@@ -1222,7 +1249,7 @@ function Home(p: {
           <div className="ic warn"><Icon name="alert" /></div>
           <div className="meta">
             <div className="t">{t.approvals.card(p.shop.managers[i]?.name ?? "")}</div>
-            <div className="s">{t.approvals.detail(money(request.amount, lang), request.toName || `${request.to.slice(0, 12)}…`)}{request.note ? ` · «${request.note}»` : ""}</div>
+            <div className="s">{t.approvals.detail(money(request.amount, lang), contactName(p.shop.contacts, request.to) ?? t.approvals.newAddress)}{request.note ? ` · «${request.note}»` : ""}</div>
           </div>
           <Icon name="chev" />
         </button>
@@ -1460,8 +1487,10 @@ function RecipientPicker(p: { t: T; lang: Lang; kaja: KajaApp; contacts: Contact
       <div className="card chosen">
         <div className="ic">{initials(p.value.name || "?")}</div>
         <div className="meta" style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>{p.value.name || `${p.value.address.slice(0, 14)}…`}{known?.test && <span className="tag">{t.team.testTag}</span>}</div>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{p.value.name || shortAddress(p.value.address)}{known?.test && <span className="tag">{t.team.testTag}</span>}</div>
           {facts && <div style={{ fontSize: 12.5, color: "var(--soft)" }}>{facts}</div>}
+          {/* The address it goes to, before signing: to check against what the other person sees. */}
+          <div style={{ fontSize: 12.5, color: "var(--faint)", fontFamily: "var(--mono, monospace)" }}>{shortAddress(p.value.address)}</div>
           {p.history && !p.value.isNew && <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{last ? t.contact.last(money(-BigInt(last.amount!), p.lang), when(last.at, p.lang)) : t.contact.never}</div>}
           {p.value.isNew && <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.pay.save}</div>}
         </div>
@@ -1805,13 +1834,30 @@ function ApproveSheet(p: {
 }) {
   const { t, lang, request } = p;
   const name = p.shop.managers[p.i]?.name ?? "";
+  // Who gets the money is named from the owner's own contacts, by address;
+  // the name the manager wrote is not shown. A new address must be checked.
+  const known = contactName(p.shop.contacts, request.to);
+  const [checked, setChecked] = useState(false);
   return (
     <SheetFrame title={t.approvals.title} onClose={p.onClose}>
       <p className="lede">{t.approvals.card(name)}</p>
       <div className="amount" style={{ cursor: "default" }}>{money(request.amount, lang)}</div>
-      <p className="hint">{request.toName || `${request.to.slice(0, 16)}…${request.to.slice(-6)}`}{request.note ? ` · «${request.note}»` : ""}</p>
+      <p className="hint">{known ?? t.approvals.newAddress}{request.note ? ` · «${request.note}»` : ""}</p>
+      <p className="hint" style={{ fontFamily: "var(--mono, monospace)" }}>{shortAddress(request.to)}</p>
+      {!known && (
+        <div className="card notice" role="alert">
+          <div className="ic warn"><Icon name="alert" /></div>
+          <div className="meta"><div className="t">{t.approvals.newAddress}</div><div className="s" style={{ whiteSpace: "normal" }}>{t.approvals.newAddressText}</div></div>
+        </div>
+      )}
+      {!known && (
+        <label className="check" style={{ display: "flex", gap: 10, alignItems: "center", margin: "10px 2px" }}>
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+          <span>{t.approvals.confirmNew}</span>
+        </label>
+      )}
       <p className="legal" style={{ marginBottom: 14 }}>{t.approvals.from(name)}</p>
-      <button className="btn accent" disabled={p.busy} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
+      <button className="btn accent" disabled={p.busy || (!known && !checked)} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
       <button className="btn ghost" style={{ marginTop: 8 }} disabled={p.busy} onClick={p.onReject}>{t.approvals.reject}</button>
     </SheetFrame>
   );
@@ -1829,6 +1875,7 @@ function More(p: {
   setLang: (l: Lang) => void;
   onPayAhead: () => void;
   onOpenFile: (s: AppShop) => void;
+  onForget: () => void;
   onRename: (name: string) => void;
   onSignOut: () => void;
   activity: Activity[];
@@ -1888,6 +1935,9 @@ function More(p: {
         <button className="row" onClick={() => p.setLang(lang === "es" ? "en" : "es")}><div className="ic"><Icon name="globe" /></div><div className="meta"><div className="t">{t.more.lang}</div></div></button>
         <a className="row" href={REPO} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}><div className="ic"><Icon name="code" /></div><div className="meta"><div className="t">{t.more.inside}</div></div></a>
         <button className="row" onClick={p.onSignOut}><div className="ic"><Icon name="logout" /></div><div className="meta"><div className="t">{t.more.signOut}</div></div></button>
+        {kaja.kind === "browser" && (
+          <button className="row" onClick={() => window.confirm(t.more.forgetConfirm) && p.onForget()}><div className="ic warn"><Icon name="x" /></div><div className="meta"><div className="t">{t.more.forget}</div><div className="s" style={{ whiteSpace: "normal" }}>{t.more.forgetText}</div></div></button>
+        )}
       </div>
       <div className="section-h"><h2>{t.movements.activity}</h2></div>
       <AccountActivity t={t} lang={lang} list={p.activity} />
@@ -1949,8 +1999,9 @@ function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shop
         <>
           <p className="hint" style={{ textAlign: "center" }}>{t.link.ready(link.name)}</p>
           {canShare && <button className="btn accent" onClick={() => void navigator.share({ title: t.link.title, text }).catch(() => {})}><Icon name="send" />{t.link.share}</button>}
-          <a className={`btn${canShare ? "" : " accent"}`} style={{ marginTop: 10, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center" }} href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">{t.link.whatsapp}</a>
-          <button className="btn" style={{ marginTop: 10 }} onClick={() => void navigator.clipboard?.writeText(p.url).then(() => p.onToast(t.link.copied)).catch(() => {})}>{t.link.copy}</button>
+          {/* The link holds the money's key: it goes only through the phone's own sharing or a copy, never in another site's address. */}
+          <button className={`btn${canShare ? "" : " accent"}`} style={{ marginTop: 10 }} onClick={() => void navigator.clipboard?.writeText(text).then(() => p.onToast(t.link.copied)).catch(() => {})}>{t.link.copyMessage}</button>
+          <button className="btn" data-link={p.url} style={{ marginTop: 10 }} onClick={() => void navigator.clipboard?.writeText(p.url).then(() => p.onToast(t.link.copied)).catch(() => {})}>{t.link.copy}</button>
           <p className="legal" style={{ marginTop: 18 }}>{t.link.takeBackText}</p>
           <button className="btn ghost" disabled={p.busy} onClick={p.onTakeBack}>{t.link.takeBack}</button>
         </>
@@ -2013,9 +2064,9 @@ function ClaimApp(p: { t: T; lang: Lang; link: PayLink | null; explain: (e: unkn
         ) : (
           <>
             <section className="balance" style={{ marginTop: 24 }}>
-              <div className="label">{t.link.claimFrom(link.from)}</div>
+              <div className="label">{t.link.claimFromLabel}</div>
               <div className="big">{amount === undefined && !error ? <span className="skeleton" /> : <>{whole}<small>{dec} USD</small></>}</div>
-              {link.note && <div className="sub">{link.note}</div>}
+              {(link.from || link.note) && <div className="sub">{t.link.senderMessage}: «{[link.from, link.note].filter(Boolean).join(" · ")}»</div>}
             </section>
             {amount === null ? (
               <p className="err" style={{ margin: "18px 4px 0" }}>{t.link.gone}</p>

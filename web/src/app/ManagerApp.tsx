@@ -7,7 +7,7 @@ import { AmountInput, isTestAddress, Movements, SheetFrame, type TrackFn } from 
 import { acceptInvite, askApproval, getInvite, listRequests, pairingCode, type PayRequest, reportPayment } from "./board";
 import type { AppStatus, KajaApp } from "./chain";
 import { Icon } from "./icons";
-import { type Activity, type AppShop, loadManagerView, managerViewFromJson, type ManagerView, saveManagerView } from "./store";
+import { type Activity, type AppShop, loadManagerView, managerViewFromJson, type ManagerView, saveJoin, saveManagerView } from "./store";
 import { type Lang, money, parseMoney, splitMoney, TEXT, when } from "./text";
 
 type T = (typeof TEXT)["es"];
@@ -30,6 +30,10 @@ export function ManagerApp(p: {
   const [requests, setRequests] = useState<PayRequest[]>([]);
   const [paying, setPaying] = useState(false);
   const [code, setCode] = useState("");
+  // The link's token works once, to accept; accepting gives this phone its own.
+  const [tok, setTok] = useState(join.token);
+  const [needAccept, setNeedAccept] = useState(false);
+  const [accepting, setAccepting] = useState(false);
   useEffect(() => {
     void pairingCode(join.id, kaja.address).then(setCode);
   }, [join.id, kaja.address]);
@@ -41,20 +45,40 @@ export function ManagerApp(p: {
   // Accept the invitation with this wallet's address, then wait for the pocket.
   const sync = useCallback(async () => {
     try {
-      let invite = await getInvite(join.id, join.token);
+      const invite = await getInvite(join.id, tok);
       setShopName(invite.shop);
-      if (invite.status === "open") invite = await acceptInvite(join.id, join.token, kaja.address, invite.name);
+      // Accepting is the manager's choice, with a tap (accept()).
+      if (invite.status === "open") {
+        setNeedAccept(true);
+        return;
+      }
       if (invite.plan && invite.address === kaja.address) {
         const next = managerViewFromJson(invite.plan);
         saveManagerView(join.id, next);
         setView(next);
       }
-      setRequests(await listRequests(join.id, join.token));
+      setRequests(await listRequests(join.id, tok));
     } catch (error) {
       p.onError(error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [join.id, join.token, kaja.address]);
+  }, [join.id, tok, kaja.address]);
+
+  const accept = async () => {
+    setAccepting(true);
+    try {
+      const invite = await acceptInvite(join.id, tok, kaja.address, shopName);
+      if (invite.managerToken) {
+        saveJoin({ id: join.id, token: invite.managerToken });
+        setTok(invite.managerToken);
+      }
+      setNeedAccept(false);
+    } catch (error) {
+      p.onError(error);
+    } finally {
+      setAccepting(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     if (!shop) return;
@@ -90,7 +114,13 @@ export function ManagerApp(p: {
       </header>
       <div className="testnet"><span className="dot" />{t.testnet}</div>
       <main className="content" style={{ paddingBottom: 32 }}>
-        {!view ? (
+        {!view && needAccept ? (
+          <div className="card" style={{ padding: 20, marginTop: 24 }}>
+            <h1 className="page-title" style={{ fontSize: 22, margin: "4px 0 8px" }}>{t.manager.acceptTitle(shopName)}</h1>
+            <p className="lede" style={{ fontSize: 14.5 }}>{t.manager.acceptText}</p>
+            <button className="btn accent" disabled={accepting} onClick={() => void accept()}>{accepting ? <Icon name="loader" className="spin" /> : null}{t.manager.accept}</button>
+          </div>
+        ) : !view ? (
           <div className="card" style={{ padding: 20, marginTop: 24 }}>
             <div className="ic"><Icon name="clock" /></div>
             <h1 className="page-title" style={{ fontSize: 22, margin: "14px 0 8px" }}>{t.manager.waitTitle(shopName)}</h1>
@@ -153,13 +183,13 @@ export function ManagerApp(p: {
               .track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note, to: x.to }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step))
               .then((tx) => {
                 // The owner's list shows it too, with its name and note.
-                if (tx) void reportPayment(join.id, join.token, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).catch(() => {});
+                if (tx) void reportPayment(join.id, tok, { to: x.to, toName: x.name || nameOf(x.to), amount: x.amount.toString(), note: x.note, tx }).catch(() => {});
                 void refresh();
               });
           }}
           onAsk={(x) => {
             setPaying(false);
-            void askApproval(join.id, join.token, { to: x.to, toName: x.name, amount: x.amount.toString(), note: x.note })
+            void askApproval(join.id, tok, { to: x.to, toName: x.name, amount: x.amount.toString(), note: x.note })
               .then(() => sync())
               .catch(p.onError);
           }}

@@ -65,3 +65,11 @@ test("writes come as JSON from the site itself: a simple cross-site POST is refu
   // Without a browser (no Sec-Fetch-Site), JSON is accepted.
   assert.equal((await post("/grifo/invites", { shop: "x", name: "y" }, { "content-type": "application/json" })).status, 200);
 });
+
+test("a token on a read goes in a header", async () => {
+  const created = await (await post("/grifo/invites", { shop: "Café", name: "Lucía" })).json();
+  const r = await fetch(`${base}/grifo/invites/${created.id}`, { headers: { "x-kaja-token": created.ownerToken } });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "open");
+  assert.equal((await fetch(`${base}/grifo/invites/${created.id}`)).status, 403);
+});

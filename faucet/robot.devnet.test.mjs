@@ -136,7 +136,7 @@ test("a test manager accepts, pays within its budget and asks for more; the owne
   await robots.tick();
   const accepted = board.getInvite(invite.id, invite.ownerToken);
   assert.equal(accepted.status, "accepted");
-  assert.match(robots.status(invite.id, invite.managerToken).code, /^\d{4}$/);
+  assert.match(robots.status(invite.id, invite.ownerToken).code, /^\d{4}$/);
 
   // The code matches: the owner gives it a pocket of 50 a day for the supplier, and 100 in it.
   const pauseRef = settingsRefFor(pause.deployment, 0);
@@ -159,8 +159,8 @@ test("a test manager accepts, pays within its budget and asks for more; the owne
   await submit(provider, (await topUpPocket(asOwner, safe, pocket, 100n * USD, { now: await chainTime(provider), priceUtxo, ttlMs: TTL })).built);
 
   // The robot pays 40 % of its budget to the supplier, reports it, then asks for the whole budget.
-  for (let i = 0; i < 6 && robots.status(invite.id, invite.managerToken).state !== "done"; i++) await robots.tick();
-  assert.equal(robots.status(invite.id, invite.managerToken).state, "done");
+  for (let i = 0; i < 6 && robots.status(invite.id, invite.ownerToken).state !== "done"; i++) await robots.tick();
+  assert.equal(robots.status(invite.id, invite.ownerToken).state, "done");
   assert.equal(await holdings(provider, supplier.address, tusd), 20n * USD);
   const list = board.requests(invite.id, invite.ownerToken);
   const paid = list.find((r) => r.status === "paid");

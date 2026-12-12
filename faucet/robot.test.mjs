@@ -59,7 +59,9 @@ test("a test manager accepts, waits for its pocket and money, pays within the bu
   const accepted = board.getInvite(invite.id, invite.ownerToken);
   assert.equal(accepted.status, "accepted");
   assert.equal(accepted.address, ROBOT);
-  assert.equal(robots.status(invite.id, invite.managerToken).code, pairingCode(invite.id, ROBOT));
+  assert.equal(robots.status(invite.id, invite.ownerToken).code, pairingCode(invite.id, ROBOT));
+  // The link's token was spent by accepting: it no longer reads anything.
+  assert.throws(() => robots.status(invite.id, invite.managerToken), /no such test manager/);
 
   // The owner checks the code and gives the pocket; no money in it yet.
   board.setPocket(invite.id, invite.ownerToken, plan(50n * USD));
@@ -85,7 +87,7 @@ test("a test manager accepts, waits for its pocket and money, pays within the bu
   list = board.requests(invite.id, invite.ownerToken);
   const pending = list.find((r) => r.status === "pending");
   assert.equal(pending.amount, String(50n * USD));
-  assert.equal(robots.status(invite.id, invite.managerToken).state, "done");
+  assert.equal(robots.status(invite.id, invite.ownerToken).state, "done");
 });
 
 test("it pays no more than the pocket holds", async () => {
@@ -107,7 +109,7 @@ test("a cancelled invitation stops the robot", async () => {
   await robots.tick();
   board.cancel(invite.id, invite.ownerToken);
   await robots.tick();
-  assert.equal(robots.status(invite.id, invite.managerToken).state, "done");
+  assert.equal(robots.status(invite.id, invite.ownerToken).state, "done");
   await robots.tick();
   assert.equal(calls.length, 1);
 });
@@ -131,7 +133,7 @@ test("a robot that keeps failing gives up", async () => {
   };
   robots.start(invite.id, invite.managerToken, "1.2.3.4");
   for (let i = 0; i < 8; i++) await robots.tick();
-  assert.equal(robots.status(invite.id, invite.managerToken).state, "done");
+  assert.equal(robots.status(invite.id, invite.ownerToken).state, "done");
 });
 
 test("finished test managers are listed until the faucet takes back what they hold", async () => {

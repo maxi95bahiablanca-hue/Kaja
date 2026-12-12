@@ -16,12 +16,20 @@ test("an invitation goes from open to accepted to ready, each side with its own 
   assert.throws(() => board.getInvite(id, "guess"), /wrong token/);
   assert.throws(() => board.accept(id, ownerToken, { address: manager }), /only the invited manager/);
   assert.throws(() => board.accept(id, managerToken, { address: "addr1qxyz" }), /preprod address/);
-  assert.equal(board.accept(id, managerToken, { address: manager, name: "Lu" }).status, "accepted");
-  assert.throws(() => board.accept(id, managerToken, { address: supplier }), /already accepted/);
-  assert.throws(() => board.setPocket(id, managerToken, "{}"), /only the owner/);
+  const accepted = board.accept(id, managerToken, { address: manager, name: "Lu" });
+  assert.equal(accepted.status, "accepted");
+  // The link's token is spent: the manager goes on with the new one, given only here.
+  const fresh = accepted.managerToken;
+  assert.ok(fresh && fresh !== managerToken);
+  assert.throws(() => board.accept(id, managerToken, { address: supplier }), /wrong token/);
+  assert.throws(() => board.getInvite(id, managerToken), /wrong token/);
+  assert.throws(() => board.request(id, managerToken, { to: supplier, amount: "900000000" }), /wrong token/);
+  assert.throws(() => board.accept(id, fresh, { address: supplier }), /already accepted/);
+  assert.equal(board.getInvite(id, ownerToken).managerToken, undefined);
+  assert.throws(() => board.setPocket(id, fresh, "{}"), /only the owner/);
   assert.throws(() => board.setPocket(id, ownerToken, "not json"));
   assert.equal(board.setPocket(id, ownerToken, '{"pocket":1}').status, "ready");
-  assert.equal(board.getInvite(id, managerToken).plan, '{"pocket":1}');
+  assert.equal(board.getInvite(id, fresh).plan, '{"pocket":1}');
 });
 
 test("a manager asks, only the owner answers, once", () => {
@@ -43,10 +51,10 @@ test("an invitation expires after a day, can be cancelled, and is given only onc
   assert.throws(() => board.accept(a.id, a.managerToken, { address: manager }, t0 + 24 * 3_600_000 + 1), /expired/);
   const b = board.createInvite({ shop: "Café", name: "Martín" }, t0);
   assert.throws(() => board.setPocket(b.id, b.ownerToken, "{}"), /not accepted/);
-  board.accept(b.id, b.managerToken, { address: manager }, t0 + 60_000);
+  const fresh = board.accept(b.id, b.managerToken, { address: manager }, t0 + 60_000).managerToken;
   assert.equal(board.cancel(b.id, b.ownerToken).status, "cancelled");
-  assert.throws(() => board.accept(b.id, b.managerToken, { address: manager }), /cancelled/);
-  assert.throws(() => board.cancel(b.id, b.managerToken), /only the owner/);
+  assert.throws(() => board.accept(b.id, fresh, { address: manager }), /cancelled/);
+  assert.throws(() => board.cancel(b.id, fresh), /only the owner/);
 });
 
 test("hostile ids reach nothing: __proto__, constructor", () => {
@@ -73,10 +81,17 @@ test("invitations nobody uses are dropped after two days, with their requests", 
   const cancelled = board.createInvite({ shop: "Café", name: "Pedro" }, t0);
   board.cancel(cancelled.id, cancelled.ownerToken);
   const kept = board.createInvite({ shop: "Café", name: "Ana" }, t0);
-  board.accept(kept.id, kept.managerToken, { address: manager, name: "Ana" }, t0);
+  board.accept(kept.id, kept.managerToken, { address: manager, name: "Ana" }, t0 + 23 * 3_600_000);
   assert.equal(board.purge(t0 + 49 * 3_600_000), 2);
   assert.throws(() => board.getInvite(old.id, old.ownerToken), /no such invitation/);
   assert.equal(board.getInvite(kept.id, kept.ownerToken).status, "accepted");
+  // Accepted and never given a pocket: dropped two days after; a given one after a month without records.
+  const given = board.createInvite({ shop: "Café", name: "Leo" }, t0);
+  board.accept(given.id, given.managerToken, { address: manager }, t0);
+  board.setPocket(given.id, given.ownerToken, "{}");
+  assert.equal(board.purge(t0 + 23 * 3_600_000 + 49 * 3_600_000), 1);
+  assert.throws(() => board.getInvite(kept.id, kept.ownerToken), /no such invitation/);
+  assert.equal(board.getInvite(given.id, given.ownerToken).status, "ready");
 });
 
 test("a connection creates at most 30 invitations a day; an invitation holds at most 200 records", () => {
@@ -86,7 +101,7 @@ test("a connection creates at most 30 invitations a day; an invitation holds at 
   assert.throws(() => board.createInvite({ shop: "Café", name: "x" }, t0, "1.2.3.4"), /too many invitations today/);
   board.createInvite({ shop: "Café", name: "x" }, t0, "5.6.7.8");
   const inv = board.createInvite({ shop: "Café", name: "Lucía" }, t0, "9.9.9.9");
-  board.accept(inv.id, inv.managerToken, { address: manager, name: "Lucía" }, t0);
-  for (let i = 0; i < 200; i++) board.payment(inv.id, inv.managerToken, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0);
-  assert.throws(() => board.payment(inv.id, inv.managerToken, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0), /too many records/);
+  const fresh = board.accept(inv.id, inv.managerToken, { address: manager, name: "Lucía" }, t0).managerToken;
+  for (let i = 0; i < 200; i++) board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0);
+  assert.throws(() => board.payment(inv.id, fresh, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0), /too many records/);
 });

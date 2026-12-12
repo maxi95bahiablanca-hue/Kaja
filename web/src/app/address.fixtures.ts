@@ -1,0 +1,2 @@
+// Addresses paid to scripts (types 1, 3, 5 and 7), for the tests.
+export const scriptOf = ["addr_test1zqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0jqgfzyvjz2f389q5j52ev95hz7vp3xgengdfkxuuq6h4j22", "addr_test1xqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0jqgfzyvjz2f389q5j52ev95hz7vp3xgengdfkxuuqyfwdlt", "addr_test12qqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qpqgps3g0cej", "addr_test1wqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8q0vcwle"];

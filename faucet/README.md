@@ -93,12 +93,13 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `ROBOTS_ACTIVE`, `ROBOTS_PER_IP_PER_DAY` | `10`, `3` | Test managers at work at once, and per connection a day |
 | `RECYCLE` | `on` | Every 10 minutes, take back what the test contacts were paid and what finished test managers hold |
 | `FAUCET_MIN_BALANCE_ADA` | `200` | It stops paying when a payment would leave less than this |
-| `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `60` | Limits |
+| `FAUCET_EVERY_MINUTES`, `FAUCET_PER_IP_PER_DAY`, `FAUCET_PER_DAY` | `10`, `5`, `25` | Limits (per day: for everyone together) |
 | `FAUCET_ALLOW_ORIGIN` | (none) | Only for a web dev server on another origin |
 | `FAUCET_DATA_DIR` | `faucet/data` | Where the shared board is kept |
 | `DEMETER_PROJECT_ID` | (none) | The provider key for `/grifo/chain`; from the environment only |
 | `CHAIN_UPSTREAM` | Demeter preprod | A Blockfrost-compatible base URL |
-| `CHAIN_PER_MINUTE` | `1200` | Requests a minute per visitor that reach the provider |
+| `CHAIN_PER_MINUTE` | `180` | Requests a minute per visitor that reach the provider |
+| `CHAIN_SUBMITS_PER_MINUTE` | `30` | Transactions a minute per visitor sent or evaluated |
 
 Behind Caddy, same origin as the web app. Every connection then comes from
 127.0.0.1, so the service takes the visitor's IP from the last

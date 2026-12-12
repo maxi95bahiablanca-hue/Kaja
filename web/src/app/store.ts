@@ -187,3 +187,20 @@ export function loadManagerView(id: string): ManagerView | null {
 export const saveManagerView = (id: string, v: ManagerView) => write(`${MANAGER}.${id}`, JSON.stringify(v, replacer));
 export const managerViewToJson = (v: ManagerView) => JSON.stringify(v, replacer);
 export const managerViewFromJson = (text: string) => JSON.parse(text, reviver) as ManagerView;
+
+/**
+ * Forget everything this browser keeps (the test wallet's words included),
+ * the language aside: for leaving a shared phone. What is on the chain stays.
+ */
+export function forgetAll(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("kaja.") && k !== "kaja.lang.v1") keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch {
+    // Nothing kept, nothing to forget.
+  }
+}

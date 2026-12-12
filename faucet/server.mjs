@@ -59,7 +59,9 @@ function loadWords() {
 const CHAIN_KEY = env("DEMETER_PROJECT_ID", "").replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
-const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "1200")));
+const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "180")));
+/** Transactions sent or evaluated, per visitor: a few a minute is a busy person. */
+const submitBudget = new Budget(Number(env("CHAIN_SUBMITS_PER_MINUTE", "30")));
 /** And for everyone together: the provider's own limit is not ours to spend in one minute. */
 const chainBudgetAll = new Budget(Number(env("CHAIN_PER_MINUTE_ALL", "6000")));
 
@@ -88,7 +90,7 @@ const faucetAddress = await wallet.getChangeAddress();
 const limits = new Limits({
   everyMs: Number(env("FAUCET_EVERY_MINUTES", "10")) * 60_000,
   perIpPerDay: Number(env("FAUCET_PER_IP_PER_DAY", "5")),
-  perDay: Number(env("FAUCET_PER_DAY", "60")),
+  perDay: Number(env("FAUCET_PER_DAY", "25")),
   topupsPerAddress: Number(env("FAUCET_TOPUPS_PER_ADDRESS", "3")),
   file: join(DATA_DIR, "limits.json"),
 });
@@ -159,6 +161,8 @@ function send(res, status, body, origin) {
   res.end(JSON.stringify(body));
 }
 
+/** A board token on a read: in a header, so it stays out of any address log (the query still works, for pages not yet reloaded). */
+const tokenOf = (req, url) => String(req.headers["x-kaja-token"] ?? "") || (url.searchParams.get("token") ?? "");
 const ipOf = (req) => clientIp(req.headers, req.socket.remoteAddress);
 
 /** A small budget for board writes: 60 a minute per visitor. */
@@ -182,6 +186,7 @@ async function passThrough(req, res, path, search, origin) {
   }
   // Only what reaches the provider counts against a visitor's budget.
   if (!chainBudget.allow(ipOf(req)) || !chainBudgetAll.allow("all")) return send(res, 429, { error: "too many requests; slow down" }, origin);
+  if (req.method === "POST" && !submitBudget.allow(ipOf(req))) return send(res, 429, { error: "too many transactions; slow down" }, origin);
   let payload;
   if (req.method === "POST") {
     const chunks = [];
@@ -280,7 +285,7 @@ const server = createServer(async (req, res) => {
 
     if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);
     if (parts[0] === "robots") {
-      if (req.method === "GET" && parts.length === 2) return send(res, 200, robots.status(parts[1], url.searchParams.get("token") ?? ""), origin);
+      if (req.method === "GET" && parts.length === 2) return send(res, 200, robots.status(parts[1], tokenOf(req, url)), origin);
       if (req.method !== "POST" || parts.length !== 1) throw new BoardError(405, "not allowed");
       if (!writeAllowed(ip)) throw new BoardError(429, "too many requests; try again in a minute");
       const b = await body(req, 2_000);
@@ -295,7 +300,7 @@ const server = createServer(async (req, res) => {
 
     // The shared board: invitations and approval requests.
     if (parts[0] === "invites" || parts[0] === "requests") {
-      const token = url.searchParams.get("token") ?? "";
+      const token = tokenOf(req, url);
       if (req.method === "GET" && parts[0] === "invites" && parts.length === 2) return send(res, 200, board.getInvite(parts[1], token), origin);
       if (req.method === "GET" && parts[0] === "invites" && parts[2] === "requests") return send(res, 200, board.requests(parts[1], token), origin);
       if (req.method !== "POST") throw new BoardError(405, "not allowed");

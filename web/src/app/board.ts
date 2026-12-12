@@ -6,6 +6,8 @@ export const hasBoard = BASE.length > 0;
 
 export type Invite = {
   id: string;
+  /** Only in the answer to accepting: the manager's own token from then on. */
+  managerToken?: string;
   shop: string;
   name: string;
   status: "open" | "accepted" | "ready";
@@ -27,10 +29,14 @@ export type PayRequest = {
   tx?: string;
 };
 
-async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+async function call<T>(path: string, init?: { method?: string; body?: unknown; token?: string }): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body) headers["content-type"] = "application/json";
+  // A token on a read goes in a header, never in the address.
+  if (init?.token) headers["x-kaja-token"] = init.token;
   const response = await fetch(`${BASE}${path}`, {
     method: init?.method ?? "GET",
-    headers: init?.body ? { "content-type": "application/json" } : undefined,
+    headers,
     body: init?.body ? JSON.stringify(init.body) : undefined,
   });
   const body = (await response.json().catch(() => ({}))) as T & { error?: string };
@@ -40,7 +46,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 
 export const createInvite = (shop: string, name: string) =>
   call<{ id: string; ownerToken: string; managerToken: string }>("/invites", { method: "POST", body: { shop, name } });
-export const getInvite = (id: string, token: string) => call<Invite>(`/invites/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`);
+export const getInvite = (id: string, token: string) => call<Invite>(`/invites/${encodeURIComponent(id)}`, { token });
 export const acceptInvite = (id: string, token: string, address: string, name: string) =>
   call<Invite>(`/invites/${encodeURIComponent(id)}/accept`, { method: "POST", body: { token, address, name } });
 export const givePocket = (id: string, token: string, plan: string) =>
@@ -48,7 +54,7 @@ export const givePocket = (id: string, token: string, plan: string) =>
 export const askApproval = (id: string, token: string, r: { to: string; toName: string; amount: string; note: string }) =>
   call<PayRequest>(`/invites/${encodeURIComponent(id)}/requests`, { method: "POST", body: { token, ...r } });
 export const listRequests = (id: string, token: string) =>
-  call<PayRequest[]>(`/invites/${encodeURIComponent(id)}/requests?token=${encodeURIComponent(token)}`);
+  call<PayRequest[]>(`/invites/${encodeURIComponent(id)}/requests`, { token });
 export const answerRequest = (id: string, token: string, status: "approved" | "rejected", tx?: string) =>
   call<PayRequest>(`/requests/${encodeURIComponent(id)}`, { method: "POST", body: { token, status, tx } });
 
@@ -70,7 +76,8 @@ export const testContacts = () => call<{ name: string; address: string }[]>("/co
 
 /** Test network only: a test manager (run by the faucet) takes the invitation. */
 export const startRobot = (id: string, managerToken: string, lang: "es" | "en" = "es") => call<{ state: string; code?: string }>("/robots", { method: "POST", body: { invite: id, token: managerToken, lang } });
-export const robotStatus = (id: string, managerToken: string) => call<{ state: string; code?: string }>(`/robots/${encodeURIComponent(id)}?token=${encodeURIComponent(managerToken)}`);
+/** The owner follows the test manager with the owner's token (the link's is spent once it accepts). */
+export const robotStatus = (id: string, ownerToken: string) => call<{ state: string; code?: string }>(`/robots/${encodeURIComponent(id)}`, { token: ownerToken });
 
 export const cancelInvite = (id: string, token: string) =>
   call<Invite>(`/invites/${encodeURIComponent(id)}/cancel`, { method: "POST", body: { token } });

@@ -94,9 +94,17 @@ export class Robots {
     }
   }
 
-  status(inviteId, managerToken) {
+  /** For the owner (their token) or the test manager's own. */
+  status(inviteId, token) {
     const r = typeof inviteId === "string" && Object.hasOwn(this.data.robots, inviteId) ? this.data.robots[inviteId] : undefined;
-    if (!r || typeof managerToken !== "string" || !managerToken || r.token !== managerToken) throw new BoardError(404, "no such test manager");
+    const owner = () => {
+      try {
+        return this.board.getInvite(inviteId, token).side === "owner";
+      } catch {
+        return false;
+      }
+    };
+    if (!r || typeof token !== "string" || !token || (r.token !== token && !owner())) throw new BoardError(404, "no such test manager");
     return { state: r.state, ...(r.address ? { code: pairingCode(inviteId, r.address) } : {}) };
   }
 
@@ -136,8 +144,9 @@ export class Robots {
       const { address } = await this.#wallet(r);
       await this.chain.fund(address);
       const invite = this.board.getInvite(r.inviteId, r.token);
-      this.board.accept(r.inviteId, r.token, { address, name: invite.name });
-      Object.assign(r, { address, state: "accepted" });
+      const accepted = this.board.accept(r.inviteId, r.token, { address, name: invite.name });
+      // Accepting gives the manager's side a new token: the link's one is spent.
+      Object.assign(r, { address, state: "accepted", token: accepted.managerToken ?? r.token });
       return;
     }
     if (r.state === "accepted") {

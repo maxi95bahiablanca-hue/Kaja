@@ -17,7 +17,12 @@ const MAX_PER_INVITE = 200;
 const INVITES_PER_IP_PER_DAY = 30;
 /** An open or cancelled invitation is dropped this long after it was made. */
 const PURGE_AFTER_MS = 48 * 3_600_000;
-const MAX_PLAN = 20_000;
+const MAX_PLAN = 8_000;
+/** Writes in all, a day: the board is for trying the app, not for storage. */
+const WRITES_PER_DAY = 20_000;
+/** An accepted invitation whose pocket was never given is dropped after this; a given one after this without any record. */
+const ACCEPTED_IDLE_MS = 48 * 3_600_000;
+const READY_IDLE_MS = 30 * 86_400_000;
 /** An invitation can be accepted for a day after it is made, and only once. */
 const INVITE_TTL_MS = 24 * 3_600_000;
 const token = () => randomBytes(18).toString("base64url");
@@ -50,7 +55,16 @@ export class Board {
     data = readJsonOr(this.file, data);
     this.data = { invites: table(data.invites), requests: table(data.requests) };
     this.created = new Map();
+    this.writes = { day: "", count: 0 };
     if (dir) mkdirSync(dir, { recursive: true });
+  }
+
+  /** Every write counts against the day's total. */
+  #write(now = Date.now()) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (this.writes.day !== day) this.writes = { day, count: 0 };
+    if (this.writes.count >= WRITES_PER_DAY) throw new BoardError(429, "the board takes no more today; try again tomorrow");
+    this.writes.count += 1;
   }
 
   #save() {
@@ -80,6 +94,7 @@ export class Board {
     const day = new Date(now).toISOString().slice(0, 10);
     const key = `${day}|${ip}`;
     if ((this.created.get(key) ?? 0) >= INVITES_PER_IP_PER_DAY) throw new BoardError(429, "too many invitations today; try again tomorrow");
+    this.#write(now);
     this.created.set(key, (this.created.get(key) ?? 0) + 1);
     if (this.created.size > 10_000) this.created.delete(this.created.keys().next().value);
     if (Object.keys(this.data.invites).length >= MAX_INVITES) throw new BoardError(507, "the board is full");
@@ -101,10 +116,14 @@ export class Board {
     if (invite.status === "cancelled") throw new BoardError(410, "the invitation was cancelled");
     if (invite.status === "open" && now - invite.createdAt > INVITE_TTL_MS) throw new BoardError(410, "the invitation expired");
     if (!isTestAddress(address)) throw new BoardError(400, "a preprod address is needed");
-    if (invite.status !== "open" && invite.address !== address) throw new BoardError(409, "already accepted");
-    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: invite.status === "open" ? "accepted" : invite.status });
+    // Once: the link's token is spent here, and the manager gets a new one
+    // (only in this answer). Whoever else holds the link can do nothing more.
+    if (invite.status !== "open") throw new BoardError(409, "already accepted");
+    this.#write(now);
+    const managerToken = token();
+    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: "accepted", managerToken, acceptedAt: now });
     this.#save();
-    return this.#view(invite);
+    return { ...this.#view(invite), managerToken };
   }
 
   /** The owner cancels an invitation (the code did not match, or a change of mind). */
@@ -112,6 +131,7 @@ export class Board {
     const { invite, side } = this.#invite(inviteId, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner cancels");
     if (invite.status === "ready") throw new BoardError(409, "the pocket was already given");
+    this.#write();
     invite.status = "cancelled";
     this.#save();
     return this.#view(invite);
@@ -124,7 +144,8 @@ export class Board {
     if (invite.status !== "accepted") throw new BoardError(409, "the invitation was not accepted");
     if (typeof plan !== "string" || plan.length > MAX_PLAN) throw new BoardError(400, "the plan is missing or too large");
     JSON.parse(plan);
-    Object.assign(invite, { plan, status: "ready" });
+    this.#write();
+    Object.assign(invite, { plan, status: "ready", lastAt: Date.now() });
     this.#save();
     return this.#view(invite);
   }
@@ -139,6 +160,8 @@ export class Board {
     this.#roomFor(invite);
     const open = Object.values(this.data.requests).filter((r) => r.invite === invite.id && r.status === "pending").length;
     if (open >= 20) throw new BoardError(429, "too many pending requests");
+    this.#write(now);
+    invite.lastAt = now;
     const r = { id: id(), invite: invite.id, to, toName: text(toName, 40), amount, note: text(note, 120), createdAt: now, status: "pending" };
     this.data.requests[r.id] = r;
     this.#save();
@@ -158,6 +181,8 @@ export class Board {
     if (typeof tx !== "string" || !/^[0-9a-f]{64}$/.test(tx)) throw new BoardError(400, "the payment's transaction is needed");
     if (Object.keys(this.data.requests).length >= MAX_REQUESTS) throw new BoardError(507, "the board is full");
     this.#roomFor(invite);
+    this.#write(now);
+    invite.lastAt = now;
     const r = { id: id(), invite: invite.id, to, toName: text(toName, 40), amount, note: text(note, 120), createdAt: now, status: "paid", tx };
     this.data.requests[r.id] = r;
     this.#save();
@@ -177,7 +202,9 @@ export class Board {
   purge(now = Date.now()) {
     let dropped = 0;
     for (const [key, invite] of Object.entries(this.data.invites)) {
-      if ((invite.status === "open" || invite.status === "cancelled") && now - invite.createdAt > PURGE_AFTER_MS) {
+      const idle = now - (invite.lastAt ?? invite.acceptedAt ?? invite.createdAt);
+      const unused = (invite.status === "open" || invite.status === "cancelled") && now - invite.createdAt > PURGE_AFTER_MS;
+      if (unused || (invite.status === "accepted" && idle > ACCEPTED_IDLE_MS) || (invite.status === "ready" && idle > READY_IDLE_MS)) {
         delete this.data.invites[key];
         dropped += 1;
       }
@@ -205,6 +232,7 @@ export class Board {
     if (side !== "owner") throw new BoardError(403, "only the owner answers");
     if (status !== "approved" && status !== "rejected") throw new BoardError(400, "approved or rejected");
     if (r.status !== "pending") throw new BoardError(409, "already answered");
+    this.#write(now);
     Object.assign(r, { status, answeredAt: now, ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
     this.#save();
     return r;

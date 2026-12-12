@@ -1,6 +1,7 @@
 // The app's link to the chain, loaded only after the visitor enters: Mesh, the
 // off-chain library and the deployment. Every transaction is built by the
 // off-chain library's builders; nothing here assembles one by hand.
+import { isKeyAddress } from "./address";
 import { askFaucet } from "./faucet";
 import { mayRebuild, submitSurely } from "./submit";
 import {
@@ -658,7 +659,8 @@ export class KajaApp {
   async resolveHandle(handle: string): Promise<string | null> {
     try {
       const address = await this.provider.fetchHandleAddress(handle.replace(/^\$/, "").toLowerCase());
-      return address?.startsWith("addr_test1") ? address : null;
+      // Only a person's (a key's) address on the test network.
+      return address && isKeyAddress(address) ? address : null;
     } catch {
       return null;
     }
