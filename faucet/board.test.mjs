@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Board } from "./board.mjs";
+import { Board, httpStatus } from "./board.mjs";
 
 const manager = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 const supplier = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
@@ -47,4 +47,46 @@ test("an invitation expires after a day, can be cancelled, and is given only onc
   assert.equal(board.cancel(b.id, b.ownerToken).status, "cancelled");
   assert.throws(() => board.accept(b.id, b.managerToken, { address: manager }), /cancelled/);
   assert.throws(() => board.cancel(b.id, b.managerToken), /only the owner/);
+});
+
+test("hostile ids reach nothing: __proto__, constructor", () => {
+  const board = new Board();
+  for (const id of ["__proto__", "constructor", "hasOwnProperty"]) {
+    assert.throws(() => board.cancel(id, "x"), /no such invitation/);
+    assert.throws(() => board.answer(id, "x", { status: "approved" }), /no such request/);
+  }
+  assert.equal({}.status, undefined);
+});
+
+test("only a JS error's own HTTP status (400 to 599) is used; anything else is 502", () => {
+  assert.equal(httpStatus({ status: 404 }), 404);
+  assert.equal(httpStatus({ status: "cancelled" }), 502);
+  assert.equal(httpStatus({ status: 200 }), 502);
+  assert.equal(httpStatus({ status: 600 }), 502);
+  assert.equal(httpStatus(null), 502);
+});
+
+test("invitations nobody uses are dropped after two days, with their requests", () => {
+  const board = new Board();
+  const t0 = 1_000_000_000_000;
+  const old = board.createInvite({ shop: "Café", name: "Lucía" }, t0);
+  const cancelled = board.createInvite({ shop: "Café", name: "Pedro" }, t0);
+  board.cancel(cancelled.id, cancelled.ownerToken);
+  const kept = board.createInvite({ shop: "Café", name: "Ana" }, t0);
+  board.accept(kept.id, kept.managerToken, { address: manager, name: "Ana" }, t0);
+  assert.equal(board.purge(t0 + 49 * 3_600_000), 2);
+  assert.throws(() => board.getInvite(old.id, old.ownerToken), /no such invitation/);
+  assert.equal(board.getInvite(kept.id, kept.ownerToken).status, "accepted");
+});
+
+test("a connection creates at most 30 invitations a day; an invitation holds at most 200 records", () => {
+  const board = new Board();
+  const t0 = 1_000_000_000_000;
+  for (let i = 0; i < 30; i++) board.createInvite({ shop: "Café", name: `n${i}` }, t0, "1.2.3.4");
+  assert.throws(() => board.createInvite({ shop: "Café", name: "x" }, t0, "1.2.3.4"), /too many invitations today/);
+  board.createInvite({ shop: "Café", name: "x" }, t0, "5.6.7.8");
+  const inv = board.createInvite({ shop: "Café", name: "Lucía" }, t0, "9.9.9.9");
+  board.accept(inv.id, inv.managerToken, { address: manager, name: "Lucía" }, t0);
+  for (let i = 0; i < 200; i++) board.payment(inv.id, inv.managerToken, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0);
+  assert.throws(() => board.payment(inv.id, inv.managerToken, { to: supplier, toName: "S", amount: "1", note: "", tx: "ab".repeat(32) }, t0), /too many records/);
 });

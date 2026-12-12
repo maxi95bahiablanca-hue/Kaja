@@ -1,5 +1,6 @@
 // The faucet's rules, kept apart from the network so they can be tested:
 // which addresses it pays, and how often.
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 /** A preprod (test network) base or enterprise address in bech32, nothing else. */
 export function isTestAddress(address) {
@@ -11,13 +12,29 @@ export function isTestAddress(address) {
  * at most `perIpPerDay` to one IP and `perDay` in all, per UTC day.
  */
 export class Limits {
-  constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100 } = {}) {
-    Object.assign(this, { everyMs, perIpPerDay, perDay });
+  /** `file`: where they are kept, so a restart does not reset them. */
+  constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100, file = null } = {}) {
+    Object.assign(this, { everyMs, perIpPerDay, perDay, file });
     this.lastByIp = new Map();
     this.lastByAddress = new Map();
     this.dayCount = new Map();
     this.day = "";
     this.total = 0;
+    if (file && existsSync(file)) {
+      const s = JSON.parse(readFileSync(file, "utf-8"));
+      this.lastByIp = new Map(s.lastByIp);
+      this.lastByAddress = new Map(s.lastByAddress);
+      this.dayCount = new Map(s.dayCount);
+      this.day = s.day ?? "";
+      this.total = s.total ?? 0;
+    }
+  }
+
+  #save() {
+    if (!this.file) return;
+    const s = { lastByIp: [...this.lastByIp], lastByAddress: [...this.lastByAddress], dayCount: [...this.dayCount], day: this.day, total: this.total };
+    writeFileSync(`${this.file}.tmp`, JSON.stringify(s));
+    renameSync(`${this.file}.tmp`, this.file);
   }
 
   /** null when a payment may go now, or the reason it may not. */
@@ -40,6 +57,9 @@ export class Limits {
     this.lastByAddress.set(address, now);
     this.dayCount.set(ip, (this.dayCount.get(ip) ?? 0) + 1);
     this.total += 1;
+    // Older than a day, an entry no longer limits anything.
+    for (const map of [this.lastByIp, this.lastByAddress]) for (const [k, t] of map) if (now - t > 86_400_000) map.delete(k);
+    this.#save();
   }
 
   #rollDay(now) {
@@ -50,6 +70,19 @@ export class Limits {
       this.total = 0;
     }
   }
+}
+
+/**
+ * Whether a write comes from the site's own pages (or from no browser at all):
+ * a JSON body, and no browser saying it was sent from another site. A page on
+ * another site can send a "simple" POST without asking; it cannot send JSON
+ * without the server allowing it, and browsers say where requests come from.
+ */
+export function sameSiteJson(headers) {
+  const type = String(headers?.["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return false;
+  const site = String(headers?.["sec-fetch-site"] ?? "");
+  return site === "" || site === "same-origin" || site === "none";
 }
 
 /**

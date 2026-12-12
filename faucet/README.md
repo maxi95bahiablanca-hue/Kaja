@@ -85,6 +85,8 @@ FAUCET_WALLET_FILE=/path/outside/the/repo/faucet-wallet.json node server.mjs
 | `FAUCET_WALLET_FILE` | (required) | The wallet's JSON file, mode 600 |
 | `FAUCET_PORT` / `FAUCET_HOST` | `3071` / `127.0.0.1` | Where it listens; put a reverse proxy in front |
 | `FAUCET_AMOUNT_ADA` | `260` | Per request: the whole trial (the safe, the sample schedule, a test manager's pocket, a payment and a link) used 234 on preprod, most of it set aside in reference scripts and deposits |
+| `FAUCET_RESERVE_VISITORS` | `2` | Visitors' worth of ADA kept back: below it the faucet says the test network is busy |
+| `CHAIN_PER_MINUTE_ALL` | `6000` | Requests a minute, all visitors together, that reach the provider |
 | `FAUCET_LOW_VISITORS` | `5` | `/health` says `low` (and the app warns before entering) when it can fund fewer visitors than this |
 | `ROBOTS_ACTIVE`, `ROBOTS_PER_IP_PER_DAY` | `10`, `3` | Test managers at work at once, and per connection a day |
 | `RECYCLE` | `on` | Every 10 minutes, take back what the test contacts were paid and what finished test managers hold |
@@ -112,3 +114,14 @@ and build the web with `VITE_FAUCET_URL=/grifo`.
 Most of what the trial sets aside comes back at its last step, but it stays in
 the throwaway wallet in the visitor's browser: count on the full amount per
 visitor when funding the faucet.
+
+**Writes come from the site.** Every POST except the chain pass-through must
+be JSON and must not come from another site (`Sec-Fetch-Site`), so a page
+elsewhere cannot spend the faucet's turns with a simple form post. The
+per-visitor limits are kept on disk (`data/limits.json`) and a turn is used
+only when a payment went out. Invitations nobody uses are dropped after two
+days; a connection creates at most 30 a day. The executor runs only
+schedules the script would accept, in the test dollar, whose installments
+carry their own ADA, and never one whose fee and the beneficiary's ADA exceed
+it; one that fails is not tried again.
+

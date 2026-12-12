@@ -14,12 +14,14 @@
 // and never printed. Chain access is Koios, which needs no key. See README.md.
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 
 import { BlockfrostProvider, KoiosProvider, mConStr0, MeshWallet, mint, output, TxBuilder } from "@meshsdk/core";
 
-import { Board, BoardError } from "./board.mjs";
+import { Board, BoardError, httpStatus } from "./board.mjs";
 import { Budget, cleanQuery, route, ShortCache } from "./chain.mjs";
-import { clientIp, isTestAddress, Limits } from "./limits.mjs";
+import { clientIp, isTestAddress, Limits, sameSiteJson } from "./limits.mjs";
+import { paysForItself, soundSchedule } from "./keeper.mjs";
 import { Robots } from "./robot.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
 
@@ -58,6 +60,8 @@ const CHAIN_KEY = env("DEMETER_PROJECT_ID", "").replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
 const chainBudget = new Budget(Number(env("CHAIN_PER_MINUTE", "1200")));
+/** And for everyone together: the provider's own limit is not ours to spend in one minute. */
+const chainBudgetAll = new Budget(Number(env("CHAIN_PER_MINUTE_ALL", "6000")));
 
 /** The faucet's own provider: the same upstream as the pass-through when the key is set. */
 function provider0() {
@@ -85,7 +89,10 @@ const limits = new Limits({
   everyMs: Number(env("FAUCET_EVERY_MINUTES", "10")) * 60_000,
   perIpPerDay: Number(env("FAUCET_PER_IP_PER_DAY", "5")),
   perDay: Number(env("FAUCET_PER_DAY", "60")),
+  file: join(DATA_DIR, "limits.json"),
 });
+/** Visitors' worth of ADA it keeps back: below this it says it is busy, so the last ones are not given away. */
+const RESERVE_VISITORS = BigInt(env("FAUCET_RESERVE_VISITORS", "2"));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -99,7 +106,7 @@ async function balance() {
 let queue = Promise.resolve();
 function pay(address) {
   const job = queue.then(async () => {
-    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
+    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS)) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
     // Everything a new business needs, in one transaction: its test ADA, split
     // so that its first transactions can go out at the same time (two coins
@@ -162,7 +169,7 @@ async function passThrough(req, res, path, search, origin) {
     if (hit) return reply(res, hit.status, hit.type, hit.body);
   }
   // Only what reaches the provider counts against a visitor's budget.
-  if (!chainBudget.allow(ipOf(req))) return send(res, 429, { error: "too many requests; slow down" }, origin);
+  if (!chainBudget.allow(ipOf(req)) || !chainBudgetAll.allow("all")) return send(res, 429, { error: "too many requests; slow down" }, origin);
   let payload;
   if (req.method === "POST") {
     const chunks = [];
@@ -225,6 +232,19 @@ const robots = new Robots({
 const robotTick = () => robots.tick().catch((error) => console.error(`${new Date().toISOString()} robots: ${String(error?.message ?? error).slice(0, 200)}`)).finally(() => setTimeout(robotTick, 5_000));
 setTimeout(robotTick, 5_000);
 
+/** What /health says, kept for 15 s: it reads the chain. */
+let healthCache = { at: 0, value: null };
+async function health() {
+  if (healthCache.value && Date.now() - healthCache.at < 15_000) return healthCache.value;
+  const ada = (await balance()) / ADA;
+  // How many more visitors it can fund now (the reserve kept back); `low` when only a few.
+  const spare = ada - MIN_BALANCE_ADA - AMOUNT_ADA * RESERVE_VISITORS;
+  const visitorsLeft = spare > 0n ? Number(spare / AMOUNT_ADA) : 0;
+  const value = { ok: true, balanceAda: Number(ada), amountAda: Number(AMOUNT_ADA), visitorsLeft, low: visitorsLeft < LOW_VISITORS };
+  healthCache = { at: Date.now(), value };
+  return value;
+}
+
 const server = createServer(async (req, res) => {
   const origin = req.headers.origin;
   const url = new URL(req.url ?? "/", "http://local");
@@ -234,12 +254,9 @@ const server = createServer(async (req, res) => {
   const ip = ipOf(req);
   try {
     if (req.method === "OPTIONS") return send(res, 204, {}, origin);
-    if (req.method === "GET" && route === "/health") {
-      const ada = (await balance()) / ADA;
-      // How many more visitors it can fund now; `low` when only a few.
-      const visitorsLeft = ada > MIN_BALANCE_ADA ? Number((ada - MIN_BALANCE_ADA) / AMOUNT_ADA) : 0;
-      return send(res, 200, { ok: true, balanceAda: Number(ada), amountAda: Number(AMOUNT_ADA), visitorsLeft, low: visitorsLeft < LOW_VISITORS }, origin);
-    }
+    // Writes only from the site's own pages, as JSON (see sameSiteJson).
+    if (req.method === "POST" && parts[0] !== "chain" && !sameSiteJson(req.headers)) throw new BoardError(415, "send JSON from the site");
+    if (req.method === "GET" && route === "/health") return send(res, 200, await health(), origin);
 
     if (req.method === "GET" && route === "/contacts") return send(res, 200, await contacts, origin);
     if (parts[0] === "robots") {
@@ -264,7 +281,7 @@ const server = createServer(async (req, res) => {
       if (req.method !== "POST") throw new BoardError(405, "not allowed");
       if (!writeAllowed(ip)) throw new BoardError(429, "too many requests; try again in a minute");
       const b = await body(req, 24_000);
-      if (parts[0] === "invites" && parts.length === 1) return send(res, 200, board.createInvite(b), origin);
+      if (parts[0] === "invites" && parts.length === 1) return send(res, 200, board.createInvite(b, Date.now(), ip), origin);
       if (parts[0] === "invites" && parts[2] === "accept") return send(res, 200, board.accept(parts[1], b.token, b), origin);
       if (parts[0] === "invites" && parts[2] === "pocket") return send(res, 200, board.setPocket(parts[1], b.token, b.plan), origin);
       if (parts[0] === "invites" && parts[2] === "cancel") return send(res, 200, board.cancel(parts[1], b.token), origin);
@@ -280,14 +297,16 @@ const server = createServer(async (req, res) => {
     if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
     const refusal = limits.refusal(ip, address);
     if (refusal) return send(res, 429, { error: refusal }, origin);
-    limits.record(ip, address);
     const txHash = await pay(address);
+    // Counted only once paid: a refused or failed payment does not use up the visitor's turn.
+    limits.record(ip, address);
     console.log(`${new Date().toISOString()} paid ${AMOUNT_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
     return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA), usd: String(USD_AMOUNT) }, origin);
   } catch (error) {
     if (error instanceof BoardError) return send(res, error.status, { error: error.message }, origin);
     console.error(`${new Date().toISOString()} ${String(error?.message ?? error).slice(0, 300)}`);
-    return send(res, error?.status ?? 502, { error: error?.status ? error.message : "the faucet could not send right now; try again in a minute" }, origin);
+    const status = httpStatus(error);
+    return send(res, status, { error: status !== 502 ? String(error.message) : "the faucet could not send right now; try again in a minute" }, origin);
   }
 });
 
@@ -298,26 +317,48 @@ const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
 /** Below this many visitors left, the faucet says it is low (/health) and the app warns. */
 const LOW_VISITORS = Number(env("FAUCET_LOW_VISITORS", "5"));
 const KEEPER_MIN_ADA_EACH = 1_500_000n;
+/** Scheduled outputs the executor will not try again (refused, or not worth it), by out-ref. */
+const skipped = new Map();
 async function keep() {
-  const { executeSchedule, findSchedules } = await import("kaja-off-chain");
+  const { executeSchedule, findSchedules, scheduledPaymentAddress, tusdAsset, unitOf } = await import("kaja-off-chain");
   const tip = await tipTime();
-  // Only schedules that carry the ADA their installments need (the
-  // beneficiary's minimum and the fee): any other would cost this wallet ADA
-  // at every installment, and anyone can create one.
-  const due = (await findSchedules(provider, "preprod")).filter((x) => x.schedule.due <= tip && x.schedule.adaEach >= KEEPER_MIN_ADA_EACH);
-  for (const { utxo, schedule } of due.slice(0, 10)) {
+  const facts = { now: tip, scriptAddress: scheduledPaymentAddress("preprod"), unit: unitOf(tusdAsset()), minAdaEach: KEEPER_MIN_ADA_EACH };
+  for (const [ref, at] of skipped) if (Date.now() - at > 86_400_000) skipped.delete(ref);
+  const all = await findSchedules(provider, "preprod");
+  for (const item of all) {
+    const ref = `${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`;
+    if (skipped.has(ref)) continue;
+    // Only what the script would accept, in the test dollar, carrying the ADA it needs.
+    const why = soundSchedule(item, facts);
+    if (why === "not due") continue;
+    if (why) {
+      skipped.set(ref, Date.now());
+      continue;
+    }
+    // Built and sent in turn with the faucet's other payments; one that fails
+    // is not tried again, and the next one goes on.
     const job = queue.then(async () => {
-      const built = await executeSchedule({ provider, network: "preprod", wallet }, utxo, await tipTime());
+      const built = await executeSchedule({ provider, network: "preprod", wallet }, item.utxo, await tipTime());
+      if (!paysForItself(built, item.schedule)) throw Object.assign(new Error("its fee and ADA exceed what it carries"), { skip: true });
       await built.sign();
       await built.submit();
-      for (let i = 0; i < 40; i++) {
-        if ((await provider.fetchUTxOs(built.txHash).catch(() => [])).length > 0) break;
-        await wait(3000);
-      }
-      console.log(`${new Date().toISOString()} executed an installment of ${schedule.amount} to ${schedule.beneficiary.slice(0, 20)}… in ${built.txHash}`);
+      return built.txHash;
     });
-    queue = job.catch(() => {});
-    await job.catch((error) => console.error(`${new Date().toISOString()} keeper: ${String(error?.message ?? error).slice(0, 200)}`));
+    // The next payment waits until the chain shows this one (it spends its change).
+    queue = job
+      .then(async (txHash) => {
+        for (let i = 0; i < 40; i++) {
+          if ((await provider.fetchUTxOs(txHash).catch(() => [])).length > 0) break;
+          await wait(3000);
+        }
+      })
+      .catch(() => {});
+    const txHash = await job.catch((error) => {
+      skipped.set(ref, Date.now());
+      console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… skipped: ${String(error?.message ?? error).slice(0, 160)}`);
+      return null;
+    });
+    if (txHash) console.log(`${new Date().toISOString()} executed an installment of ${item.schedule.amount} to ${item.schedule.beneficiary.slice(0, 20)}… in ${txHash}`);
   }
 }
 async function tipTime() {

@@ -10,6 +10,12 @@ import { join } from "node:path";
 
 const MAX_INVITES = 5_000;
 const MAX_REQUESTS = 20_000;
+/** Records one invitation may hold (requests and reported payments). */
+const MAX_PER_INVITE = 200;
+/** Invitations one connection may create in a day. */
+const INVITES_PER_IP_PER_DAY = 30;
+/** An open or cancelled invitation is dropped this long after it was made. */
+const PURGE_AFTER_MS = 48 * 3_600_000;
 const MAX_PLAN = 20_000;
 /** An invitation can be accepted for a day after it is made, and only once. */
 const INVITE_TTL_MS = 24 * 3_600_000;
@@ -25,12 +31,24 @@ export class BoardError extends Error {
   }
 }
 
+/** An HTTP status for an error: its own when it is one (400 to 599), else 502. */
+export function httpStatus(error) {
+  const status = error?.status;
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+}
+
+/** A map with no prototype, so no key ("__proto__", "constructor") reaches Object's. */
+const table = (from = {}) => Object.assign(Object.create(null), from);
+const own = (map, key) => typeof key === "string" && Object.hasOwn(map, key) ? map[key] : undefined;
+
 export class Board {
   /** `dir`: where the board is kept (one JSON file); none keeps it in memory. */
   constructor(dir) {
     this.file = dir ? join(dir, "board.json") : null;
-    this.data = { invites: {}, requests: {} };
-    if (this.file && existsSync(this.file)) this.data = JSON.parse(readFileSync(this.file, "utf-8"));
+    let data = { invites: {}, requests: {} };
+    if (this.file && existsSync(this.file)) data = JSON.parse(readFileSync(this.file, "utf-8"));
+    this.data = { invites: table(data.invites), requests: table(data.requests) };
+    this.created = new Map();
     if (dir) mkdirSync(dir, { recursive: true });
   }
 
@@ -41,8 +59,9 @@ export class Board {
   }
 
   #invite(inviteId, tokenValue) {
-    const invite = this.data.invites[inviteId];
+    const invite = own(this.data.invites, inviteId);
     if (!invite) throw new BoardError(404, "no such invitation");
+    if (typeof tokenValue !== "string" || tokenValue.length === 0) throw new BoardError(403, "wrong token");
     const side = tokenValue === invite.ownerToken ? "owner" : tokenValue === invite.managerToken ? "manager" : null;
     if (!side) throw new BoardError(403, "wrong token");
     return { invite, side };
@@ -55,7 +74,13 @@ export class Board {
   }
 
   /** The owner invites a manager: returns the invitation's id and both tokens. */
-  createInvite({ shop, name }, now = Date.now()) {
+  createInvite({ shop, name }, now = Date.now(), ip = "?") {
+    this.purge(now);
+    const day = new Date(now).toISOString().slice(0, 10);
+    const key = `${day}|${ip}`;
+    if ((this.created.get(key) ?? 0) >= INVITES_PER_IP_PER_DAY) throw new BoardError(429, "too many invitations today; try again tomorrow");
+    this.created.set(key, (this.created.get(key) ?? 0) + 1);
+    if (this.created.size > 10_000) this.created.delete(this.created.keys().next().value);
     if (Object.keys(this.data.invites).length >= MAX_INVITES) throw new BoardError(507, "the board is full");
     const invite = { id: id(), shop: text(shop, 60), name: text(name, 40), createdAt: now, status: "open", ownerToken: token(), managerToken: token() };
     this.data.invites[invite.id] = invite;
@@ -110,6 +135,7 @@ export class Board {
     if (!isTestAddress(to)) throw new BoardError(400, "a preprod address is needed");
     if (typeof amount !== "string" || !/^\d{1,18}$/.test(amount) || amount === "0") throw new BoardError(400, "an amount in units is needed");
     if (Object.keys(this.data.requests).length >= MAX_REQUESTS) throw new BoardError(507, "the board is full");
+    this.#roomFor(invite);
     const open = Object.values(this.data.requests).filter((r) => r.invite === invite.id && r.status === "pending").length;
     if (open >= 20) throw new BoardError(429, "too many pending requests");
     const r = { id: id(), invite: invite.id, to, toName: text(toName, 40), amount, note: text(note, 120), createdAt: now, status: "pending" };
@@ -130,10 +156,35 @@ export class Board {
     if (typeof amount !== "string" || !/^\d{1,18}$/.test(amount) || amount === "0") throw new BoardError(400, "an amount in units is needed");
     if (typeof tx !== "string" || !/^[0-9a-f]{64}$/.test(tx)) throw new BoardError(400, "the payment's transaction is needed");
     if (Object.keys(this.data.requests).length >= MAX_REQUESTS) throw new BoardError(507, "the board is full");
+    this.#roomFor(invite);
     const r = { id: id(), invite: invite.id, to, toName: text(toName, 40), amount, note: text(note, 120), createdAt: now, status: "paid", tx };
     this.data.requests[r.id] = r;
     this.#save();
     return r;
+  }
+
+  /** An invitation holds at most `MAX_PER_INVITE` requests and reported payments. */
+  #roomFor(invite) {
+    const held = Object.values(this.data.requests).filter((r) => r.invite === invite.id).length;
+    if (held >= MAX_PER_INVITE) throw new BoardError(429, "this invitation holds too many records");
+  }
+
+  /**
+   * Drop invitations nobody will use: open (they expire after a day) or
+   * cancelled, made more than `PURGE_AFTER_MS` ago, with their requests.
+   */
+  purge(now = Date.now()) {
+    let dropped = 0;
+    for (const [key, invite] of Object.entries(this.data.invites)) {
+      if ((invite.status === "open" || invite.status === "cancelled") && now - invite.createdAt > PURGE_AFTER_MS) {
+        delete this.data.invites[key];
+        dropped += 1;
+      }
+    }
+    if (dropped === 0) return 0;
+    for (const [key, r] of Object.entries(this.data.requests)) if (!Object.hasOwn(this.data.invites, r.invite)) delete this.data.requests[key];
+    this.#save();
+    return dropped;
   }
 
   /** Either side lists an invitation's requests, newest first. */
@@ -147,7 +198,7 @@ export class Board {
 
   /** The owner answers: approved (with the payment's transaction) or rejected. */
   answer(requestId, tokenValue, { status, tx }, now = Date.now()) {
-    const r = this.data.requests[requestId];
+    const r = own(this.data.requests, requestId);
     if (!r) throw new BoardError(404, "no such request");
     const { side } = this.#invite(r.invite, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner answers");

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { clientIp, isTestAddress, Limits } from "./limits.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { clientIp, isTestAddress, Limits, sameSiteJson } from "./limits.mjs";
 
 const a = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 const b = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
@@ -43,4 +47,22 @@ test("the visitor's IP comes from the proxy's header only behind the proxy", () 
   assert.equal(clientIp({ "x-forwarded-for": "6.6.6.6, 203.0.113.7" }, "::1"), "203.0.113.7");
   assert.equal(clientIp({ "x-forwarded-for": "6.6.6.6" }, "198.51.100.2"), "198.51.100.2");
   assert.equal(clientIp({}, "127.0.0.1"), "127.0.0.1");
+});
+
+test("the limits survive a restart: they are kept on disk", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kaja-limits-"));
+  const file = join(dir, "limits.json");
+  const first = new Limits({ everyMs: 600_000, file });
+  first.record("1.2.3.4", a, 1_000_000);
+  const second = new Limits({ everyMs: 600_000, file });
+  assert.match(second.refusal("1.2.3.4", b, 1_000_000 + 60_000), /one request every/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("writes are JSON, and not from another site", () => {
+  assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "same-origin" }), true);
+  assert.equal(sameSiteJson({ "content-type": "application/json; charset=utf-8" }), true);
+  assert.equal(sameSiteJson({ "content-type": "text/plain", "sec-fetch-site": "same-origin" }), false);
+  assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "cross-site" }), false);
+  assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "same-site" }), false);
 });

@@ -48,8 +48,11 @@ export class Robots {
   constructor({ board, dir, chain, now = () => Date.now(), maxActive = 10, perIpPerDay = 3, payAfterMs = PAY_AFTER_MS, askAfterMs = ASK_AFTER_MS }) {
     Object.assign(this, { board, chain, now, maxActive, perIpPerDay, payAfterMs, askAfterMs });
     this.file = dir ? join(dir, "robots.json") : null;
-    this.data = { next: 0, robots: {} };
-    if (this.file && existsSync(this.file)) this.data = JSON.parse(readFileSync(this.file, "utf-8"));
+    this.data = { next: 0, robots: Object.create(null) };
+    if (this.file && existsSync(this.file)) {
+      const saved = JSON.parse(readFileSync(this.file, "utf-8"));
+      this.data = { next: saved.next ?? 0, robots: Object.assign(Object.create(null), saved.robots) };
+    }
     if (dir) mkdirSync(dir, { recursive: true });
     this.wallets = new Map();
     this.busy = false;
@@ -66,7 +69,7 @@ export class Robots {
     const invite = this.board.getInvite(inviteId, managerToken);
     if (invite.side !== "manager") throw new BoardError(403, "the manager's link is needed");
     if (invite.status !== "open") throw new BoardError(409, "the invitation was already answered");
-    if (this.data.robots[inviteId]) return this.status(inviteId, managerToken);
+    if (Object.hasOwn(this.data.robots, inviteId)) return this.status(inviteId, managerToken);
     const now = this.now();
     const all = Object.values(this.data.robots);
     if (all.filter((r) => r.state !== "done").length >= this.maxActive) throw new BoardError(429, "too many test managers at work; try again in a few minutes");
@@ -91,8 +94,8 @@ export class Robots {
   }
 
   status(inviteId, managerToken) {
-    const r = this.data.robots[inviteId];
-    if (!r || r.token !== managerToken) throw new BoardError(404, "no such test manager");
+    const r = typeof inviteId === "string" && Object.hasOwn(this.data.robots, inviteId) ? this.data.robots[inviteId] : undefined;
+    if (!r || typeof managerToken !== "string" || !managerToken || r.token !== managerToken) throw new BoardError(404, "no such test manager");
     return { state: r.state, ...(r.address ? { code: pairingCode(inviteId, r.address) } : {}) };
   }
 

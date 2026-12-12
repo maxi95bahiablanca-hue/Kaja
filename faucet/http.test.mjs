@@ -1,0 +1,67 @@
+// The faucet's HTTP routes, with the real server: hostile ids and writes from
+// other sites. Runs offline (a throwaway wallet; nothing it does here reaches
+// the chain).
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+
+import { MeshWallet } from "@meshsdk/core";
+
+const dir = mkdtempSync(join(tmpdir(), "kaja-faucet-"));
+const port = 3900 + Math.floor(Math.random() * 90);
+const base = `http://127.0.0.1:${port}`;
+let server;
+
+before(async () => {
+  const brewed = MeshWallet.brew();
+  writeFileSync(join(dir, "wallet.json"), JSON.stringify({ mnemonic: Array.isArray(brewed) ? brewed.join(" ") : String(brewed) }), { mode: 0o600 });
+  server = spawn(process.execPath, ["server.mjs"], {
+    cwd: new URL(".", import.meta.url).pathname,
+    env: { ...process.env, FAUCET_WALLET_FILE: join(dir, "wallet.json"), FAUCET_DATA_DIR: join(dir, "data"), FAUCET_PORT: String(port), RECYCLE: "off", KEEPER: "off", DEMETER_PROJECT_ID: "" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the faucet did not start")), 30_000);
+    server.stdout.on("data", (chunk) => String(chunk).includes("Kaja faucet on") && (clearTimeout(timer), resolve()));
+    server.on("exit", (code) => reject(new Error(`the faucet exited with ${code}`)));
+  });
+});
+
+after(() => {
+  server?.kill();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const post = (path, body, headers = { "content-type": "application/json", "sec-fetch-site": "same-origin" }) =>
+  fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+
+test("an id like __proto__ or constructor is not an invitation, and the faucet stays up", async () => {
+  for (const id of ["__proto__", "constructor", "toString"]) {
+    const r = await post(`/grifo/invites/${id}/cancel`, {});
+    assert.equal(r.status, 404, id);
+    assert.equal((await post(`/grifo/requests/${id}`, { token: "x", status: "approved" })).status, 404);
+    assert.equal((await fetch(`${base}/grifo/robots/${id}?token=x`)).status, 404);
+  }
+  // Nothing leaked into every object: a new invitation is open, and the server answers.
+  const created = await (await post("/grifo/invites", { shop: "Café", name: "Lucía" })).json();
+  const invite = await (await fetch(`${base}/grifo/invites/${created.id}?token=${created.ownerToken}`)).json();
+  assert.equal(invite.status, "open");
+  assert.equal({}.status, undefined);
+});
+
+test("an empty token is no token", async () => {
+  const created = await (await post("/grifo/invites", { shop: "Café", name: "Lucía" })).json();
+  assert.equal((await post(`/grifo/invites/${created.id}/cancel`, { token: "" })).status, 403);
+  assert.equal((await post(`/grifo/invites/${created.id}/cancel`, {})).status, 403);
+});
+
+test("writes come as JSON from the site itself: a simple cross-site POST is refused", async () => {
+  assert.equal((await post("/grifo/invites", { shop: "x", name: "y" }, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await post("/grifo/invites", { shop: "x", name: "y" }, { "content-type": "application/json", "sec-fetch-site": "cross-site" })).status, 415);
+  assert.equal((await post("/grifo", { address: "addr_test1x" }, { "content-type": "application/x-www-form-urlencoded" })).status, 415);
+  // Without a browser (no Sec-Fetch-Site), JSON is accepted.
+  assert.equal((await post("/grifo/invites", { shop: "x", name: "y" }, { "content-type": "application/json" })).status, 200);
+});
