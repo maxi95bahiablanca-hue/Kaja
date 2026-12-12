@@ -389,7 +389,7 @@ const server = createServer(async (req, res) => {
 const KEEPER = env("KEEPER", CHAIN_KEY ? "on" : "off") === "on";
 /** Below this many visitors left, the faucet says it is low (/health) and the app warns. */
 const LOW_VISITORS = Number(env("FAUCET_LOW_VISITORS", "5"));
-const KEEPER_MIN_ADA_EACH = 1_500_000n;
+const KEEPER_MIN_ADA_EACH = 2_000_000n;
 /** Scheduled outputs the executor will not try again (refused, or not worth it), by out-ref. */
 // Installments the executor leaves alone for a day: the script would not take
 // them, or they do not pay for themselves. Kept on disk across restarts. A

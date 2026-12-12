@@ -540,7 +540,7 @@ export function App() {
             onSheet={setSheet}
             onTab={setTab}
             invites={(shop.invites ?? []).map((inv) => ({ inv, state: inviteState[inv.id] }))}
-            soon={(schedules ?? []).filter((x) => x.schedule.due - Date.now() < 24 * 3_600_000)}
+            soon={(schedules ?? []).filter((x) => !x.legacy && x.schedule.due - Date.now() < 24 * 3_600_000)}
             onCancelScheduled={(item, title) =>
               void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
             }
@@ -916,7 +916,7 @@ function Agenda(p: {
             <div className="ic"><Icon name="calendar" /></div>
             <div className="meta">
               <div className="t">{nameOf(item.schedule.beneficiary)}</div>
-              <div className="s wrap">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}{item.schedule.due < Date.now() - 30 * 60_000 ? ` · ${t.agenda.late}` : ""}</div>
+              <div className="s wrap">{item.legacy ? t.agenda.legacy : <>{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}{item.schedule.due < Date.now() - 30 * 60_000 ? ` · ${t.agenda.late}` : ""}</>}</div>
             </div>
             <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
               <div className="amt">{money(item.schedule.amount, lang)}</div>

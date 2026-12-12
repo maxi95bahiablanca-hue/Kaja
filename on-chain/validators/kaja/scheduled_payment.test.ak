@@ -77,13 +77,16 @@ fn locked(s: Schedule, index: Int) -> Input {
   }
 }
 
+/// A payment out of the schedule, naming the schedule's own output (the
+/// transactions here spend output_reference(0)).
 fn at(address: Address, v) -> Output {
-  Output {
-    address,
-    value: v,
-    datum: transaction.NoDatum,
-    reference_script: None,
-  }
+  let tag: Data = output_reference(0)
+  Output { address, value: v, datum: InlineDatum(tag), reference_script: None }
+}
+
+/// The same payment, naming nothing.
+fn untagged(address: Address, v) -> Output {
+  Output { ..at(address, v), datum: transaction.NoDatum }
 }
 
 fn rest(s: Schedule, tokens: Int, lovelace: Int) -> Output {
@@ -574,6 +577,140 @@ test execute_rejects_a_negative_ada_each() fail {
           Schedule { ..s, due: due + 30 * day, remaining: 2 },
           2 * rent,
           deposit + 1,
+        ),
+      ],
+      validity_range: from(due),
+    },
+  )
+}
+
+// ---------------------------------------------------------------- naming the schedule
+
+// Double satisfaction across versions. Stopped because a payment that names
+// no schedule could be counted by another schedule's script in the same
+// transaction (an older version, with another address).
+test execute_rejects_a_payment_naming_no_schedule() fail {
+  run(
+    Some(schedule(3)),
+    Execute,
+    execute(
+      [untagged(landlord(), tusd(rent)), rest(next(), 2 * rent, deposit)],
+      due,
+    ),
+  )
+}
+
+// Stopped because a payment naming another schedule's output is that one's.
+test execute_rejects_a_payment_naming_another_schedule() fail {
+  let other: Data = output_reference(7)
+  run(
+    Some(schedule(3)),
+    Execute,
+    execute(
+      [
+        Output { ..at(landlord(), tusd(rent)), datum: InlineDatum(other) },
+        rest(next(), 2 * rent, deposit),
+      ],
+      due,
+    ),
+  )
+}
+
+// Stopped because after the last, what goes back must name this schedule too.
+test execute_rejects_giving_back_without_naming_the_schedule() fail {
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [locked(schedule(1), 0)],
+    outputs: [
+      at(landlord(), tusd(rent)),
+      untagged(owner(), assets.from_lovelace(deposit)),
+    ],
+    validity_range: from(due),
+  }
+  run(Some(schedule(1)), Execute, tx)
+}
+
+const other_policy = #"6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+
+/// A schedule that also holds 5 of another token.
+fn with_other(s: Schedule) -> Input {
+  let i = locked(s, 0)
+  Input {
+    ..i,
+    output: Output {
+      ..i.output,
+      value: assets.add(i.output.value, other_policy, "x", 5),
+    },
+  }
+}
+
+test execute_keeps_other_tokens_with_the_rest() {
+  run(
+    Some(schedule(3)),
+    Execute,
+    Transaction {
+      ..execute([], due),
+      inputs: [with_other(schedule(3))],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        Output {
+          ..rest(next(), 2 * rent, deposit),
+          value: assets.add(value(2 * rent, deposit), other_policy, "x", 5),
+        },
+      ],
+    },
+  )
+}
+
+// Stopped because the executor takes a token the schedule held besides the asset.
+test execute_rejects_taking_another_token() fail {
+  run(
+    Some(schedule(3)),
+    Execute,
+    Transaction {
+      ..execute([], due),
+      inputs: [with_other(schedule(3))],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        rest(next(), 2 * rent, deposit),
+        at(
+          from_verification_key(manager_key),
+          assets.from_asset(other_policy, "x", 5),
+        ),
+      ],
+    },
+  )
+}
+
+// Stopped because after the last, the other tokens go back to the owner too.
+test execute_rejects_keeping_another_token_after_the_last() fail {
+  run(
+    Some(schedule(1)),
+    Execute,
+    Transaction {
+      ..placeholder,
+      inputs: [with_other(schedule(1))],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        at(owner(), assets.from_lovelace(deposit)),
+      ],
+      validity_range: from(due),
+    },
+  )
+}
+
+test execute_gives_other_tokens_back_after_the_last() {
+  run(
+    Some(schedule(1)),
+    Execute,
+    Transaction {
+      ..placeholder,
+      inputs: [with_other(schedule(1))],
+      outputs: [
+        at(landlord(), tusd(rent)),
+        at(
+          owner(),
+          assets.add(assets.from_lovelace(deposit), other_policy, "x", 5),
         ),
       ],
       validity_range: from(due),

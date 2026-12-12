@@ -19,8 +19,8 @@ use cardano/transaction.{Transaction}
 use contracts_library/settings/utils.{get_settings_datum}
 use contracts_library/smart_wallet/withdrawal
 use kaja/billing.{
-  Prices, SubState, first_instant, last_instant, net_into_other_scripts,
-  paid_for, period_end_of, safe_outflow,
+  Prices, SubState, first_instant, net_into_other_scripts, paid_for,
+  period_end_of, safe_outflow,
 }
 
 /// - `wallet` / `wallet_token_name`: the safe.
@@ -47,8 +47,11 @@ validator subscription(
   protocol: Address,
 ) {
   /// Registration validates the parameters and the initial state: the first
-  /// period is free (paid until at most one period after the transaction),
-  /// and nothing is counted yet. Unregistration only when the rule leaves.
+  /// period is free (paid until at most one period after the transaction's
+  /// start), and nothing is counted yet. Only when the safe is created (its
+  /// token is minted in the same transaction): a rule removed and added back
+  /// later would otherwise start another free period with nothing counted.
+  /// Unregistration only when the rule leaves.
   publish(_redeemer: Data, certificate: Certificate, self: Transaction) {
     withdrawal.reference_publish(
       certificate,
@@ -58,13 +61,15 @@ validator subscription(
       withdrawal.Spender,
       fn(data) {
         expect state: SubState = data
+        expect Script(safe_hash) = wallet
         and {
+          (assets.quantity_of(self.mint, safe_hash, wallet_token_name) == 1)?,
           (max_base >= 0)?,
           (max_lot_price >= 0)?,
           (min_lot_size > 0)?,
           (period_offset >= 0)?,
           (period_offset < period_length)?,
-          (state.paid_until <= last_instant(self.validity_range) + period_length)?,
+          (state.paid_until <= first_instant(self.validity_range) + period_length)?,
           (state.period_end == 0)?,
           (state.loaded == 0)?,
           (state.lots_paid == 0)?,

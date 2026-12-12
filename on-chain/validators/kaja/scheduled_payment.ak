@@ -81,11 +81,14 @@ validator scheduled_payment {
           s.asset_policy,
           s.asset_name,
         )
+        // Only what names this schedule's own output counts: a payment for
+        // another schedule (of this version or another) cannot count here.
+        let tag: Data = own_ref
         let paid = list.foldl(
           self.outputs,
           0,
           fn(o, total) {
-            if o.address == s.beneficiary {
+            if o.address == s.beneficiary && o.datum == InlineDatum(tag) {
               total + assets.quantity_of(o.value, s.asset_policy, s.asset_name)
             } else {
               total
@@ -104,7 +107,7 @@ validator scheduled_payment {
           (paid >= s.amount)?,
           if s.remaining == 1 {
             // The last installment: everything left goes back to the owner.
-            gives_back(self.outputs, s.owner, own_input.output, s)
+            gives_back(self.outputs, s.owner, own_input.output, s, tag)
           } else {
             continues(self.outputs, own_address, own_input.output, s)
           }?,
@@ -118,9 +121,20 @@ validator scheduled_payment {
   }
 }
 
+/// Everything the schedule held but the installment's asset and ADA: its
+/// other tokens must stay, or come back, whole.
+fn other_tokens(input: Output, s: Schedule) {
+  assets.without_lovelace(input.value)
+    |> assets.add(
+        s.asset_policy,
+        s.asset_name,
+        -assets.quantity_of(input.value, s.asset_policy, s.asset_name),
+      )
+}
+
 /// The rest stays here: one output at this address with at least the ADA
-/// (less `ada_each`) and the rest of the asset, and the same datum but for
-/// the next due date and one installment less.
+/// (less `ada_each`), the rest of the asset and every other token it held,
+/// and the same datum but for the next due date and one installment less.
 fn continues(
   outputs: List<Output>,
   own_address: Address,
@@ -139,30 +153,47 @@ fn continues(
       s.asset_policy,
       s.asset_name,
     ) - s.amount)?,
+    holds_all(next.value, other_tokens(input, s))?,
   }
 }
 
-/// After the last installment, the owner's exact address gets back at least
-/// the ADA (less `ada_each`) and the rest of the asset.
+/// Whether `value` holds at least every token of `wanted`.
+fn holds_all(value, wanted) -> Bool {
+  list.all(
+    assets.flatten(wanted),
+    fn(t) {
+      let (policy, name, quantity) = t
+      assets.quantity_of(value, policy, name) >= quantity
+    },
+  )
+}
+
+/// After the last installment, the owner's exact address gets back, in
+/// outputs that name this schedule's own output, at least the ADA (less
+/// `ada_each`), the rest of the asset, and every other token it held.
 fn gives_back(
   outputs: List<Output>,
   owner: Address,
   input: Output,
   s: Schedule,
+  tag: Data,
 ) -> Bool {
-  let to_owner = list.filter(outputs, fn(o) { o.address == owner })
-  let lovelace = list.foldl(
-    to_owner,
-    0,
-    fn(o, t) { t + assets.lovelace_of(o.value) },
+  let to_owner = list.filter(
+    outputs,
+    fn(o) { o.address == owner && o.datum == InlineDatum(tag) },
   )
-  let rest = list.foldl(
+  let back = list.foldl(
     to_owner,
-    0,
-    fn(o, t) { t + assets.quantity_of(o.value, s.asset_policy, s.asset_name) },
+    assets.zero,
+    fn(o, t) { assets.merge(t, o.value) },
   )
   and {
-    (lovelace >= assets.lovelace_of(input.value) - s.ada_each)?,
-    (rest >= assets.quantity_of(input.value, s.asset_policy, s.asset_name) - s.amount)?,
+    (assets.lovelace_of(back) >= assets.lovelace_of(input.value) - s.ada_each)?,
+    (assets.quantity_of(back, s.asset_policy, s.asset_name) >= assets.quantity_of(
+      input.value,
+      s.asset_policy,
+      s.asset_name,
+    ) - s.amount)?,
+    holds_all(back, other_tokens(input, s))?,
   }
 }

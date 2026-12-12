@@ -26,6 +26,7 @@ import {
   cancelSchedule,
   closeWallet,
   createSchedule,
+  findLegacySchedules,
   findSchedules,
   type Schedule,
   createWallet,
@@ -721,9 +722,10 @@ export class KajaApp {
     return this.send(built, step, { signed: true });
   }
 
-  async schedules(): Promise<{ utxo: UTxO; schedule: Schedule }[]> {
-    const mine = await findSchedules(this.provider, NETWORK, this.address);
-    return mine.sort((a, b) => a.schedule.due - b.schedule.due);
+  /** The owner's scheduled payments, soonest first; those at an earlier version of the script (not executed any more) say so. */
+  async schedules(): Promise<{ utxo: UTxO; schedule: Schedule; legacy?: boolean }[]> {
+    const [mine, old] = await Promise.all([findSchedules(this.provider, NETWORK, this.address), findLegacySchedules(this.provider, NETWORK, this.address).catch(() => [])]);
+    return [...mine, ...old.map((x) => ({ ...x, legacy: true }))].sort((a, b) => a.schedule.due - b.schedule.due);
   }
 
   /** Set up a payment that makes itself: `count` installments, from the safe. */

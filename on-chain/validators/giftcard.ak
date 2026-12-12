@@ -1,5 +1,6 @@
 use aiken/collection/dict
 use aiken/collection/list
+use cardano/address
 use cardano/assets.{AssetName, PolicyId, from_asset}
 use cardano/transaction.{Input, OutputReference, Transaction, placeholder}
 use helpers.{
@@ -34,15 +35,16 @@ validator gift_card(token_name: ByteArray, utxo_ref: OutputReference) {
     let Transaction { inputs, mint, .. } = tx
     // Get all tokens of this policy minted/burned in this transaction and
     // ensure it's only one.
-    expect [Pair(asset_name, amount)] =
-      mint
-        |> assets.tokens(policy_id)
-        |> dict.to_pairs()
+    expect [Pair(asset_name, amount)] = mint
+      |> assets.tokens(policy_id)
+      |> dict.to_pairs()
     when rdmr is {
       Mint -> {
         // Check that we're spending the parameterised UTxO.
-        expect Some(_input) =
-          list.find(inputs, fn(input) { input.output_reference == utxo_ref })
+        expect Some(_input) = list.find(
+          inputs,
+          fn(input) { input.output_reference == utxo_ref },
+        )
         // Check that we're minting only one token of name `token_name`.
         amount == 1 && asset_name == token_name
       }
@@ -72,22 +74,33 @@ validator redeem(
   spend(
     _datum: Option<Data>,
     _redeemer: Data,
-    _input: OutputReference,
+    own_ref: OutputReference,
     tx: Transaction,
   ) {
-    let settings =
-      protocol_settings.read(tx, settings_policy, settings_token_name)
+    // One gift card per transaction: one burn releases one locked output, not
+    // every output of this script spent alongside it.
+    expect Some(own) = transaction.find_input(tx.inputs, own_ref)
+    let own_inputs = list.count(
+      tx.inputs,
+      fn(i) {
+        i.output.address.payment_credential == own.output.address.payment_credential
+      },
+    )
+    let settings = protocol_settings.read(
+      tx,
+      settings_policy,
+      settings_token_name,
+    )
     // Extract minted values from the transaction
     let Transaction { mint, .. } = tx
     // Get all tokens of this policy minted/burned in this transaction and
     // ensure it's only one.
-    expect [Pair(asset_name, amount)] =
-      mint
-        |> assets.tokens(policy_id)
-        |> dict.to_pairs()
+    expect [Pair(asset_name, amount)] = mint
+      |> assets.tokens(policy_id)
+      |> dict.to_pairs()
     // Check the protocol is live and we're burning only one token of name
     // `token_name`.
-    !settings.pause_protocol && amount == -1 && asset_name == token_name
+    !settings.pause_protocol && amount == -1 && asset_name == token_name && own_inputs == 1
   }
 
   else(_) {
@@ -98,9 +111,24 @@ validator redeem(
 // --------------------------------- TESTS --------------------------------------
 // ------------------------------------------------------------------------------
 
+/// The locked gift at this script, spent from mock_output_reference(index).
+fn locked_gift(index: Int) -> Input {
+  let i = mock_input(mock_output_reference(index))
+  Input {
+    ..i,
+    output: transaction.Output {
+      ..i.output,
+      address: address.from_script(
+        #"22222222222222222222222222222222222222222222222222222222",
+      ),
+    },
+  }
+}
+
 fn redeem_tx(burn: Int) -> Transaction {
   Transaction {
     ..placeholder,
+    inputs: [locked_gift(0)],
     mint: from_asset(test_policy_id, test_token_name, burn),
   }
 }
@@ -120,34 +148,31 @@ fn run_redeem(tx: Transaction) -> Bool {
 
 test success_mint() {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(utxo_ref)],
-      mint: from_asset(test_policy_id, test_token_name, 1),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(utxo_ref)],
+    mint: from_asset(test_policy_id, test_token_name, 1),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
 test fail_mint_with_wrong_amount() fail {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(utxo_ref)],
-      mint: from_asset(test_policy_id, test_token_name, 2),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(utxo_ref)],
+    mint: from_asset(test_policy_id, test_token_name, 2),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
 test fail_mint_without_param_utxo() fail {
   let utxo_ref = mock_output_reference(0)
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [mock_input(mock_output_reference(1))],
-      mint: from_asset(test_policy_id, test_token_name, 1),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_input(mock_output_reference(1))],
+    mint: from_asset(test_policy_id, test_token_name, 1),
+  }
   gift_card.mint(test_token_name, utxo_ref, Mint, test_policy_id, tx)
 }
 
@@ -172,4 +197,11 @@ test fail_redeem_without_settings_reference() fail {
 
 test fail_redeem_with_wrong_amount() fail {
   run_redeem(redeem_tx(-2) |> with_settings(False))
+}
+
+// Stopped because one burn releases one gift card: a second locked output
+// spent in the same transaction is not released with it.
+test fail_redeem_two_gifts_with_one_burn() fail {
+  let tx = redeem_tx(-1) |> with_settings(False)
+  run_redeem(Transaction { ..tx, inputs: [locked_gift(0), locked_gift(1)] })
 }

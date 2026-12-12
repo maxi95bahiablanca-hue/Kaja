@@ -43,6 +43,25 @@ export function scheduledPaymentScript(): PlutusScript {
 export const scheduledPaymentAddress = (network: NetworkInput): string =>
   serializePlutusScript(scheduledPaymentScript(), undefined, networkConfig(network).networkId).address;
 
+/**
+ * Earlier versions of the script, still holding schedules on preprod: v0
+ * (no ADA set aside per installment) and v1 (a payment did not name its
+ * schedule, so two schedules of different versions could share one). Their
+ * schedules are not executed any more; their owners can cancel them.
+ */
+const LEGACY_TITLES = ["kaja/legacy/scheduled_payment_v0.scheduled_payment_v0.spend", "kaja/legacy/scheduled_payment_v1.scheduled_payment_v1.spend"];
+
+export function legacyScheduledPaymentScripts(): PlutusScript[] {
+  if (bundledBlueprint === null) throw new Error("No blueprint was bundled into this build");
+  return LEGACY_TITLES.map((t) => ({ code: applyParamsToScript(findValidator(bundledBlueprint!, t), []), version: LANGUAGE_VERSION }));
+}
+
+const legacyAddresses = (network: NetworkInput) =>
+  legacyScheduledPaymentScripts().map((script) => ({ script, address: serializePlutusScript(script, undefined, networkConfig(network).networkId).address }));
+
+/** The datum a payment out of a schedule carries: the schedule's own output, which the script checks. */
+export const scheduleTag = (utxo: UTxO) => mConStr0([utxo.input.txHash, utxo.input.outputIndex]);
+
 /** A scheduled payment, as its datum holds it. Addresses in bech32. */
 export type Schedule = {
   owner: string;
@@ -64,7 +83,7 @@ export type Schedule = {
 };
 
 /** What a new schedule sets aside per installment: the beneficiary's minimum ADA and the fee, with room. */
-export const ADA_EACH = 1_600_000n;
+export const ADA_EACH = 2_200_000n;
 
 export const scheduleToData = (s: Schedule) =>
   mConStr0([
@@ -85,7 +104,9 @@ type PlutusJson = { int?: number | bigint; bytes?: string; fields?: PlutusJson[]
 export function scheduleOf(utxo: UTxO, network: NetworkInput): Schedule | null {
   try {
     const json = deserializeDatum<PlutusJson>(utxo.output.plutusData!);
-    const [owner, beneficiary, policy, name, amount, due, every, remaining, adaEach] = json.fields ?? [];
+    const fields = json.fields ?? [];
+    // v0 schedules have no ADA set aside: 8 fields.
+    const [owner, beneficiary, policy, name, amount, due, every, remaining, adaEach] = fields.length === 8 ? [...fields, { int: 0 }] : fields;
     const networkId = networkConfig(network).networkId;
     return {
       owner: serializeAddressObj(owner as never, networkId),
@@ -113,6 +134,22 @@ export async function findSchedules(
     .filter((u) => u.output.plutusData !== undefined)
     .map((u) => ({ utxo: inlineDatumOnly(u), schedule: scheduleOf(u, network) }))
     .filter((x): x is { utxo: UTxO; schedule: Schedule } => x.schedule !== null && (owner === undefined || x.schedule.owner === owner));
+}
+
+/**
+ * An owner's schedules at earlier versions of the script (they are not
+ * executed any more): to cancel, and get everything back.
+ */
+export async function findLegacySchedules(fetcher: IFetcher, network: NetworkInput, owner: string): Promise<{ utxo: UTxO; schedule: Schedule }[]> {
+  const found: { utxo: UTxO; schedule: Schedule }[] = [];
+  for (const { address } of legacyAddresses(network)) {
+    const utxos = await fetcher.fetchAddressUTxOs(address).catch(() => []);
+    for (const u of utxos) {
+      const schedule = u.output.plutusData !== undefined ? scheduleOf(u, network) : null;
+      if (schedule && schedule.owner === owner) found.push({ utxo: inlineDatumOnly(u), schedule });
+    }
+  }
+  return found;
 }
 
 const ADA_FOR_DATUM = (s: Schedule, network: NetworkInput, tokens: bigint) =>
@@ -197,7 +234,7 @@ export async function executeSchedule(input: ShopInput, utxo: UTxO, now: number,
   const next: Schedule = { ...s, due: s.due + s.every, remaining: s.remaining - 1 };
   const parts: PartEntry[] = [
     spend.plutus({ utxo, script: scheduledPaymentScript(), redeemer: { data: mConStr0([]) } }),
-    output({ address: s.beneficiary, value: [{ unit, quantity: s.amount.toString() }] }),
+    output({ address: s.beneficiary, value: [{ unit, quantity: s.amount.toString() }], datum: { type: "inline", data: scheduleTag(utxo) } }),
     s.remaining > 1
       ? output({
           address: scheduledPaymentAddress(input.network),
@@ -210,6 +247,7 @@ export async function executeSchedule(input: ShopInput, utxo: UTxO, now: number,
       : output({
           address: s.owner,
           value: [{ unit: "lovelace", quantity: left.toString() }, ...(rest > 0n ? [{ unit, quantity: rest.toString() }] : [])],
+          datum: { type: "inline", data: scheduleTag(utxo) },
         }),
     validity({ from, until: from + ttlMs }),
   ];
@@ -224,9 +262,11 @@ export async function cancelSchedule(input: ShopInput, utxo: UTxO): Promise<Buil
   const { changeAddress } = await builder.readPayer(input.wallet);
   const keyHash = paymentKeyHash(changeAddress);
   if (keyHash !== paymentKeyHash(s.owner)) throw new Error("Only the owner cancels");
+  // This version's, or an earlier one's (by the address it waits at).
+  const legacy = legacyAddresses(input.network).find((l) => l.address === utxo.output.address);
   return builder.build(
     [
-      spend.plutus({ utxo, script: scheduledPaymentScript(), redeemer: { data: mConStr1([]) } }),
+      spend.plutus({ utxo, script: legacy?.script ?? scheduledPaymentScript(), redeemer: { data: mConStr1([]) } }),
       output({ address: s.owner, value: utxo.output.amount }),
       guard.pubKey({ keyHash }),
     ],

@@ -565,7 +565,7 @@ for every shop's scheduled payments, each output governed by its own datum.
 
 | | |
 |---|---|
-| **Datum** | `Schedule { owner, beneficiary, asset_policy, asset_name, amount, due, every, remaining, ada_each }`: who cancels and gets the rest back (an address), who is paid (an exact address), the asset, each installment, the next due date (POSIX ms), the period between installments, how many are left, and the ADA each installment may take from the schedule (the beneficiary's minimum ADA and the executor's fee, set aside by the owner: 1.6 ADA in the app). |
+| **Datum** | `Schedule { owner, beneficiary, asset_policy, asset_name, amount, due, every, remaining, ada_each }`: who cancels and gets the rest back (an address), who is paid (an exact address), the asset, each installment, the next due date (POSIX ms), the period between installments, how many are left, and the ADA each installment may take from the schedule (the beneficiary's minimum ADA and the executor's fee, set aside by the owner: 2.2 ADA in the app, since a payment carries a datum that names its schedule). |
 | **Redeemers** | `Execute` (anyone) and `Cancel` (the owner). |
 
 **Execute.** Anyone may, so a service can pay on time; the rule decides where
@@ -908,11 +908,11 @@ the tests named for it do not notice, fails the check.
 | `tusd` | 5 | 5 |
 | `suppliers_only` | 17 | 17 |
 | `tars` | 5 | 5 |
-| `subscription` | 26 | 26 |
+| `subscription` | 28 | 28 |
 | `billing` (shared code) | 8 | 8 |
 | `subscription_gate` | 8 | 8 |
 | `deposit_from_safe` | 5 | 5 |
-| `scheduled_payment` | 23 | 23 |
+| `scheduled_payment` | 27 | 27 |
 | `pocket_rules` | 35 | 35 |
 | `script_store` | 3 | 3 |
 
@@ -1037,6 +1037,23 @@ the test tokens and the script store did not change).
 |---|---|---|---|
 | 7 | The load was measured as the net currency entering all other scripts together: currency parked in another script and taken out in the same transaction that loads a pocket cancelled the load, so a top-up crossing a step paid nothing; the same netting let currency reach a pocket from outside the safe through `deposit_from_safe`. | High (revenue) | Fixed: each script is counted on its own, and only where it gains (`withdraw_rejects_hiding_a_load_behind_another_script`, `deposit_rejects_tusd_moved_in_from_another_script`, `withdraw_counts_a_script_once_whatever_its_outputs`; three mutants). With it, `deposit_from_safe`'s own check that the safe is spent became implied (only the safe can give what enters the pocket); its two mutants no longer change any result and were dropped. |
 | 8 | The payment to the protocol was checked as the total paid to its address: two safes spent in one transaction, each owing the same amount, were both settled by one payment. | Medium (revenue) | Fixed: a payment counts for a safe only when its inline datum is that safe's script hash (`withdraw_rejects_a_payment_naming_another_safe`, `withdraw_rejects_a_payment_naming_no_safe`, `withdraw_accepts_the_payment_naming_this_safe`; three mutants). |
+
+A third review (12 December, 19 attack tests, kept in
+`on-chain/validators/kaja/caza.test.ak`, each now a rejected transaction)
+found these, all fixed with tests and mutants:
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 9 | The subscription's registration took an initial state in any transaction: the owner could remove the rule and add it back, starting another free period with nothing counted. | Medium-high (revenue) | Fixed: the rule registers only in the transaction that creates the safe (its token is minted there) (`publish_rejects_registering_outside_the_safes_creation`). Safes made before keep the gap. |
+| 10 | The free first period was measured from the end of the transaction's validity range, which the builder chooses (up to ~36 h ahead). | Low | Fixed: from its start (`publish_rejects_a_free_period_stretched_by_the_range_end`). |
+| 11 | Double satisfaction between versions of `scheduled_payment`: "one schedule per transaction" counts only its own address, so a schedule of an earlier version and one of this version to the same beneficiary could share one payment (and one giving back), the executor keeping the other. | Medium | Fixed: a payment (and what goes back to the owner) counts only when its inline datum names the schedule's own output (`execute_rejects_a_payment_naming_no_schedule`, `..._naming_another_schedule`, `execute_rejects_giving_back_without_naming_the_schedule`). The earlier versions (v0, v1) are retired: the executor runs only this one, and the app lists an owner's older schedules to cancel them (their scripts are kept in `validators/kaja/legacy/`, hashes checked in `off-chain/src/kaja/schedule.test.ts`). The named payment needs more ADA: 2.2 ADA per installment is set aside now (was 1.6). |
+| 12 | A schedule's continuation (and what goes back) protected only the asset and the ADA: any other token it held went to the first executor. | Low | Fixed: every other token stays, or goes back whole (`execute_rejects_taking_another_token`, `execute_rejects_keeping_another_token_after_the_last`). |
+| 13 | The example gift card (`giftcard.ak`, the template, not Kaja): one burn released every output of the script spent in the same transaction. | Low | Fixed: one gift card per transaction (`fail_redeem_two_gifts_with_one_burn`). |
+
+These change the `subscription`, `scheduled_payment` and gift-card scripts.
+None is in the deployment (the price Settings, the test tokens and the
+script store did not change), so nothing was redeployed: new safes and new
+schedules use them.
 
 ### Design decisions to be aware of
 

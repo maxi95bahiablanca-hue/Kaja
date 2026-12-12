@@ -234,18 +234,47 @@ fn register() -> Certificate {
   RegisterCredential { credential: Script(sub_hash), deposit: Never }
 }
 
-/// The safe's creation, valid until `until`, with the initial state `s`.
-fn creation(s: SubState, until: Int) -> Transaction {
+/// The safe's creation (its token minted), valid from `start` for a minute,
+/// with the initial state `s`.
+fn creation(s: SubState, start: Int) -> Transaction {
   Transaction {
     ..placeholder,
     outputs: [safe_output(0, s)],
-    validity_range: window(until - 60_000, until),
+    mint: assets.from_asset(safe_hash, safe_token_name, 1),
+    validity_range: window(start, start + 60_000),
   }
 }
 
 const paid = finish + 10 * day
 
 // ---------------------------------------------------------------- publish
+
+// Stopped because the rule is registered only with the safe's creation: added
+// back later, it would start another free period with nothing counted.
+test publish_rejects_registering_outside_the_safes_creation() fail {
+  publish_with(
+    lot_size,
+    0,
+    register(),
+    Transaction {
+      ..creation(state(noon + period - 1, 0, 0, 0), noon),
+      mint: assets.zero,
+    },
+  )
+}
+
+// The free period counts from the transaction's start, not from a far end of its range.
+test publish_rejects_a_free_period_stretched_by_the_range_end() fail {
+  publish_with(
+    lot_size,
+    0,
+    register(),
+    Transaction {
+      ..creation(state(noon + period + 30 * 3_600_000, 0, 0, 0), noon),
+      validity_range: window(noon, noon + 36 * 3_600_000),
+    },
+  )
+}
 
 test publish_accepts_the_first_period_free() {
   publish_with(
@@ -262,7 +291,7 @@ test publish_rejects_a_first_period_one_ms_longer() fail {
     lot_size,
     0,
     register(),
-    creation(state(noon + period, 0, 0, 0), noon),
+    creation(state(noon + period + 1, 0, 0, 0), noon),
   )
 }
 
