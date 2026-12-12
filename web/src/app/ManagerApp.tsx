@@ -77,7 +77,9 @@ export function ManagerApp(p: {
   }, [sync, refresh]);
 
   const mine = status?.managers[0];
-  const [whole, dec] = mine ? splitMoney(mine.left, lang) : ["", ""];
+  // What can be paid today: the day's limit left, but never more than the pocket holds.
+  const canPay = mine ? (mine.left < mine.balance ? mine.left : mine.balance) : 0n;
+  const [whole, dec] = mine ? splitMoney(canPay, lang) : ["", ""];
   const nameOf = (a: string) => view?.contacts.find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…${a.slice(-6)}`;
 
   return (
@@ -103,7 +105,7 @@ export function ManagerApp(p: {
               <div className="label">{t.manager.available}</div>
               <div className="big">{mine ? <>{whole}<small>{dec} USD</small></> : <span className="skeleton" />}</div>
               {mine && <div className="sub">{t.manager.ofPerDay(money(mine.cap, lang))} · {t.manager.inPocket(money(mine.balance, lang))}</div>}
-              {mine && <div className="meter" style={{ marginTop: 14 }}><span style={{ transform: `scaleX(${Number(mine.left) / Number(mine.cap || 1n)})` }} /></div>}
+              {mine && <div className="meter" style={{ marginTop: 14 }}><span style={{ transform: `scaleX(${Number(canPay) / Number(mine.cap || 1n)})` }} /></div>}
             </section>
             {status?.brake === "on" && <p className="err" style={{ margin: "14px 4px 0" }}>{t.manager.braked}</p>}
             <button className="btn accent" style={{ margin: "22px 0 8px" }} disabled={p.busy || !mine?.open || status?.brake === "on"} onClick={() => setPaying(true)}><Icon name="send" />{t.pay.title}</button>

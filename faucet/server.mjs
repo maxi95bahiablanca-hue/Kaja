@@ -109,10 +109,13 @@ async function balance() {
 let queue = Promise.resolve();
 function pay(address, { topup = false } = {}) {
   const job = queue.then(async () => {
-    if ((await balance()) < (MIN_BALANCE_ADA + (topup ? TOPUP_ADA : 0n) + AMOUNT_ADA * (1n + RESERVE_VISITORS)) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
+    // A visitor's payment keeps the reserve back; a top-up only the reserve itself.
+    if ((await balance()) < (MIN_BALANCE_ADA + (topup ? TOPUP_ADA + AMOUNT_ADA * RESERVE_VISITORS : AMOUNT_ADA * (1n + RESERVE_VISITORS))) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
     if (topup) {
-      const built = await builder.build([output({ address, value: { lovelace: (TOPUP_ADA - 20n) * ADA } }), output({ address, value: { lovelace: 20n * ADA } })], { payer: wallet });
+      // Two coins when it is enough for two (operations that run together spend one each).
+      const coins = TOPUP_ADA >= 40n ? [TOPUP_ADA - 20n, 20n] : [TOPUP_ADA];
+      const built = await builder.build(coins.map((ada) => output({ address, value: { lovelace: ada * ADA } })), { payer: wallet });
       await built.sign();
       await built.submit();
       return built.txHash;

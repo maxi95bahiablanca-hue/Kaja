@@ -520,7 +520,7 @@ export function App() {
             status={status}
             activity={activity}
             brakeState={brakeState}
-            settingUp={activity.some((a) => a.kind === "manager" && (a.status === "signing" || a.status === "waiting" || Date.now() - a.at < 180_000))}
+            settingUp={activity.filter((a) => a.kind === "manager" && (a.status === "signing" || a.status === "waiting" || Date.now() - a.at < 180_000)).map((a) => a.title)}
             busy={busy}
             onSheet={setSheet}
             onTab={setTab}
@@ -1149,7 +1149,8 @@ function Home(p: {
   status: AppStatus | null;
   activity: Activity[];
   brakeState: "off" | "on" | "starting" | "releasing" | "pending";
-  settingUp?: boolean;
+  /** Names of managers whose pocket is being given now. */
+  settingUp?: string[];
   busy: boolean;
   onSheet: (s: Sheet) => void;
   onTab: (t: Tab) => void;
@@ -1236,10 +1237,10 @@ function Home(p: {
             <button key={m.pocket.seedUtxo.txHash + i} className="card mgr" onClick={() => p.onSheet({ kind: "manager", i })}>
               <div className="name"><span className={`dot${s && !s.open ? " off" : ""}`} />{m.name}</div>
               {s && !s.open ? (
-                <div className="of" style={{ marginTop: 12 }}>{p.settingUp ? t.home.settingUp : t.home.closed}</div>
+                <div className="of" style={{ marginTop: 12 }}>{p.settingUp?.includes(m.name) && i === p.shop.managers.length - 1 ? t.home.settingUp : t.home.closed}</div>
               ) : (
                 <>
-                  <div className="left">{s ? money(s.left, lang) : "—"}</div>
+                  <div className="left">{s ? money(s.left < s.balance ? s.left : s.balance, lang) : "—"}</div>
                   <div className="of">{p.brakeState === "on" ? t.home.braked : s && s.balance === 0n ? t.home.noMoney : t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
                   <div className="meter"><span style={{ transform: `scaleX(${s ? Number(s.left) / Number(s.cap || 1n) : 0})` }} /></div>
                 </>

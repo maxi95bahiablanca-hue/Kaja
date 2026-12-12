@@ -241,7 +241,14 @@ export class KajaApp {
           return await task();
         } catch (error) {
           const text = `${String((error as Error)?.message ?? error)} ${String((error as { cause?: unknown })?.cause ?? "")}`;
-          if (attempt >= 2 || !/refused|BadInputs|All inputs are spent|already been included|OutsideValidity|ValueNotConserved/i.test(text)) throw error;
+          if (attempt >= 2) throw error;
+          // Short of test ADA in the coins it can use: a top-up, then once more.
+          if (/insufficient|not enough|are missing|no ADA-only UTxO|UTxO Balance Insufficient/i.test(text) && this.faucetUrl && this.kind === "browser") {
+            const have = (await this.balances()).ada;
+            if (!(await this.fundFromFaucet(this.faucetUrl, have + 1n, () => {}, { topup: true }).catch(() => false))) throw error;
+            continue;
+          }
+          if (!/refused|BadInputs|All inputs are spent|already been included|OutsideValidity|ValueNotConserved/i.test(text)) throw error;
           await pause(12_000);
         }
       }
@@ -465,7 +472,7 @@ export class KajaApp {
    * accepts, only the transaction that creates the pocket is left.
    */
   async preparePocket(shop: AppShop, m: { cap: bigint; suppliers: string[] }): Promise<PocketPlan> {
-    return this.exclusive(50_000_000n, async () => {
+    return this.exclusive(80_000_000n, async () => {
       const quiet: Step = () => {};
       const pocket = await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash: this.keyHash, ...m }), quiet);
       const input = this.input();
@@ -480,7 +487,7 @@ export class KajaApp {
     step: Step,
     opts: { prepared?: PocketPlan; noAda?: boolean } = {},
   ): Promise<ManagerEntry> {
-    return this.exclusive(50_000_000n, async () => {
+    return this.exclusive(80_000_000n, async () => {
       const managerKeyHash = deserializeAddress(m.managerAddress).pubKeyHash;
       // A pocket prepared for this invitation, if its seed is still there and its terms match.
       const ready =
@@ -598,8 +605,12 @@ export class KajaApp {
     const applyWhenReady = async (applyAfter: number, onStep: Step) => {
       const deadline = Date.now() + 10 * 60_000;
       for (;;) {
+        // Applied meanwhile (by the background apply of a pull, or elsewhere): nothing left to do.
+        const current = await brake.read();
+        if (!current.pending || current.pending.applyAfter !== applyAfter) return;
         const t = await this.tipTime();
-        if (t >= applyAfter) {
+        // A little after the instant, so the node's clock has passed it too.
+        if (t >= applyAfter + 20_000) {
           try {
             await this.send(await brake.apply(t), onStep);
             return;
