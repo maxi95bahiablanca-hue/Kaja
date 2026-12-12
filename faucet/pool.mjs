@@ -36,8 +36,11 @@ export function strayAction(lovelace, keptAt, now = Date.now()) {
 }
 
 /**
- * The processes in process group `pgid` that are this service's pool
- * browser: the runner (`runner`, the exact pool-fill.mjs) or a browser on its profile.
+ * The pool's processes to kill after a run (or a restart): the runner (this
+ * exact pool-fill.mjs, in process group `pgid`) and every process on the
+ * run's own profile (its browser, which runs in a process group of its own),
+ * whatever its group. Each as { pid, group }: `group` when the process leads
+ * its own group (kill the whole group), else null (kill the process only).
  */
 export function poolProcesses(pgid, profile, runner, proc = "/proc") {
   const out = [];
@@ -52,16 +55,26 @@ export function poolProcesses(pgid, profile, runner, proc = "/proc") {
       const stat = readFileSync(`${proc}/${pid}/stat`, "utf-8");
       // Fields after the command's closing parenthesis: state, ppid, pgrp, ...
       const pgrp = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
-      if (pgrp !== pgid) continue;
       const argv = readFileSync(`${proc}/${pid}/cmdline`, "utf-8").split("\0");
-      const isRunner = argv[1] === runner;
-      const browser = typeof profile === "string" && profile.length > 10 && argv.some((a) => a.includes(profile));
-      if (isRunner || browser) out.push(Number(pid));
+      const isRunner = pgrp === pgid && argv[1] === runner;
+      const onProfile = typeof profile === "string" && profile.length > 10 && argv.some((a) => a.includes(profile));
+      if (isRunner || onProfile) out.push({ pid: Number(pid), group: pgrp === Number(pid) ? pgrp : null });
     } catch {
       // Gone meanwhile.
     }
   }
   return out;
+}
+
+/** Kill what poolProcesses found: a group it leads, or the process alone. */
+export function killPool(found, kill = process.kill.bind(process)) {
+  for (const { pid, group } of found) {
+    try {
+      kill(group ? -group : pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 export class Pool {

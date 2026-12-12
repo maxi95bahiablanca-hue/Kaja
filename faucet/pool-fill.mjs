@@ -30,7 +30,10 @@ const log = (text) => console.log(`pool-fill ${((Date.now() - t0) / 1000).toFixe
 
 // The service makes the profile (and removes it, whatever happens here).
 const profile = process.env.POOL_PROFILE || mkdtempSync(join(tmpdir(), "kaja-pool-"));
-const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, protocolTimeout: 30 * 60_000, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"], userDataDir: profile });
+// Over a pipe, not a port: when this process dies (even killed), the browser
+// loses its pipe and exits with it. (It runs in its own process group: the
+// service also finds it by its profile.)
+const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, pipe: true, protocolTimeout: 30 * 60_000, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"], userDataDir: profile });
 
 /** A page whose requests to the service (only those) carry the pool's mark. */
 async function page(context = browser) {

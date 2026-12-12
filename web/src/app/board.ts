@@ -1,5 +1,7 @@
 // The shared board (served next to the faucet, see ../../../faucet): what an
 // owner and a manager hand each other. Public data only.
+import { timeoutSignal } from "./timeout";
+
 const BASE = (import.meta.env.VITE_FAUCET_URL ?? "").trim().replace(/\/+$/, "");
 
 export const hasBoard = BASE.length > 0;
@@ -42,7 +44,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown; t
     headers,
     body: init?.body ? JSON.stringify(init.body) : undefined,
     // Never waited for forever: a refresh waits for it.
-    signal: AbortSignal.timeout(30_000),
+    signal: timeoutSignal(30_000),
   });
   const body = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "board", status: response.status });

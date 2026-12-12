@@ -1,4 +1,6 @@
 // Asking the site's faucet for test funds. Light: no chain code, so it can be tested.
+import { timeoutSignal } from "./timeout";
+
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 
@@ -10,7 +12,7 @@ type Fetch = (url: string, init: { method: string; headers: Record<string, strin
 export async function askFaucet(fetchFn: Fetch, faucetUrl: string, address: string, topup: boolean): Promise<string> {
   const post = async (url: string) => {
     // Never waited for forever: the faucet answers within its own limits, or this gives up.
-    const response = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address }), signal: AbortSignal.timeout(150_000) });
+    const response = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address }), signal: timeoutSignal(150_000) });
     const body = ((await response.json().catch(() => ({}))) ?? {}) as { txHash?: string; error?: string };
     return { response, body };
   };

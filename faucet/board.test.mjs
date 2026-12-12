@@ -127,12 +127,25 @@ test("a request is taken before it is paid: a second tab cannot pay it again", (
   assert.equal(taken.status, "paying");
   // When it was taken, so the owner's app can show it again if it stays there.
   assert.equal(taken.payingAt, 1_000);
-  assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }), /being paid/);
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }, 2_000), /being paid/);
   // The payment did not go: back to pending, and it can be taken again.
-  assert.equal(board.answer(r.id, ownerToken, { status: "pending" }).status, "pending");
-  board.answer(r.id, ownerToken, { status: "paying" });
-  assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }).status, "approved");
-  assert.throws(() => board.answer(r.id, ownerToken, { status: "pending" }), /already answered/);
+  assert.equal(board.answer(r.id, ownerToken, { status: "pending" }, 3_000).status, "pending");
+  board.answer(r.id, ownerToken, { status: "paying" }, 4_000);
+  assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }, 5_000).status, "approved");
+  assert.throws(() => board.answer(r.id, ownerToken, { status: "pending" }, 6_000), /already answered/);
+});
+
+test("a request left paying by a page that never said how it went waits again after half an hour", () => {
+  const board = new Board();
+  const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
+  board.answer(r.id, ownerToken, { status: "paying" }, 1_000);
+  assert.equal(board.requests(id, managerToken, 1_000 + 29 * 60_000)[0].status, "paying");
+  assert.equal(board.requests(id, managerToken, 1_000 + 31 * 60_000)[0].status, "pending");
+  // Taken again, and its payment told: it stays.
+  board.answer(r.id, ownerToken, { status: "paying" }, 2 * 3_600_000);
+  board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }, 2 * 3_600_000 + 1);
+  assert.equal(board.requests(id, managerToken, 9 * 3_600_000)[0].status, "approved");
 });
 
 test("a request or a report to a script's address is refused: money there is no person's", () => {

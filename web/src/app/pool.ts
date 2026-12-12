@@ -1,5 +1,7 @@
 // A business already prepared, from the site's pool (faucet/pool.mjs), for a
 // visitor who opens the app in a new browser. Light: no chain code.
+import { timeoutSignal } from "./timeout";
+
 
 const SESSION = "kaja.app.session.v1";
 const OWNER_KEY = "kaja.demo-owner.v1";
@@ -42,7 +44,7 @@ export async function claimPrepared(faucetUrl: string, fetchFn: Fetch = (u, i) =
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ claimId }),
-    signal: AbortSignal.timeout(20_000),
+    signal: timeoutSignal(20_000),
   });
   if (!response.ok) return false;
   const { storage } = ((await response.json().catch(() => ({}))) ?? {}) as { storage?: Record<string, unknown> };

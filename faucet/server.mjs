@@ -25,7 +25,7 @@ import { Board, BoardError, httpStatus } from "./board.mjs";
 import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
-import { Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -333,13 +333,7 @@ const POOL_FILL = new URL("./pool-fill.mjs", import.meta.url).pathname;
   const last = readJsonOr(FILL_PID_FILE, null);
   // Only the processes of that group that are still the pool's (a pid is
   // reused: never another program's): its runner, or a browser on its profile.
-  if (last?.pgid > 1) for (const pid of poolProcesses(last.pgid, last.profile, POOL_FILL)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
+  if (last?.pgid > 1) killPool(poolProcesses(last.pgid, last.profile, POOL_FILL));
   if (typeof last?.profile === "string" && last.profile.startsWith(join(tmpdir(), "kaja-pool-"))) rmSync(last.profile, { recursive: true, force: true });
   if (typeof last?.out === "string" && last.out.startsWith(join(DATA_DIR, "pool-fill-"))) {
     // A business cut short by the restart: its words (kept by the browser as soon as it had them) go to the strays, so its ADA comes back.
@@ -442,12 +436,14 @@ async function fillPool() {
     } catch {
       // Without it, a restart in the middle leaves the browser to the timer below.
     }
+    // The runner's group, and its browser (in a group of its own) found by its profile.
     const killGroup = () => {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
         // Already gone.
       }
+      killPool(poolProcesses(child.pid, profile, POOL_FILL));
     };
     // Whole lines only (a chunk can cut a link in two), each with no link or address in it (a payment link's holds its key).
     const byLine = (each) => {

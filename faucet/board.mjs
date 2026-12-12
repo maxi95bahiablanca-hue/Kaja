@@ -13,6 +13,9 @@ import { join } from "node:path";
 
 const MAX_INVITES = 5_000;
 const MAX_REQUESTS = 20_000;
+/** How long a request may stay "paying" with no payment told before it waits again. */
+const PAYING_STALE_MS = 30 * 60_000;
+
 /** Records one invitation may hold (requests and reported payments). */
 const MAX_PER_INVITE = 200;
 /** Invitations one connection may create in a day. */
@@ -248,9 +251,27 @@ export class Board {
     return dropped;
   }
 
+  /**
+   * A request left "paying" by an owner's page that never said how it went
+   * (closed, cut off) waits again after half an hour, when no payment was
+   * told: by then its transaction (valid ten minutes) surely went or not, and
+   * the owner's page tells "approved" with it if it went.
+   */
+  #releaseStale(inviteId, now) {
+    let changed = false;
+    for (const r of Object.values(this.data.requests))
+      if (r.invite === inviteId && r.status === "paying" && !r.tx && now - (r.payingAt ?? r.answeredAt ?? 0) > PAYING_STALE_MS) {
+        Object.assign(r, { status: "pending", answeredAt: now });
+        delete r.payingAt;
+        changed = true;
+      }
+    if (changed) this.#save();
+  }
+
   /** Either side lists an invitation's requests, newest first. */
-  requests(inviteId, tokenValue) {
+  requests(inviteId, tokenValue, now = Date.now()) {
     const { invite } = this.#invite(inviteId, tokenValue);
+    this.#releaseStale(invite.id, now);
     return Object.values(this.data.requests)
       .filter((r) => r.invite === invite.id)
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -267,6 +288,7 @@ export class Board {
     if (!r) throw new BoardError(404, "no such request");
     const { side } = this.#invite(r.invite, tokenValue);
     if (side !== "owner") throw new BoardError(403, "only the owner answers");
+    this.#releaseStale(r.invite, now);
     const allowed = { pending: ["paying", "approved", "rejected"], paying: ["approved", "pending", "rejected"] }[r.status] ?? [];
     if (!["paying", "approved", "rejected", "pending"].includes(status)) throw new BoardError(400, "paying, approved, pending or rejected");
     if (!allowed.includes(status)) throw new BoardError(409, r.status === "paying" ? "it is being paid" : "already answered");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -111,7 +111,7 @@ test("a failed business's wallet with nothing in it yet is waited for half an ho
   assert.equal(strayAction(2_100_000n, 0, 25 * 3_600_000), "forget");
 });
 
-test("after a restart, only the pool's own processes of the old group are killed, never another program's", () => {
+test("after a run or a restart, the pool's runner and its browser (in its own group) are killed, never another program's", () => {
   const proc = mkdtempSync(join(tmpdir(), "kaja-proc-"));
   try {
     const fake = (pid, pgrp, argv, comm = "node") => {
@@ -121,13 +121,20 @@ test("after a restart, only the pool's own processes of the old group are killed
     };
     const runner = "/srv/kaja/faucet/pool-fill.mjs";
     fake(100, 100, ["node", runner]);
-    fake(101, 100, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-abc123"], "chrome (x)");
-    // The same group number reused by a customer's bot, and another copy of the runner elsewhere.
+    // Its browser, launched in a process group of its own, and a helper of it.
+    fake(150, 150, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-abc123"], "chrome (x)");
+    fake(151, 150, ["/opt/chrome/chrome", "--type=renderer", "--user-data-dir=/tmp/kaja-pool-abc123"]);
+    // The same group number reused by a customer's bot, another copy of the runner, another run's browser.
     fake(102, 100, ["node", "/opt/bot/index.js"]);
-    fake(200, 200, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
     fake(103, 100, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
-    assert.deepEqual(poolProcesses(100, "/tmp/kaja-pool-abc123", runner, proc).sort(), [100, 101]);
-    assert.deepEqual(poolProcesses(100, undefined, runner, proc), [100]);
+    fake(200, 200, ["node", "/tmp/other-clone/faucet/pool-fill.mjs"]);
+    fake(250, 250, ["/usr/bin/chrome", "--user-data-dir=/tmp/kaja-pool-zzz999"]);
+    const found = poolProcesses(100, "/tmp/kaja-pool-abc123", runner, proc).sort((a, b) => a.pid - b.pid);
+    assert.deepEqual(found, [{ pid: 100, group: 100 }, { pid: 150, group: 150 }, { pid: 151, group: null }]);
+    const killed = [];
+    killPool(found, (target) => killed.push(target));
+    assert.deepEqual(killed, [-100, -150, 151]);
+    assert.deepEqual(poolProcesses(100, undefined, runner, proc), [{ pid: 100, group: 100 }]);
   } finally {
     rmSync(proc, { recursive: true, force: true });
   }
