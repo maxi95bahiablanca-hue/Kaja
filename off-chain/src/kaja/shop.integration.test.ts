@@ -318,7 +318,7 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     const safeNow = (await findWalletUtxo(provider, safe, network))!;
     expect(rulesOutdated(safe, safeNow)).toBe(false);
     expect(rulesOutdated(pocket, (await findWalletUtxo(provider, pocket, network))!)).toBe(false);
-    expect(rulesOutdated({ ...safe, subscription: { ...safe.subscription, grace: safe.subscription.grace + 1 } }, safeNow)).toBe(true);
+    expect(rulesOutdated({ ...safe, subscription: { ...safe.subscription, maxBase: safe.subscription.maxBase + 1n } }, safeNow)).toBe(true);
     expect(await holdings(provider, operator.address, tusd)).toBe(0n);
 
     const pauseSettingsUtxo = async () => (await findSettingsUtxo(provider, pauseRef))!;
