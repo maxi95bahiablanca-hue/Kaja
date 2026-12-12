@@ -12,10 +12,10 @@
   --faint: #5f626a;
   --line: #e6e6e1;
   --line-2: #d6d6d0;
-  --accent: #0e8f61;
-  --accent-hover: #0b7d54;
+  --accent: #0b7a53;
+  --accent-hover: #086a47;
   --accent-ink: #ffffff;
-  --accent-text: #0a7a52;
+  --accent-text: #096a48;
   --accent-soft: rgba(14, 143, 97, 0.09);
   --stop: #b4400c;
   --stop-soft: rgba(180, 64, 12, 0.08);
@@ -212,6 +212,13 @@ button.card.row:hover { background: var(--hover); border-color: var(--line-2); }
 .contacts-strip::-webkit-scrollbar { display: none; }
 .contact-chip { flex: 0 0 auto; width: 72px; display: flex; flex-direction: column; align-items: center; gap: 6px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 .contact-chip .ic { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 15px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--ink); }
-.contact-chip .n { font-size: 12.5px; color: var(--ink); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contact-chip { width: 80px; }
+.contact-chip .n { font-size: 12.5px; line-height: 1.25; color: var(--ink); max-width: 80px; text-align: center; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .tag { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--faint); border: 1px solid currentColor; vertical-align: 2px; opacity: 0.85; }
 button.row { width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+
+.row.tech { display: block; }
+.row.tech summary { cursor: pointer; list-style: none; }
+.row.tech summary::-webkit-details-marker { display: none; }
+.row.tech > :not(summary) { margin-top: 6px; display: block; overflow-wrap: anywhere; }
+.row .meta .s.wrap { white-space: normal; }

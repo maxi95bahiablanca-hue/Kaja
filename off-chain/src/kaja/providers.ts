@@ -59,6 +59,9 @@ export async function awaitTx(
 ): Promise<void> {
   const deadline = Date.now() + (opts.timeoutMs ?? 300_000);
   let pending: Set<string> | undefined;
+  // A block takes about 20 s: ask after a few seconds, then less and less often.
+  let wait = 4_000;
+  await pause(wait);
   while (Date.now() < deadline) {
     try {
       if (pending === undefined) {
@@ -76,7 +79,8 @@ export async function awaitTx(
     } catch {
       // Not indexed yet.
     }
-    await pause(3_000);
+    wait = Math.min(Math.round(wait * 1.4), 10_000);
+    await pause(wait);
   }
   throw new Error(`Transaction ${txHash} was not confirmed in time`);
 }

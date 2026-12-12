@@ -57,7 +57,7 @@ type Sheet =
   | null;
 
 export type TrackFn = <R>(
-  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string },
+  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean },
   task: (step: Step) => Promise<R>,
 ) => Promise<R | undefined>;
 type Tab = "home" | "movements" | "agenda" | "more";
@@ -73,6 +73,12 @@ const initialLang = (): Lang => {
     // No storage: follow the browser.
   }
   return navigator.language?.startsWith("es") ? "es" : "en";
+};
+
+/** An example note fitting whom the money goes to (by the contact's kind), or a plain hint. */
+const notePlaceholder = (t: T, contacts: Contact[], address?: string) => {
+  const kind = contacts.find((c) => c.address === address)?.category;
+  return (kind && t.pay.notePhs[kind]) || t.pay.notePh;
 };
 
 export const isTestAddress = (a: string) => /^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(a.trim());
@@ -99,6 +105,7 @@ export function App() {
   });
   const [pendingRequests, setPendingRequests] = useState<{ request: PayRequest; i: number }[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[] | null>(null);
+  const brakeTarget = useRef(true);
   const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string; robotCode?: string }>>({});
   // A payment link this page was opened with: the recipient's screen.
   const [claim] = useState(() => (/cobrar=/.test(window.location.hash) ? { link: payLinkFromHash(window.location.hash) } : null));
@@ -112,10 +119,14 @@ export function App() {
     }
   }, [lang]);
 
+  // The business as it is now, for work that finishes later.
+  const shopRef = useRef<AppShop | null>(null);
+  shopRef.current = shop;
   const setShop = useCallback(
     (given: AppShop | null) => {
       // One contact per address, whatever path added it.
       const next = given?.contacts ? { ...given, contacts: given.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i) } : given;
+      shopRef.current = next;
       setShopState(next);
       if (kaja) saveShop(kaja.keyHash, next);
     },
@@ -133,6 +144,7 @@ export function App() {
         if (!prev) return prev;
         const given = change(prev);
         const next = given.contacts ? { ...given, contacts: given.contacts.filter((c, i, all) => all.findIndex((x) => x.address === c.address) === i) } : given;
+        shopRef.current = next;
         if (kaja) saveShop(kaja.keyHash, next);
         return next;
       });
@@ -181,7 +193,7 @@ export function App() {
     ];
     void (async () => {
       for (const x of plans) {
-        await track({ kind: "schedule", title: x.c.name, amount: -(x.amount * BigInt(x.count)), note: x.note, to: x.c.address, who: t.you }, async (step) => {
+        await track({ kind: "schedule", title: x.c.name, amount: -(x.amount * BigInt(x.count)), note: x.note, to: x.c.address, who: t.you, quiet: true }, async (step) => {
           // Set up in the background: a refusal (a coin the indexer still listed) is tried again.
           for (let attempt = 1; ; attempt++) {
             try {
@@ -245,6 +257,8 @@ export function App() {
       try {
         const { KajaApp } = await import("./chain");
         const k = how.kind === "browser" ? await KajaApp.connectBrowser() : await KajaApp.connectWallet(how.cip30);
+        // A wallet made in this browser tops itself up when an operation needs test ADA.
+        k.faucetUrl = FAUCET_URL;
         saveSession(how.kind === "browser" ? { kind: "browser" } : { kind: "wallet", wallet: how.wallet });
         // Rows left working by a closed page: done if a transaction went out, else dropped.
         const kept0 = loadActivity(k.keyHash)
@@ -346,7 +360,7 @@ export function App() {
       if (still || cancelled.has(old.key)) continue;
       if (next || old.remaining === 1) {
         const name = (shop.contacts ?? []).find((c) => c.address === old.beneficiary)?.name ?? `${old.beneficiary.slice(0, 14)}…`;
-        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, to: old.beneficiary, status: "done" });
+        paid.push({ id: `inst-${old.key}`, at: old.due, kind: "installment", title: name, amount: `-${old.amount}`, to: old.beneficiary, status: "done", ...(next ? { tx: next.utxo.input.txHash } : {}) });
       }
     }
     if (paid.length > 0)
@@ -400,7 +414,7 @@ export function App() {
 
   /** Run an operation as one row of the activity list, which changes state in place. */
   const track = useCallback(
-    async <T,>(row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string }, task: (step: Step) => Promise<T>): Promise<T | undefined> => {
+    async <T,>(row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean }, task: (step: Step) => Promise<T>): Promise<T | undefined> => {
       if (!kaja) return undefined;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const owner = kaja.keyHash;
@@ -423,6 +437,16 @@ export function App() {
         return result;
       } catch (error) {
         const why = explain(error);
+        if (row.quiet) {
+          // Work done in the background: a failure leaves no row and no message.
+          setActivity((list) => {
+            const next = list.filter((a) => a.id !== id);
+            saveActivity(owner, next);
+            return next;
+          });
+          console.warn("kaja: background", why);
+          return undefined;
+        }
         update({ status: "failed", error: why });
         setToast(why);
         return undefined;
@@ -433,6 +457,21 @@ export function App() {
     },
     [kaja, explain, refresh],
   );
+
+  // A brake change left half done (the page was closed before it was applied):
+  // a wallet made in this browser finishes it by itself, once in a while.
+  const lastBrakeFix = useRef(0);
+  useEffect(() => {
+    if (!kaja || !shop || kaja.kind !== "browser" || busy) return;
+    if (status?.brake !== "releasing" && status?.brake !== "pending") return;
+    if (activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"))) return;
+    if (Date.now() - lastBrakeFix.current < 180_000) return;
+    lastBrakeFix.current = Date.now();
+    const on = status.brake === "pending";
+    brakeTarget.current = on;
+    void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff, quiet: true }, (step) => kaja.setBrake(shop, on, step));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
 
   // ------------------------------------------------------------ screens
 
@@ -461,7 +500,8 @@ export function App() {
     );
 
   const brakeBusy = activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"));
-  const brakeState = brakeBusy ? (status?.brake === "on" ? "releasing" : "starting") : (status?.brake ?? "off");
+  // While the brake is being pulled or released, say which: by what was asked, not by the chain's state halfway.
+  const brakeState = brakeBusy ? (brakeTarget.current ? "starting" : "releasing") : (status?.brake ?? "off");
 
   return (
     <div className="app">
@@ -480,6 +520,7 @@ export function App() {
             status={status}
             activity={activity}
             brakeState={brakeState}
+            settingUp={activity.some((a) => a.kind === "manager" && (a.status === "signing" || a.status === "waiting" || Date.now() - a.at < 180_000))}
             busy={busy}
             onSheet={setSheet}
             onTab={setTab}
@@ -501,11 +542,9 @@ export function App() {
                 const withInvite = { ...entry, invite: { id: inv.id, ownerToken: inv.ownerToken, ...(inv.robot ? { robot: true } : {}) } };
                 const contacts = [...(shop.contacts ?? []), ...(inv.supplier && !(shop.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])];
                 // From the business as it is now: other work may have changed it meanwhile.
-                let next = shop;
-                updateShop((s) => {
-                  next = { ...s, managers: [...s.managers, withInvite], contacts: [...(s.contacts ?? []), ...(inv.supplier && !(s.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])], invites: (s.invites ?? []).filter((x) => x.id !== inv.id) };
-                  return next;
-                });
+                const s = shopRef.current ?? shop;
+                const next = { ...s, managers: [...s.managers, withInvite], contacts: [...(s.contacts ?? []), ...(inv.supplier && !(s.contacts ?? []).some((c) => c.address === inv.supplier!.address) ? [inv.supplier] : [])], invites: (s.invites ?? []).filter((x) => x.id !== inv.id) };
+                setShop(next);
                 await givePocket(inv.id, inv.ownerToken, managerViewToJson({ version: 1, shopName: shop.name, safe: shop.safe, pause: shop.pause, manager: withInvite, contacts }));
                 return next;
               }).then((next) => {
@@ -516,9 +555,11 @@ export function App() {
                 if (amount > 0n) void track({ kind: "topup", title: inv.name, amount: -amount, who: t.you }, (step) => kaja.topUp(next, i, amount, step));
               });
             }}
-            onBrake={() =>
-              void track({ kind: "brake", title: t.home.brake }, (step) => kaja.setBrake(shop, status?.brake === "pending" ? true : !(status?.brake === "on"), step))
-            }
+            onBrake={() => {
+              const on = status?.brake === "pending" ? true : !(status?.brake === "on");
+              brakeTarget.current = on;
+              void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff }, (step) => kaja.setBrake(shop, on, step));
+            }}
           />
         )}
         {tab === "movements" && (
@@ -535,6 +576,7 @@ export function App() {
             busy={busy}
             items={schedules}
             paid={activity.filter((a) => a.kind === "installment")}
+            setting={activity.filter((a) => a.kind === "schedule" && (a.status === "signing" || a.status === "waiting"))}
             onAdd={() => setSheet({ kind: "schedule" })}
             onCancel={(item, title) =>
               void track({ kind: "unschedule", title, who: t.you, note: seenKey(item) }, (step) => kaja.cancelScheduled(item.utxo, step)).then(() => void pollSchedules())
@@ -599,7 +641,7 @@ export function App() {
                     const name = t.team.robotName;
                     const supplier = (shop.contacts ?? []).find((c) => c.test);
                     const created = await createInvite(shop.name, name);
-                    await startRobot(created.id, created.managerToken);
+                    await startRobot(created.id, created.managerToken, lang);
                     const inv: PendingInvite = { ...created, name, cap: 50n * USD, supplier: supplier ? { name: supplier.name, address: supplier.address } : undefined, createdAt: Date.now(), robot: true };
                     updateShop((shop) => ({ ...shop, invites: [...(shop.invites ?? []), inv] }));
                     setTab("home");
@@ -625,6 +667,7 @@ export function App() {
           onApprove={() => {
             const { request, i } = sheet;
             setSheet(null);
+            setPendingRequests((list) => list.filter((x) => x.request.id !== request.id));
             const m = shop.managers[i];
             void track({ kind: "request", title: request.toName || `${request.to.slice(0, 14)}…`, amount: -BigInt(request.amount), note: request.note, who: m.name, to: request.to }, async (step) => {
               const tx = await kaja.payFromPocket(shop, i, request.to, BigInt(request.amount), request.note, step);
@@ -802,6 +845,7 @@ function Agenda(p: {
   busy: boolean;
   items: ScheduleItem[] | null;
   paid: Activity[];
+  setting?: Activity[];
   onAdd: () => void;
   onCancel: (item: ScheduleItem, title: string) => void;
 }) {
@@ -814,6 +858,13 @@ function Agenda(p: {
       <p className="legal" style={{ textAlign: "left", margin: "0 4px 4px" }}>{t.agenda.noticeText}</p>
       <div className="section-h"><h2>{t.agenda.upcoming}</h2></div>
       <div className="card">
+        {(p.setting ?? []).map((a) => (
+          <div key={a.id} className="row">
+            <div className="ic"><Icon name="loader" className="spin" /></div>
+            <div className="meta"><div className="t">{a.title}</div><div className="s">{t.agenda.setting}</div></div>
+            <div className="amt">{money(-BigInt(a.amount ?? "0"), lang)}</div>
+          </div>
+        ))}
         {items === null && <p className="empty"><Icon name="loader" className="spin" /></p>}
         {items?.length === 0 && <p className="empty">{t.agenda.empty}</p>}
         {items?.map((item) => (
@@ -821,7 +872,7 @@ function Agenda(p: {
             <div className="ic"><Icon name="calendar" /></div>
             <div className="meta">
               <div className="t">{nameOf(item.schedule.beneficiary)}</div>
-              <div className="s">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}</div>
+              <div className="s wrap">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}</div>
             </div>
             <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
               <div className="amt">{money(item.schedule.amount, lang)}</div>
@@ -880,9 +931,9 @@ function ScheduleSheet(p: {
           <button key={r} className={`chipbtn${repeat === r ? " on" : ""}`} onClick={() => setRepeat(r)}>{t.agenda.repeats[r]}</button>
         ))}
       </div>
-      <label className="field"><span className="k">{t.agenda.first}</span><input type="date" value={date} min={localDay(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
+      <label className="field"><span className="k">{repeat === "once" ? t.agenda.when : t.agenda.first}</span><input type="date" lang={lang === "es" ? "es-AR" : "en"} value={date} min={localDay(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
       {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
-      <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
+      <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={notePlaceholder(t, contacts, to)} maxLength={120} /></label>
       {amount ? <p className="hint">{t.agenda.total(money(total, lang))}</p> : null}
       <button className="btn accent" disabled={p.busy || !ok} onClick={() => amount && recipient && p.onSchedule({ beneficiary: to, name: recipient.name, amount, firstDue, every, count, note: note.trim(), save: recipient.isNew && recipient.name.length > 0 })}>
         {t.agenda.schedule(amount ? money(amount, lang) : "")}
@@ -1014,7 +1065,7 @@ function Preparing(p: {
     setFailed(false);
     if (FAUCET_URL) {
       setStage(1);
-      const ok = await p.track({ kind: "faucet", title: t.kinds.faucet }, (step) => kaja.fundFromFaucet(FAUCET_URL, START_ADA, step));
+      const ok = await p.track({ kind: "faucet", title: t.kinds.faucet, quiet: true }, (step) => kaja.fundFromFaucet(FAUCET_URL, START_ADA, step));
       if (ok === undefined && (await kaja.balances()).ada < 100_000_000n) {
         setFailed(true);
         return;
@@ -1098,6 +1149,7 @@ function Home(p: {
   status: AppStatus | null;
   activity: Activity[];
   brakeState: "off" | "on" | "starting" | "releasing" | "pending";
+  settingUp?: boolean;
   busy: boolean;
   onSheet: (s: Sheet) => void;
   onTab: (t: Tab) => void;
@@ -1184,11 +1236,11 @@ function Home(p: {
             <button key={m.pocket.seedUtxo.txHash + i} className="card mgr" onClick={() => p.onSheet({ kind: "manager", i })}>
               <div className="name"><span className={`dot${s && !s.open ? " off" : ""}`} />{m.name}</div>
               {s && !s.open ? (
-                <div className="of" style={{ marginTop: 12 }}>{t.home.closed}</div>
+                <div className="of" style={{ marginTop: 12 }}>{p.settingUp ? t.home.settingUp : t.home.closed}</div>
               ) : (
                 <>
                   <div className="left">{s ? money(s.left, lang) : "—"}</div>
-                  <div className="of">{t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
+                  <div className="of">{p.brakeState === "on" ? t.home.braked : s && s.balance === 0n ? t.home.noMoney : t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
                   <div className="meter"><span style={{ transform: `scaleX(${s ? Number(s.left) / Number(s.cap || 1n) : 0})` }} /></div>
                 </>
               )}
@@ -1303,14 +1355,15 @@ export function AmountInput({ lang, value, onChange, autoFocus }: { lang: Lang; 
 }
 
 function LoadSheet({ t, lang, busy, onClose, onLoad }: { t: T; lang: Lang; busy: boolean; onClose: () => void; onLoad: (amount: bigint) => void }) {
-  const [text, setText] = useState("1000");
+  const plain = (v: number) => v.toLocaleString(lang === "es" ? "es-AR" : "en-US");
+  const [text, setText] = useState(() => plain(1000));
   const amount = parseMoney(text, lang);
   return (
     <SheetFrame title={t.load.title} lede={t.load.lede} onClose={onClose}>
       <AmountInput lang={lang} value={text} onChange={setText} />
       <div className="chips">
         {[100, 500, 1000, 3000].map((v) => (
-          <button key={v} className={`chipbtn${text === String(v) ? " on" : ""}`} onClick={() => setText(String(v))}>{money(BigInt(v) * USD, lang)}</button>
+          <button key={v} className={`chipbtn${amount === BigInt(v) * USD ? " on" : ""}`} onClick={() => setText(plain(v))}>{money(BigInt(v) * USD, lang)}</button>
         ))}
       </div>
       <button className="btn accent" disabled={busy || !amount} onClick={() => amount && onLoad(amount)}>{t.load.button(amount ? money(amount, lang) : "")}</button>
@@ -1416,7 +1469,7 @@ function RecipientPicker(p: { t: T; lang: Lang; kaja: KajaApp; contacts: Contact
       )}
       <div className="seg" style={{ marginTop: 10 }}>
         {p.contacts.length > 0 && <span className="label" style={{ alignSelf: "center", marginRight: 4 }}>{t.contacts.other}:</span>}
-        <button className={`chipbtn${other === "handle" ? " on" : ""}`} onClick={() => setOther("handle")}>$ {t.contacts.handle.replace(/ \(.*\)/, "")}</button>
+        <button className={`chipbtn${other === "handle" ? " on" : ""}`} onClick={() => setOther("handle")}>{t.contacts.handle.replace(/ \(.*\)/, "")}</button>
         <button className={`chipbtn${other === "scan" ? " on" : ""}`} onClick={() => setOther("scan")}>{t.contacts.scan}</button>
         <button className={`chipbtn${other === "paste" ? " on" : ""}`} onClick={() => setOther("paste")}>{t.contacts.paste}</button>
         {p.onLink && <button className="chipbtn" onClick={p.onLink}><Icon name="send" small />{t.link.option}</button>}
@@ -1503,7 +1556,7 @@ function PaySheet(p: {
               ))}
             </div>
           )}
-          <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t.pay.notePh} maxLength={120} /></label>
+          <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={notePlaceholder(t, contacts, to?.address)} maxLength={120} /></label>
           <button
             className="btn accent"
             disabled={p.busy || !amount || amount > available}
@@ -1582,7 +1635,7 @@ function AddManagerSheet(p: {
       <label className="field" style={{ marginTop: 6 }}><span className="k">{t.team.cap}</span><input value={cap} onChange={(e) => setCap(e.target.value)} inputMode="decimal" /></label>
       <p className="label" style={{ margin: "8px 2px" }}>{t.team.supplier}</p>
       <label className="field"><span className="k">{t.team.supplierName}</span><input value={supName} onChange={(e) => setSupName(e.target.value)} maxLength={40} /></label>
-      <label className={`field${supAddress && !isTestAddress(supAddress) ? " bad" : ""}`}><span className="k">{t.team.supplierAddress}</span><input value={supAddress} onChange={(e) => setSupAddress(e.target.value.trim())} placeholder="addr_test1…" spellCheck={false} autoCapitalize="off" /></label>
+      <label className={`field${supAddress && !isTestAddress(supAddress) ? " bad" : ""}`}><span className="k">{t.team.supplierAddress}</span><input value={supAddress} onChange={(e) => setSupAddress(e.target.value.trim())} placeholder={t.team.supplierAddressPh} spellCheck={false} autoCapitalize="off" /></label>
       {!direct ? (
         <button
           className="btn accent"
@@ -1652,13 +1705,13 @@ function ManagerSheet(p: {
             {suppliers.map((a) => (
               <div key={a} className="row">
                 <div className="ic"><Icon name="store" small /></div>
-                <div className="meta"><div className="t">{nameOf(a)}</div><div className="s">{a.slice(0, 18)}…{a.slice(-6)}</div></div>
+                <div className="meta"><div className="t">{nameOf(a)}</div></div>
                 <button className="btn ghost sm" style={{ width: "auto" }} disabled={p.busy} onClick={() => p.onSuppliers(suppliers.filter((x) => x !== a), [])}>{t.team.remove}</button>
               </div>
             ))}
           </div>
           <label className="field" style={{ marginTop: 10 }}><span className="k">{t.team.supplierName}</span><input value={supName} onChange={(e) => setSupName(e.target.value)} maxLength={40} /></label>
-          <label className={`field${supAddress && !isTestAddress(supAddress) ? " bad" : ""}`}><span className="k">{t.team.supplierAddress}</span><input value={supAddress} onChange={(e) => setSupAddress(e.target.value.trim())} placeholder="addr_test1…" spellCheck={false} autoCapitalize="off" /></label>
+          <label className={`field${supAddress && !isTestAddress(supAddress) ? " bad" : ""}`}><span className="k">{t.team.supplierAddress}</span><input value={supAddress} onChange={(e) => setSupAddress(e.target.value.trim())} placeholder={t.team.supplierAddressPh} spellCheck={false} autoCapitalize="off" /></label>
           <button className="btn" disabled={p.busy || !isTestAddress(supAddress) || suppliers.includes(supAddress)} onClick={() => p.onSuppliers([...suppliers, supAddress], [{ name: supName.trim() || `${supAddress.slice(0, 12)}…`, address: supAddress }])}>
             <Icon name="plus" />{t.team.addSupplier}
           </button>
@@ -1687,7 +1740,7 @@ function AcceptedCard({ t, inv, address, robotCode, busy, onGive, onReject }: { 
       {inv.robot && robotCode && <p className="legal" style={{ margin: "-4px 0 12px" }}>{t.team.robotCode(robotCode)}</p>}
       <div style={{ display: "flex", gap: 10 }}>
         <button className="btn ghost sm" disabled={busy} onClick={onReject}>{t.invite.noMatch}</button>
-        <button className="btn accent sm" disabled={busy} onClick={onGive}>{t.invite.match}</button>
+        <button className="btn accent sm" disabled={busy} onClick={onGive}>{busy ? <Icon name="loader" className="spin" /> : null}{t.invite.match}</button>
       </div>
     </div>
   );
@@ -1786,21 +1839,25 @@ function More(p: {
         <button className="btn sm" style={{ marginTop: 10 }} disabled={p.busy} onClick={p.onPayAhead}>{t.more.payAhead}</button>
       </div>
 
-      <div className="section-h"><h2>{t.more.name}</h2></div>
-      <div className="card" style={{ padding: 14, display: "flex", gap: 10, alignItems: "center" }}>
+      <div className="card" style={{ marginTop: 18, padding: 14, display: "flex", gap: 10, alignItems: "center" }}>
         <label className="field" style={{ margin: 0, flex: 1 }}><span className="k">{t.more.name}</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></label>
         <button className="btn sm" style={{ width: "auto" }} disabled={!name.trim() || name.trim() === p.shop.name} onClick={() => p.onRename(name.trim())}>{t.onboarding.saveName}</button>
       </div>
 
       <div className="section-h"><h2>{t.more.wallet}</h2></div>
       <div className="card">
-        <a className="row" href={`${EXPLORER}/address/${kaja.address}`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+        <div className="row">
           <div className="ic"><Icon name="wallet" /></div>
           <div className="meta">
-            <div className="t">{kaja.address.slice(0, 16)}…{kaja.address.slice(-6)}</div>
-            <div className="s">{status ? `${(Number(status.ada) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 0 })} tADA · ${money(status.walletUsd, lang)}` : ""}</div>
+            <div className="t">{status ? money(status.walletUsd, lang) : "—"}</div>
+            <div className="s">{t.more.walletNote}</div>
           </div>
-        </a>
+        </div>
+        <details className="row tech">
+          <summary className="s">{t.more.tech}</summary>
+          <a className="s" href={`${EXPLORER}/address/${kaja.address}`} target="_blank" rel="noreferrer">{kaja.address.slice(0, 16)}…{kaja.address.slice(-6)}</a>
+          <div className="s">{status ? `${(Number(status.ada) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 0 })} tADA` : ""}</div>
+        </details>
         <button className="row" onClick={download}><div className="ic"><Icon name="download" /></div><div className="meta"><div className="t">{t.more.download}</div></div></button>
         <button className="row" onClick={() => fileInput.current?.click()}><div className="ic"><Icon name="file" /></div><div className="meta"><div className="t">{t.more.open}</div></div></button>
         <button className="row" onClick={() => p.setLang(lang === "es" ? "en" : "es")}><div className="ic"><Icon name="globe" /></div><div className="meta"><div className="t">{t.more.lang}</div></div></button>
@@ -1861,6 +1918,7 @@ function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shop
         <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.02em" }}>{money(BigInt(link.amount), lang)}</div>
         <div style={{ fontSize: 15, marginTop: 4 }}>{link.name}{link.note ? ` · ${link.note}` : ""}</div>
         <div className="label" style={{ marginTop: 10 }}>{state}</div>
+        <div className="legal" style={{ marginTop: 6 }}>{new Date(link.at).toLocaleString(lang === "es" ? "es-AR" : "en-US", { dateStyle: "long", timeStyle: "short", hourCycle: "h23" })}</div>
       </div>
       {link.state === "waiting" && (
         <>
@@ -1869,7 +1927,7 @@ function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shop
           <a className={`btn${canShare ? "" : " accent"}`} style={{ marginTop: 10, textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center" }} href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">{t.link.whatsapp}</a>
           <button className="btn" style={{ marginTop: 10 }} onClick={() => void navigator.clipboard?.writeText(p.url).then(() => p.onToast(t.link.copied)).catch(() => {})}>{t.link.copy}</button>
           <p className="legal" style={{ marginTop: 18 }}>{t.link.takeBackText}</p>
-          <button className="linkbtn" disabled={p.busy} onClick={p.onTakeBack}>{t.link.takeBack}</button>
+          <button className="btn ghost" disabled={p.busy} onClick={p.onTakeBack}>{t.link.takeBack}</button>
         </>
       )}
     </SheetFrame>
@@ -1991,10 +2049,12 @@ function ContactSheet(p: {
       </div>
       <div className="card">
         {c.alias && <div className="row"><div className="meta"><div className="s">{t.contact.alias}</div><div className="t">${c.alias}</div></div></div>}
-        <div className="row">
-          <div className="meta"><div className="s">{t.contact.address}</div><div className="t" style={{ fontFamily: "var(--mono, monospace)", fontSize: 13 }}>{c.address.slice(0, 16)}…{c.address.slice(-6)}</div></div>
+        <details className="row tech">
+          <summary className="s">{t.more.tech}</summary>
+          <div className="s">{t.contact.address}</div>
+          <div className="t" style={{ fontFamily: "var(--mono, monospace)", fontSize: 13 }}>{c.address.slice(0, 16)}…{c.address.slice(-6)}</div>
           <button className="linkbtn" onClick={() => void navigator.clipboard?.writeText(c.address).then(() => p.onToast(t.contact.copied)).catch(() => {})}>{t.contact.copy}</button>
-        </div>
+        </details>
         {c.note && <div className="row"><div className="meta"><div className="s">{t.contact.note}</div><div className="t" style={{ whiteSpace: "normal" }}>{c.note}</div></div></div>}
       </div>
       <div style={{ display: "flex", gap: 10, margin: "14px 0 4px" }}>
@@ -2053,7 +2113,11 @@ function MovementSheet(p: { t: T; lang: Lang; kaja: KajaApp; a: Activity; contac
         <div className="row"><div className="meta"><div className="s">{t.movement.state}</div><div className="t">{t.movement.states[a.status]}</div></div></div>
         {fee !== null && <div className="row"><div className="meta"><div className="s">{t.movement.fee}</div><div className="t">{(Number(fee) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 3 })} ADA</div></div></div>}
       </div>
-      {a.tx && <a className="linkbtn" style={{ display: "block", textAlign: "center", marginTop: 14 }} href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a>}
+      {a.tx ? (
+        <a className="linkbtn" style={{ display: "block", textAlign: "center", marginTop: 14 }} href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a>
+      ) : a.kind === "installment" && a.to ? (
+        <a className="linkbtn" style={{ display: "block", textAlign: "center", marginTop: 14 }} href={`${EXPLORER}/address/${a.to}`} target="_blank" rel="noreferrer">{t.seeTx}</a>
+      ) : null}
     </SheetFrame>
   );
 }

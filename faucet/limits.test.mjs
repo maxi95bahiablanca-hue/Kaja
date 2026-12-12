@@ -66,3 +66,17 @@ test("writes are JSON, and not from another site", () => {
   assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "cross-site" }), false);
   assert.equal(sameSiteJson({ "content-type": "application/json", "sec-fetch-site": "same-site" }), false);
 });
+
+test("a top-up goes only to an address funded today, a few times, minutes apart", () => {
+  const limits = new Limits({ topupsPerAddress: 2, topupEveryMs: 120_000 });
+  const a = "addr_test1" + "q".repeat(60);
+  const t0 = Date.UTC(2026, 11, 12, 10);
+  assert.match(limits.topupRefusal(a, t0), /funded today/);
+  limits.record("1.1.1.1", a, t0);
+  assert.equal(limits.topupRefusal(a, t0 + 1), null);
+  limits.recordTopup(a, t0 + 1);
+  assert.match(limits.topupRefusal(a, t0 + 60_000), /every 2 minutes/);
+  limits.recordTopup(a, t0 + 200_000);
+  assert.match(limits.topupRefusal(a, t0 + 400_000), /for today/);
+  assert.match(limits.topupRefusal(a, t0 + 90_000_000), /funded today/);
+});

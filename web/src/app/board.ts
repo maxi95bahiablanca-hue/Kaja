@@ -69,7 +69,7 @@ export const reportPayment = (id: string, token: string, r: { to: string; toName
 export const testContacts = () => call<{ name: string; address: string }[]>("/contacts");
 
 /** Test network only: a test manager (run by the faucet) takes the invitation. */
-export const startRobot = (id: string, managerToken: string) => call<{ state: string; code?: string }>("/robots", { method: "POST", body: { invite: id, token: managerToken } });
+export const startRobot = (id: string, managerToken: string, lang: "es" | "en" = "es") => call<{ state: string; code?: string }>("/robots", { method: "POST", body: { invite: id, token: managerToken, lang } });
 export const robotStatus = (id: string, managerToken: string) => call<{ state: string; code?: string }>(`/robots/${encodeURIComponent(id)}?token=${encodeURIComponent(managerToken)}`);
 
 export const cancelInvite = (id: string, token: string) =>

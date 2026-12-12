@@ -206,11 +206,11 @@ export class KajaApp {
   }
 
   /** Test funds from the site's faucet, when the wallet has less than `minAda`; waits until they arrive. */
-  async fundFromFaucet(faucetUrl: string, minAda: bigint, step: Step): Promise<boolean> {
+  async fundFromFaucet(faucetUrl: string, minAda: bigint, step: Step, opts: { topup?: boolean } = {}): Promise<boolean> {
     const before = (await this.balances()).ada;
     if (before >= minAda) return false;
     step("waiting");
-    const response = await fetch(faucetUrl, {
+    const response = await fetch(opts.topup ? `${faucetUrl.replace(/\/$/, "")}/topup` : faucetUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ address: this.address }),
@@ -220,6 +220,34 @@ export class KajaApp {
     for (let i = 0; i < 60 && (await this.balances()).ada <= before; i++) await pause(5_000);
     step("done", body.txHash);
     return true;
+  }
+
+  /** The site's faucet (test network): a browser wallet tops itself up from it when an operation needs ADA. */
+  faucetUrl = "";
+  private lock: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Run one operation at a time: two operations that spend the same coins
+   * would refuse each other. Before it, a wallet made in this browser asks
+   * the faucet for test ADA if it has less than the operation needs; and an
+   * operation the ledger refuses (a coin spent meanwhile) is built and sent
+   * once more.
+   */
+  private exclusive<T>(needAda: bigint, task: () => Promise<T>): Promise<T> {
+    const run = this.lock.then(async () => {
+      if (this.faucetUrl && this.kind === "browser" && needAda > 0n) await this.fundFromFaucet(this.faucetUrl, needAda, () => {}, { topup: true }).catch(() => false);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await task();
+        } catch (error) {
+          const text = `${String((error as Error)?.message ?? error)} ${String((error as { cause?: unknown })?.cause ?? "")}`;
+          if (attempt >= 2 || !/refused|BadInputs|All inputs are spent|already been included|OutsideValidity|ValueNotConserved/i.test(text)) throw error;
+          await pause(12_000);
+        }
+      }
+    });
+    this.lock = run.catch(() => {});
+    return run;
   }
 
   /** Sign, submit, and wait until the chain shows it. A failed submission is checked on chain first. */
@@ -253,10 +281,10 @@ export class KajaApp {
     const spent = (built.inputs ?? []) as { txHash: string; outputIndex: number; address?: string }[];
     const at = [...new Set(spent.map((i) => i.address).filter((a): a is string => !!a && a !== scriptStoreAddress(NETWORK)))].slice(0, 3);
     for (const address of at) {
-      for (let tries = 0; tries < 15; tries++) {
+      for (let tries = 0, wait = 2_000; tries < 10; tries++, wait = Math.min(wait * 2, 8_000)) {
         const listed = await this.provider.fetchAddressUTxOs(address).catch(() => []);
         if (!listed.some((u) => spent.some((i) => i.txHash === u.input.txHash && i.outputIndex === u.input.outputIndex))) break;
-        await pause(2_000);
+        await pause(wait);
       }
     }
     step("done", built.txHash);
@@ -437,11 +465,13 @@ export class KajaApp {
    * accepts, only the transaction that creates the pocket is left.
    */
   async preparePocket(shop: AppShop, m: { cap: bigint; suppliers: string[] }): Promise<PocketPlan> {
-    const quiet: Step = () => {};
-    const pocket = await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash: this.keyHash, ...m }), quiet);
-    const input = this.input();
-    for (let built = await publishWalletScripts(input, pocket); built; built = await publishWalletScripts(input, pocket)) await this.send(built, quiet);
-    return pocket;
+    return this.exclusive(50_000_000n, async () => {
+      const quiet: Step = () => {};
+      const pocket = await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash: this.keyHash, ...m }), quiet);
+      const input = this.input();
+      for (let built = await publishWalletScripts(input, pocket); built; built = await publishWalletScripts(input, pocket)) await this.send(built, quiet);
+      return pocket;
+    });
   }
 
   async addManager(
@@ -450,76 +480,90 @@ export class KajaApp {
     step: Step,
     opts: { prepared?: PocketPlan; noAda?: boolean } = {},
   ): Promise<ManagerEntry> {
-    const managerKeyHash = deserializeAddress(m.managerAddress).pubKeyHash;
-    // A pocket prepared for this invitation, if its seed is still there and its terms match.
-    const ready =
-      opts.prepared &&
-      opts.prepared.pocket.cap === m.cap &&
-      JSON.stringify(opts.prepared.pocket.suppliers) === JSON.stringify(m.suppliers) &&
-      (await this.seedLeft(opts.prepared))
-        ? { ...opts.prepared, pocket: { ...opts.prepared.pocket, managerKeyHash } }
-        : undefined;
-    const pocket = ready ?? (await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash, cap: m.cap, suppliers: m.suppliers }), step));
-    await this.build(pocket, step);
-    // The manager pays the network's fees in ADA: give them some to start.
-    if (!opts.noAda) {
-      const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
-        [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
-        { payer: this.wallet },
-      );
-      await this.send(built, step);
-    }
-    return { name: m.name, address: m.managerAddress, pocket };
+    return this.exclusive(50_000_000n, async () => {
+      const managerKeyHash = deserializeAddress(m.managerAddress).pubKeyHash;
+      // A pocket prepared for this invitation, if its seed is still there and its terms match.
+      const ready =
+        opts.prepared &&
+        opts.prepared.pocket.cap === m.cap &&
+        JSON.stringify(opts.prepared.pocket.suppliers) === JSON.stringify(m.suppliers) &&
+        (await this.seedLeft(opts.prepared))
+          ? { ...opts.prepared, pocket: { ...opts.prepared.pocket, managerKeyHash } }
+          : undefined;
+      const pocket = ready ?? (await this.fresh(() => this.planManagerPocket(shop, { managerKeyHash, cap: m.cap, suppliers: m.suppliers }), step));
+      await this.build(pocket, step);
+      // The manager pays the network's fees in ADA: give them some to start.
+      if (!opts.noAda) {
+        const built = await new TxBuilder({ network: NETWORK, provider: this.provider }).build(
+          [output({ address: m.managerAddress, value: { lovelace: 5_000_000n } }), output({ address: m.managerAddress, value: { lovelace: 5_000_000n } })],
+          { payer: this.wallet },
+        );
+        await this.send(built, step);
+      }
+      return { name: m.name, address: m.managerAddress, pocket };
+    });
   }
 
   // ------------------------------------------------------------ money
 
   /** Test dollars into the safe: from the wallet, minting test tUSD first if it has too few. */
   async load(shop: AppShop, amount: bigint, step: Step): Promise<string> {
-    const { usd } = await this.balances();
-    for (let have = usd; have < amount; have += TUSD_MAX_MINT) {
-      await this.send(await mintTusd(this.input(), TUSD_MAX_MINT), step);
-    }
-    return this.send(await this.retry(() => depositToWallet(this.input(), shop.safe, amount)), step);
+    return this.exclusive(10_000_000n, async () => {
+      const { usd } = await this.balances();
+      for (let have = usd; have < amount; have += TUSD_MAX_MINT) {
+        await this.send(await mintTusd(this.input(), TUSD_MAX_MINT), step);
+      }
+      return this.send(await this.retry(() => depositToWallet(this.input(), shop.safe, amount)), step);
+    });
   }
 
   /** Pay anyone from the safe, with an optional note on the payment. */
   async payFromSafe(shop: AppShop, to: string, amount: bigint, note: string, step: Step): Promise<string> {
-    const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(async () => payFromSafe(this.input(), shop.safe, { to, amount, now: await this.tipTime(), priceUtxo, note }));
-    return this.send(built, step);
+    return this.exclusive(5_000_000n, async () => {
+      const priceUtxo = await this.priceUtxo();
+      const { built } = await this.retry(async () => payFromSafe(this.input(), shop.safe, { to, amount, now: await this.tipTime(), priceUtxo, note }));
+      return this.send(built, step);
+    });
   }
 
   /** Move money from the safe into a manager's pocket; pays the subscription if anything is due. */
   async topUp(shop: AppShop, i: number, amount: bigint, step: Step): Promise<string> {
-    const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(async () => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: await this.tipTime(), priceUtxo }));
-    return this.send(built, step);
+    return this.exclusive(5_000_000n, async () => {
+      const priceUtxo = await this.priceUtxo();
+      const { built } = await this.retry(async () => topUpPocket(this.input(), shop.safe, shop.managers[i].pocket, amount, { now: await this.tipTime(), priceUtxo }));
+      return this.send(built, step);
+    });
   }
 
   /** Pay from a manager's pocket. The owner may pay anyone, beyond the daily budget. */
   async payFromPocket(shop: AppShop, i: number, to: string, amount: bigint, note: string, step: Step): Promise<string> {
-    const [safeUtxo, pauseSettingsUtxo] = await Promise.all([
-      findWalletUtxo(this.provider, shop.safe, NETWORK),
-      findSettingsUtxo(this.provider, settingsRefFor(shop.pause, 0)),
-    ]);
-    if (!safeUtxo || !pauseSettingsUtxo) throw new Error("The safe or the brake could not be read from the chain");
-    const built = await payFromPocket(this.input(), shop.managers[i].pocket, { to, amount, now: await this.tipTime(), pauseSettingsUtxo, safeUtxo, note });
-    return this.send(built, step);
+    return this.exclusive(5_000_000n, async () => {
+      const [safeUtxo, pauseSettingsUtxo] = await Promise.all([
+        findWalletUtxo(this.provider, shop.safe, NETWORK),
+        findSettingsUtxo(this.provider, settingsRefFor(shop.pause, 0)),
+      ]);
+      if (!safeUtxo || !pauseSettingsUtxo) throw new Error("The safe or the brake could not be read from the chain");
+      const built = await payFromPocket(this.input(), shop.managers[i].pocket, { to, amount, now: await this.tipTime(), pauseSettingsUtxo, safeUtxo, note });
+      return this.send(built, step);
+    });
   }
 
   /** Replace a manager's supplier list. */
   async setSuppliers(shop: AppShop, i: number, suppliers: string[], step: Step): Promise<ManagerEntry> {
-    const { built, plan } = await setSuppliers(this.input(), shop.managers[i].pocket, { suppliers });
-    await this.send(built, step);
-    return { ...shop.managers[i], pocket: plan };
+    return this.exclusive(5_000_000n, async () => {
+      const { built, plan } = await setSuppliers(this.input(), shop.managers[i].pocket, { suppliers });
+      await this.send(built, step);
+      return { ...shop.managers[i], pocket: plan };
+    });
   }
 
   /** Pay the subscription months ahead. */
   async payAhead(shop: AppShop, months: number, step: Step): Promise<string> {
-    const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(async () => paySubscription(this.input(), shop.safe, { now: await this.tipTime(), priceUtxo, periods: months }));
-    return this.send(built, step);
+    return this.exclusive(5_000_000n, async () => {
+      const priceUtxo = await this.priceUtxo();
+      const { built } = await this.retry(async () => paySubscription(this.input(), shop.safe, { now: await this.tipTime(), priceUtxo, periods: months }));
+      return this.send(built, step);
+    });
   }
 
   private brakeSettings(shop: AppShop) {
@@ -551,13 +595,13 @@ export class KajaApp {
    */
   async setBrake(shop: AppShop, on: boolean, step: Step): Promise<void> {
     const brake = this.brakeSettings(shop);
-    const applyWhenReady = async (applyAfter: number) => {
+    const applyWhenReady = async (applyAfter: number, onStep: Step) => {
       const deadline = Date.now() + 10 * 60_000;
       for (;;) {
         const t = await this.tipTime();
         if (t >= applyAfter) {
           try {
-            await this.send(await brake.apply(t), step);
+            await this.send(await brake.apply(t), onStep);
             return;
           } catch (error) {
             if (Date.now() > deadline) throw error;
@@ -570,22 +614,34 @@ export class KajaApp {
     };
     let state = await brake.read();
     if (state.pending) {
-      await applyWhenReady(state.pending.applyAfter);
+      await this.exclusive(5_000_000n, () => applyWhenReady(state.pending!.applyAfter, step));
       for (let n = 0; n < 20 && (state = await brake.read()).pending; n++) await pause(5_000);
     }
     if (state.paused === on) return;
-    const proposed = await brake.proposePaused(on, await this.tipTime(), 150_000);
-    await this.send(proposed.built, step);
-    await applyWhenReady(proposed.applyAfter);
+    const proposed = await this.exclusive(5_000_000n, async () => {
+      const p = await brake.proposePaused(on, await this.tipTime(), 150_000);
+      await this.send(p.built, step);
+      return p;
+    });
+    // A proposed pause stops the managers as soon as it lands: it is applied
+    // in the background. A release holds only once applied: it is waited for.
+    if (on) {
+      void this.exclusive(0n, () => applyWhenReady(proposed.applyAfter, () => {})).catch((e) => console.warn("kaja: brake apply", String((e as Error)?.message ?? e).slice(0, 200)));
+      return;
+    }
+    await this.exclusive(0n, () => applyWhenReady(proposed.applyAfter, step));
   }
+
 
   /** Close a manager's pocket: everything in it comes back, and the ADA of its rules. */
   async closePocket(shop: AppShop, i: number, step: Step): Promise<void> {
-    const pocket = shop.managers[i].pocket;
-    await this.send(await closeWallet(this.input(), pocket), step);
-    for (let n = 0; n < 40 && (await findWalletUtxo(this.provider, pocket, NETWORK)); n++) await pause(3_000);
-    const reclaim = await reclaimReferenceScripts(this.input(), pocket);
-    if (reclaim) await this.send(reclaim, step);
+    return this.exclusive(5_000_000n, async () => {
+      const pocket = shop.managers[i].pocket;
+      await this.send(await closeWallet(this.input(), pocket), step);
+      for (let n = 0; n < 40 && (await findWalletUtxo(this.provider, pocket, NETWORK)); n++) await pause(3_000);
+      const reclaim = await reclaimReferenceScripts(this.input(), pocket);
+      if (reclaim) await this.send(reclaim, step);
+    });
   }
 
   /** The address of an ADA Handle ($name), or null when there is none. */
@@ -621,9 +677,11 @@ export class KajaApp {
   }
 
   async sendByLink(shop: AppShop, linkHash: string, amount: bigint, note: string, step: Step): Promise<string> {
-    const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(async () => sendByLink(this.input(), shop.safe, { linkHash, amount, now: await this.tipTime(), priceUtxo, note }));
-    return this.send(built, step);
+    return this.exclusive(10_000_000n, async () => {
+      const priceUtxo = await this.priceUtxo();
+      const { built } = await this.retry(async () => sendByLink(this.input(), shop.safe, { linkHash, amount, now: await this.tipTime(), priceUtxo, note }));
+      return this.send(built, step);
+    });
   }
 
   /** What still waits at one of this owner's links: its amount, or null once it was received or taken back. */
@@ -634,7 +692,9 @@ export class KajaApp {
 
   /** Take a link's money back into the safe: the link stops working. */
   async reclaimLink(shop: AppShop, linkHash: string, step: Step): Promise<string> {
-    return this.send(await this.retry(() => reclaimLink(this.input(), shop.safe, linkHash)), step);
+    return this.exclusive(5_000_000n, async () => {
+      return this.send(await this.retry(() => reclaimLink(this.input(), shop.safe, linkHash)), step);
+    });
   }
 
   /** What a link holds, read before entering: its amount, or null if it was already received or taken back. */
@@ -660,14 +720,18 @@ export class KajaApp {
     p: { beneficiary: string; amount: bigint; firstDue: number; every: number; count: number; note: string },
     step: Step,
   ): Promise<string> {
-    const priceUtxo = await this.priceUtxo();
-    const { built } = await this.retry(async () => createSchedule(this.input(), shop.safe, { ...p, now: await this.tipTime(), priceUtxo }));
-    return this.send(built, step);
+    return this.exclusive(30_000_000n, async () => {
+      const priceUtxo = await this.priceUtxo();
+      const { built } = await this.retry(async () => createSchedule(this.input(), shop.safe, { ...p, now: await this.tipTime(), priceUtxo }));
+      return this.send(built, step);
+    });
   }
 
   /** Cancel a scheduled payment: what is left of it comes back to the owner's wallet. */
   async cancelScheduled(utxo: UTxO, step: Step): Promise<string> {
-    return this.send(await cancelSchedule(this.input(), utxo), step);
+    return this.exclusive(5_000_000n, async () => {
+      return this.send(await cancelSchedule(this.input(), utxo), step);
+    });
   }
 
   // ------------------------------------------------------------ reading

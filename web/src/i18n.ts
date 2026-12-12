@@ -63,7 +63,7 @@ const es = {
   how: {
     title: "Cómo se usa",
     steps: [
-      { title: "Entrás", text: "Con tu cuenta, desde el celular. Tu caja queda lista en unos minutos." },
+      { title: "Entrás", text: "Sin cuenta, desde el celular. Tu caja queda lista en un par de minutos." },
       { title: "Les das un presupuesto a tus encargados", text: "Cuánto por día y a qué proveedores. Les llega un link y listo." },
       { title: "Pagan solos", text: "Vos ves todo y frenás cuando quieras." },
     ],
@@ -109,7 +109,7 @@ const en: Strings = {
   how: {
     title: "How it works",
     steps: [
-      { title: "You enter", text: "With your account, from your phone. Your safe is ready in a few minutes." },
+      { title: "You enter", text: "No account needed, from your phone. Your safe is ready in a couple of minutes." },
       { title: "You give your managers a budget", text: "How much a day and which suppliers. They get a link and that's it." },
       { title: "They pay on their own", text: "You see everything and stop it whenever you want." },
     ],

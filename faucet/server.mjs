@@ -89,8 +89,11 @@ const limits = new Limits({
   everyMs: Number(env("FAUCET_EVERY_MINUTES", "10")) * 60_000,
   perIpPerDay: Number(env("FAUCET_PER_IP_PER_DAY", "5")),
   perDay: Number(env("FAUCET_PER_DAY", "60")),
+  topupsPerAddress: Number(env("FAUCET_TOPUPS_PER_ADDRESS", "3")),
   file: join(DATA_DIR, "limits.json"),
 });
+/** A top-up for an address it already funded: test ADA only, for when its operations used up what it got. */
+const TOPUP_ADA = BigInt(env("FAUCET_TOPUP_ADA", "60"));
 /** Visitors' worth of ADA it keeps back: below this it says it is busy, so the last ones are not given away. */
 const RESERVE_VISITORS = BigInt(env("FAUCET_RESERVE_VISITORS", "2"));
 
@@ -104,10 +107,16 @@ async function balance() {
 // One payment at a time: each spends the faucet's own outputs, so the next
 // waits until the chain shows the last one.
 let queue = Promise.resolve();
-function pay(address) {
+function pay(address, { topup = false } = {}) {
   const job = queue.then(async () => {
-    if ((await balance()) < (MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS)) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
+    if ((await balance()) < (MIN_BALANCE_ADA + (topup ? TOPUP_ADA : 0n) + AMOUNT_ADA * (1n + RESERVE_VISITORS)) * ADA) throw Object.assign(new Error("the test network is in high demand; try again in a few minutes"), { status: 503 });
     const builder = new TxBuilder({ network: "preprod", provider });
+    if (topup) {
+      const built = await builder.build([output({ address, value: { lovelace: (TOPUP_ADA - 20n) * ADA } }), output({ address, value: { lovelace: 20n * ADA } })], { payer: wallet });
+      await built.sign();
+      await built.submit();
+      return built.txHash;
+    }
     // Everything a new business needs, in one transaction: its test ADA, split
     // so that its first transactions can go out at the same time (two coins
     // of 20 for the wallet seeds and the brake, one of 10 for collateral), and
@@ -190,6 +199,14 @@ async function passThrough(req, res, path, search, origin) {
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
   if (req.method === "GET" && upstream.status === 200) chainCache.set(url, { status: 200, type, body }, ttl);
+  // "Not there yet" is a normal answer while waiting for a transaction, or for
+  // an empty address: say it as an empty list, not as a failed request in the
+  // visitor's console (the app reads both the same way).
+  if (req.method === "GET" && upstream.status === 404) {
+    const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(path);
+    if (tx) return reply(res, 200, "application/json", Buffer.from(JSON.stringify({ hash: tx[1], inputs: [], outputs: [] })));
+    if (/^addresses\/[a-z0-9_]+\/utxos(\/[a-z0-9]+)?$/.test(path)) return reply(res, 200, "application/json", Buffer.from("[]"));
+  }
   if (upstream.status >= 400 && upstream.status !== 404) console.error(`${new Date().toISOString()} chain ${req.method} ${path.slice(0, 60)} -> ${upstream.status} ${body.toString("utf-8").slice(0, 1500)}`);
   return reply(res, upstream.status, type, body);
 }
@@ -264,7 +281,7 @@ const server = createServer(async (req, res) => {
       if (req.method !== "POST" || parts.length !== 1) throw new BoardError(405, "not allowed");
       if (!writeAllowed(ip)) throw new BoardError(429, "too many requests; try again in a minute");
       const b = await body(req, 2_000);
-      return send(res, 200, robots.start(String(b.invite ?? ""), String(b.token ?? ""), ip), origin);
+      return send(res, 200, robots.start(String(b.invite ?? ""), String(b.token ?? ""), ip, String(b.lang ?? "es")), origin);
     }
 
     // The chain, for the app: an allow-listed pass-through with the key added here.
@@ -289,6 +306,18 @@ const server = createServer(async (req, res) => {
       if (parts[0] === "invites" && parts[2] === "payments") return send(res, 200, board.payment(parts[1], b.token, b), origin);
       if (parts[0] === "requests" && parts.length === 2) return send(res, 200, board.answer(parts[1], b.token, b), origin);
       throw new BoardError(404, "not found");
+    }
+
+    // A top-up for an address it funded today.
+    if (parts[0] === "topup" && parts.length === 1 && req.method === "POST") {
+      const { address } = await body(req, 2_000);
+      if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
+      const refusal = limits.topupRefusal(address);
+      if (refusal) return send(res, 429, { error: refusal }, origin);
+      const txHash = await pay(address, { topup: true });
+      limits.recordTopup(address);
+      console.log(`${new Date().toISOString()} topped up ${TOPUP_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
+      return send(res, 200, { txHash, amountAda: Number(TOPUP_ADA) }, origin);
     }
 
     // The faucet.

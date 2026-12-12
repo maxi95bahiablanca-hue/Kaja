@@ -65,7 +65,7 @@ export class Robots {
   }
 
   /** A robot takes the manager's side of an invitation the owner just made. */
-  start(inviteId, managerToken, ip) {
+  start(inviteId, managerToken, ip, lang = "es") {
     const invite = this.board.getInvite(inviteId, managerToken);
     if (invite.side !== "manager") throw new BoardError(403, "the manager's link is needed");
     if (invite.status !== "open") throw new BoardError(409, "the invitation was already answered");
@@ -74,7 +74,7 @@ export class Robots {
     const all = Object.values(this.data.robots);
     if (all.filter((r) => r.state !== "done").length >= this.maxActive) throw new BoardError(429, "too many test managers at work; try again in a few minutes");
     if (all.filter((r) => r.ip === ip && now - r.createdAt < 86_400_000).length >= this.perIpPerDay) throw new BoardError(429, "the daily limit of test managers for this connection was reached");
-    this.data.robots[inviteId] = { inviteId, token: managerToken, index: this.data.next++, ip, createdAt: now, state: "new", errors: 0 };
+    this.data.robots[inviteId] = { inviteId, token: managerToken, index: this.data.next++, ip, createdAt: now, state: "new", errors: 0, lang: lang === "en" ? "en" : "es" };
     this.#save();
     return this.status(inviteId, managerToken);
   }
@@ -157,7 +157,7 @@ export class Robots {
       r.fundedAt ??= now;
       if (now - r.fundedAt < this.payAfterMs) return;
       const amount = plan.pay < balance ? plan.pay : balance;
-      const note = "Compra de mercadería";
+      const note = r.lang === "en" ? "Groceries for the shop" : "Compra de mercadería";
       const { wallet } = await this.#wallet(r);
       const tx = await this.chain.pay(plan.view, wallet, { to: plan.to, amount, note });
       this.board.payment(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: amount.toString(), note, tx });
@@ -166,7 +166,7 @@ export class Robots {
     }
     if (r.state === "paid") {
       if (now - r.paidAt < this.askAfterMs) return;
-      this.board.request(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: plan.ask.toString(), note: "Pedido grande: se pasa del tope del día" });
+      this.board.request(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: plan.ask.toString(), note: r.lang === "en" ? "A big order: over the daily limit" : "Pedido grande: se pasa del tope del día" });
       r.state = "done";
     }
   }

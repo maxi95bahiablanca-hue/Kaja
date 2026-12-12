@@ -63,7 +63,7 @@ export function Page() {
             <p className="lede">{s.hero.lede}</p>
             <div className="row">
               <a className="button primary large" href={APP}>{s.hero.cta}</a>
-              <a className="button secondary large" href="#video">{s.hero.secondary}</a>
+              <a className="button secondary large" href="#how">{s.nav.how}</a>
             </div>
             <p className="trust">{s.hero.trust}</p>
           </div>
@@ -102,13 +102,6 @@ export function Page() {
           <div className="phones">
             <Phone src="/shots/manager.webp" alt={s.how.managerAlt} />
             <Phone src="/shots/pay.webp" alt={s.how.payAlt} />
-          </div>
-        </section>
-
-        <section id="video" className="section" aria-labelledby="video-title">
-          <h2 id="video-title" className="section-title">{s.video.title}</h2>
-          <div className="video-slot" role="img" aria-label={s.video.soon}>
-            <span>{s.video.soon}</span>
           </div>
         </section>
 

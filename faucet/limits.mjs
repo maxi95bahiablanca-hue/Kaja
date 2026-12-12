@@ -13,8 +13,9 @@ export function isTestAddress(address) {
  */
 export class Limits {
   /** `file`: where they are kept, so a restart does not reset them. */
-  constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100, file = null } = {}) {
-    Object.assign(this, { everyMs, perIpPerDay, perDay, file });
+  constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100, topupsPerAddress = 3, topupEveryMs = 2 * 60_000, file = null } = {}) {
+    Object.assign(this, { everyMs, perIpPerDay, perDay, topupsPerAddress, topupEveryMs, file });
+    this.topups = new Map();
     this.lastByIp = new Map();
     this.lastByAddress = new Map();
     this.dayCount = new Map();
@@ -27,12 +28,13 @@ export class Limits {
       this.dayCount = new Map(s.dayCount);
       this.day = s.day ?? "";
       this.total = s.total ?? 0;
+      this.topups = new Map(s.topups ?? []);
     }
   }
 
   #save() {
     if (!this.file) return;
-    const s = { lastByIp: [...this.lastByIp], lastByAddress: [...this.lastByAddress], dayCount: [...this.dayCount], day: this.day, total: this.total };
+    const s = { lastByIp: [...this.lastByIp], lastByAddress: [...this.lastByAddress], dayCount: [...this.dayCount], day: this.day, total: this.total, topups: [...this.topups] };
     writeFileSync(`${this.file}.tmp`, JSON.stringify(s));
     renameSync(`${this.file}.tmp`, this.file);
   }
@@ -48,6 +50,29 @@ export class Limits {
     if ((this.dayCount.get(ip) ?? 0) >= this.perIpPerDay) return "the daily limit for this connection was reached";
     if (this.total >= this.perDay) return "the faucet's daily limit was reached";
     return null;
+  }
+
+  /**
+   * A top-up: a little more test ADA for an address the faucet paid in the
+   * last day, when its operations used up what it got. A few per address a
+   * day, a couple of minutes apart. null when it may go now, or why not.
+   */
+  topupRefusal(address, now = Date.now()) {
+    const funded = this.lastByAddress.get(address);
+    if (funded === undefined || now - funded > 86_400_000) return "only an address the faucet funded today can get a top-up";
+    const t = this.topups.get(address);
+    if (t && now - t.last < this.topupEveryMs) return `one top-up every ${this.topupEveryMs / 60_000} minutes: try again in ${Math.ceil((this.topupEveryMs - (now - t.last)) / 60_000)} min`;
+    if (t && t.count >= this.topupsPerAddress && now - t.first < 86_400_000) return "this address got its top-ups for today";
+    return null;
+  }
+
+  /** Record a top-up made now. */
+  recordTopup(address, now = Date.now()) {
+    const t = this.topups.get(address);
+    const fresh = !t || now - t.first >= 86_400_000;
+    this.topups.set(address, { first: fresh ? now : t.first, last: now, count: fresh ? 1 : t.count + 1 });
+    for (const [k, v] of this.topups) if (now - v.last > 86_400_000) this.topups.delete(k);
+    this.#save();
   }
 
   /** Record a payment made now. */
