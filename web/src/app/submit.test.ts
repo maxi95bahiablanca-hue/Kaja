@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { mayRebuild, submitSurely } from "./submit";
+import { afterSending, mayRebuild, submitSurely } from "./submit";
 
 const run = (answers: (Error | null)[], seenAfter: number[] = []) => {
   let n = 0;
@@ -48,5 +48,26 @@ describe("sending a transaction", () => {
     const r = run([new Error("502 Bad Gateway")], [1]);
     await r.done;
     expect(r.submits()).toBe(1);
+  });
+});
+
+describe("telling the ledger's answer from a provider's failure", () => {
+  it("a ledger refusal that mentions 5000000 is no 500: the operation may be built again, without waiting long", async () => {
+    const r = run([new Error('{"status_code":400,"message":"ConwayUtxowFailure (BadInputsUTxO ...) Coin 5000000"}')]);
+    const error = await r.done.catch((e) => e);
+    expect(error.kajaMaybeSent).toBe(false);
+    expect(mayRebuild(error)).toBe(true);
+    expect(r.seenCalls).toEqual([20_000]);
+  });
+});
+
+describe("after a transaction was sent", () => {
+  it("a wait that fails (not shown in time) still says it went out: never paid twice", async () => {
+    const error = await afterSending("cc", async () => {
+      throw new Error("Transaction cc was not confirmed in time");
+    }).catch((e) => e);
+    expect(error.kajaMaybeSent).toBe(true);
+    expect(error.kajaTx).toBe("cc");
+    expect(mayRebuild(error)).toBe(false);
   });
 });

@@ -175,7 +175,14 @@ export function loadJoin(): { id: string; token: string } | null {
     return null;
   }
 }
-export const saveJoin = (j: { id: string; token: string } | null) => write(JOIN, j ? JSON.stringify(j) : null);
+export const saveJoin = (j: { id: string; token: string } | null) => {
+  write(JOIN, j ? JSON.stringify(j) : null);
+  // Each invitation's own token, kept apart: a phone can hold more than one.
+  if (j) write(`${JOIN}.${j.id}`, j.token);
+};
+
+/** The token this browser keeps for an invitation (its own, once accepted), if any. */
+export const joinToken = (id: string): string | null => read(`${JOIN}.${id}`);
 
 export function loadManagerView(id: string): ManagerView | null {
   try {

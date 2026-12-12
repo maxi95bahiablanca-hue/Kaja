@@ -6,7 +6,7 @@
 // tokens, one for each side; only a token's holder can write that side.
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readJsonOr, writeAtomic } from "./limits.mjs";
+import { isKeyAddress, readJsonOr, writeAtomic } from "./limits.mjs";
 import { join } from "node:path";
 
 const MAX_INVITES = 5_000;
@@ -28,7 +28,8 @@ const INVITE_TTL_MS = 24 * 3_600_000;
 const token = () => randomBytes(18).toString("base64url");
 const id = () => randomBytes(9).toString("base64url");
 const text = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
-const isTestAddress = (a) => typeof a === "string" && /^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(a);
+// Who is paid, and who accepts, are people: a key's address, not a script's.
+const isTestAddress = (a) => isKeyAddress(a);
 
 export class BoardError extends Error {
   constructor(status, message) {
@@ -78,18 +79,19 @@ export class Board {
     }
   }
 
-  #invite(inviteId, tokenValue) {
+  #invite(inviteId, tokenValue, { linkOk = false } = {}) {
     const invite = own(this.data.invites, inviteId);
     if (!invite) throw new BoardError(404, "no such invitation");
     if (typeof tokenValue !== "string" || tokenValue.length === 0) throw new BoardError(403, "wrong token");
-    const side = tokenValue === invite.ownerToken ? "owner" : tokenValue === invite.managerToken ? "manager" : null;
+    const side =
+      tokenValue === invite.ownerToken ? "owner" : tokenValue === invite.managerToken ? "manager" : linkOk && invite.linkToken && tokenValue === invite.linkToken ? "link" : null;
     if (!side) throw new BoardError(403, "wrong token");
     return { invite, side };
   }
 
   /** What either side may see of an invitation. */
   #view(invite) {
-    const { ownerToken, managerToken, ...rest } = invite;
+    const { ownerToken, managerToken, linkToken, ...rest } = invite;
     return rest;
   }
 
@@ -116,7 +118,13 @@ export class Board {
 
   /** The manager accepts, with the address their payments will be signed from. */
   accept(inviteId, tokenValue, { address, name }, now = Date.now()) {
-    const { invite, side } = this.#invite(inviteId, tokenValue);
+    const { invite, side } = this.#invite(inviteId, tokenValue, { linkOk: true });
+    // The answer to accepting was lost: the same phone (same address), with the
+    // link, within ten minutes, gets the same token again. Anyone else, nothing.
+    if (side === "link") {
+      if (invite.address === address && now - (invite.acceptedAt ?? 0) < 10 * 60_000) return { ...this.#view(invite), managerToken: invite.managerToken };
+      throw new BoardError(403, "wrong token");
+    }
     if (side !== "manager") throw new BoardError(403, "only the invited manager accepts");
     if (invite.status === "cancelled") throw new BoardError(410, "the invitation was cancelled");
     if (invite.status === "open" && now - invite.createdAt > INVITE_TTL_MS) throw new BoardError(410, "the invitation expired");
@@ -126,7 +134,7 @@ export class Board {
     if (invite.status !== "open") throw new BoardError(409, "already accepted");
     this.#write(now);
     const managerToken = token();
-    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: "accepted", managerToken, acceptedAt: now });
+    Object.assign(invite, { address, managerName: text(name, 40) || invite.name, status: "accepted", linkToken: invite.managerToken, managerToken, acceptedAt: now });
     this.#save();
     return { ...this.#view(invite), managerToken };
   }
@@ -256,7 +264,7 @@ export class Board {
     if (!["paying", "approved", "rejected", "pending"].includes(status)) throw new BoardError(400, "paying, approved, pending or rejected");
     if (!allowed.includes(status)) throw new BoardError(409, r.status === "paying" ? "it is being paid" : "already answered");
     this.#write(now);
-    Object.assign(r, { status, answeredAt: now, ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
+    Object.assign(r, { status, answeredAt: now, ...(status === "paying" ? { payingAt: now } : {}), ...(typeof tx === "string" && /^[0-9a-f]{64}$/.test(tx) ? { tx } : {}) });
     this.#save();
     return r;
   }

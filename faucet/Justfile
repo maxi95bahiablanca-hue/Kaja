@@ -6,7 +6,11 @@ _install:
 build: _install
     @node --check server.mjs && node --check limits.mjs && node --check board.mjs && node --check chain.mjs && node --check robot.mjs && node --check robot-chain.mjs && node --check keeper.mjs && node --check sender.mjs && echo "faucet: nothing to compile"
 
-test: _install
+# It runs against the off-chain library as built: built first (its blueprint bundled).
+_off-chain:
+    @just -f ../off-chain/Justfile build
+
+test: _install _off-chain
     @node --test limits.test.mjs board.test.mjs chain.test.mjs robot.test.mjs keeper.test.mjs sender.test.mjs http.test.mjs robot.devnet.test.mjs
 
 # Run it (needs FAUCET_WALLET_FILE; see README.md).

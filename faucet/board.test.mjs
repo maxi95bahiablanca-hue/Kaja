@@ -122,11 +122,36 @@ test("a request is taken before it is paid: a second tab cannot pay it again", (
   const board = new Board();
   const { id, ownerToken, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
   const r = board.request(id, managerToken, { to: supplier, amount: "5000000" });
-  assert.equal(board.answer(r.id, ownerToken, { status: "paying" }).status, "paying");
+  const taken = board.answer(r.id, ownerToken, { status: "paying" }, 1_000);
+  assert.equal(taken.status, "paying");
+  // When it was taken, so the owner's app can show it again if it stays there.
+  assert.equal(taken.payingAt, 1_000);
   assert.throws(() => board.answer(r.id, ownerToken, { status: "paying" }), /being paid/);
   // The payment did not go: back to pending, and it can be taken again.
   assert.equal(board.answer(r.id, ownerToken, { status: "pending" }).status, "pending");
   board.answer(r.id, ownerToken, { status: "paying" });
   assert.equal(board.answer(r.id, ownerToken, { status: "approved", tx: "cd".repeat(32) }).status, "approved");
   assert.throws(() => board.answer(r.id, ownerToken, { status: "pending" }), /already answered/);
+});
+
+test("a request or a report to a script's address is refused: money there is no person's", () => {
+  const board = new Board();
+  const { id, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" });
+  // A script's address (type 7, enterprise), well formed.
+  const script = "addr_test1wz0cggay93aff6c80fj6qm8letv89erldkthydcy37ttl2g24n5m0";
+  assert.throws(() => board.request(id, managerToken, { to: script, amount: "5" }), /preprod address/);
+  assert.throws(() => board.request(id, managerToken, { to: supplier.slice(0, -1) + "x", amount: "5" }), /preprod address/);
+  assert.equal(board.request(id, managerToken, { to: supplier, amount: "5" }).status, "pending");
+});
+
+test("the answer to accepting was lost: the same phone gets its token again, for ten minutes; no one else", () => {
+  const board = new Board();
+  const t0 = 1_000_000_000_000;
+  const { id, managerToken } = board.createInvite({ shop: "Café", name: "Lucía" }, t0);
+  const first = board.accept(id, managerToken, { address: manager }, t0);
+  assert.equal(board.accept(id, managerToken, { address: manager }, t0 + 60_000).managerToken, first.managerToken);
+  assert.throws(() => board.accept(id, managerToken, { address: supplier }, t0 + 60_000), /wrong token/);
+  assert.throws(() => board.accept(id, managerToken, { address: manager }, t0 + 11 * 60_000), /wrong token/);
+  // The link's token still reads nothing.
+  assert.throws(() => board.getInvite(id, managerToken), /wrong token/);
 });

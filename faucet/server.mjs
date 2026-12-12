@@ -136,7 +136,10 @@ async function seen(txHash) {
  */
 async function sendBuilt(built) {
   await built.sign();
-  const txHash = await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen });
+  // Failing from here on, it may still go in later: the visitor's turn is not given back.
+  const txHash = await submitSurely({ txHash: built.txHash, submit: () => built.submit(), seen }).catch((error) => {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { maybeSent: true });
+  });
   return { txHash, inputs: (built.inputs ?? []).map((i) => ({ txHash: i.txHash, outputIndex: i.outputIndex })) };
 }
 
@@ -353,7 +356,7 @@ const server = createServer(async (req, res) => {
       try {
         txHash = await pay(address, { topup: true });
       } catch (error) {
-        if (!error?.timedOut) undo();
+        if (!error?.timedOut && !error?.maybeSent) undo();
         throw error;
       } finally {
         limits.release(keys);
@@ -376,7 +379,7 @@ const server = createServer(async (req, res) => {
     try {
       txHash = await pay(address);
     } catch (error) {
-      if (!error?.timedOut) undo();
+      if (!error?.timedOut && !error?.maybeSent) undo();
       throw error;
     } finally {
       limits.release(keys);
@@ -413,6 +416,7 @@ const saveSkipped = () => {
 };
 /** At most this many installments a minute, so visitors are not kept waiting behind them. */
 const KEEPER_PER_TICK = Number(env("KEEPER_PER_TICK", "3"));
+const retryAt = new Map();
 async function keep() {
   const { executeSchedule, findSchedules, scheduledPaymentAddress, tusdAsset, unitOf } = await import("kaja-off-chain");
   const tip = await tipTime();
@@ -424,6 +428,8 @@ async function keep() {
     if (sent >= KEEPER_PER_TICK) break;
     const ref = `${item.utxo.input.txHash}#${item.utxo.input.outputIndex}`;
     if (skipped.has(ref)) continue;
+    // One that just failed for the network waits five minutes, so it cannot hold back the others.
+    if ((retryAt.get(ref) ?? 0) > Date.now()) continue;
     // Only what the script would accept, in the test dollar, carrying the ADA it needs.
     const why = soundSchedule(item, facts);
     if (why === "not due") continue;
@@ -433,8 +439,7 @@ async function keep() {
       console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… skipped: ${why}`);
       continue;
     }
-    // Built and sent in turn with the faucet's other payments.
-    sent += 1;
+    // Built and sent in turn with the faucet's other payments; only the ones that went count for the minute.
     const txHash = await queue
       .run(async () => {
         const built = await executeSchedule({ provider, network: "preprod", wallet }, item.utxo, await tipTime());
@@ -450,9 +455,11 @@ async function keep() {
           skipped.set(ref, Date.now());
           saveSkipped();
         }
-        console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… ${never ? "skipped" : "not sent, again next minute"}: ${text.slice(0, 160)}`);
+        if (!never) retryAt.set(ref, Date.now() + 5 * 60_000);
+        console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… ${never ? "skipped" : "not sent, again in five minutes"}: ${text.slice(0, 160)}`);
         return null;
       });
+    if (txHash) sent += 1;
     if (txHash) console.log(`${new Date().toISOString()} executed an installment of ${item.schedule.amount} to ${item.schedule.beneficiary.slice(0, 20)}… in ${txHash}`);
   }
 }

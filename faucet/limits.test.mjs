@@ -140,6 +140,9 @@ test("an IPv6 connection is counted by its /64", async () => {
   assert.equal(ipKey("2001:db8:1:2:bbbb:cccc:dddd:eeee"), "2001:db8:1:2::/64");
   assert.equal(ipKey("2001:db8::1"), "2001:db8:0:0::/64");
   assert.equal(ipKey("1.2.3.4"), "1.2.3.4");
+  assert.equal(ipKey("::ffff:1.2.3.4"), "1.2.3.4");
+  assert.equal(ipKey("::FFFF:5.6.7.8"), "5.6.7.8");
+  assert.equal(clientIp({ "x-forwarded-for": "::ffff:9.9.9.9" }, "127.0.0.1"), "9.9.9.9");
   assert.equal(clientIp({ "x-forwarded-for": "2001:db8:1:2::77" }, "127.0.0.1"), "2001:db8:1:2::/64");
 });
 

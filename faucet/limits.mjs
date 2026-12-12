@@ -39,6 +39,30 @@ export function readJsonOr(file, fallback) {
   }
 }
 
+const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+/**
+ * A preprod address someone can be paid at: a real bech32 address (its
+ * checksum holds) whose payment part is a key, not a script (the app's
+ * web/src/app/address.ts does the same).
+ */
+export function isKeyAddress(address) {
+  if (typeof address !== "string" || !/^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(address)) return false;
+  const data = [...address.slice(10)].map((c) => CHARSET.indexOf(c));
+  const prefix = "addr_test";
+  const values = [...[...prefix].map((c) => c.charCodeAt(0) >> 5), 0, ...[...prefix].map((c) => c.charCodeAt(0) & 31), ...data];
+  const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk ^= GEN[i];
+  }
+  if (chk !== 1) return false;
+  const header = (data[0] << 3) | (data[1] >> 2);
+  return (header & 0x0f) === 0 && [0, 2, 4, 6].includes(header >> 4);
+}
+
 /** A preprod (test network) base or enterprise address in bech32, nothing else. */
 export function isTestAddress(address) {
   return typeof address === "string" && /^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(address);
@@ -217,6 +241,9 @@ export function clientIp(headers, remoteAddress) {
  * address would let it pass any limit).
  */
 export function ipKey(ip) {
+  // An IPv4 address written as IPv6 ("::ffff:1.2.3.4") is that IPv4 address.
+  const v4 = /^(?:0*:)*:?ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (v4) return v4[1];
   if (!ip.includes(":")) return ip;
   const [head, tail = ""] = ip.toLowerCase().split("::");
   const left = head ? head.split(":") : [];

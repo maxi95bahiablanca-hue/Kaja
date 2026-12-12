@@ -27,6 +27,7 @@ import {
   type Contact,
   type SentLink,
   saveJoin,
+  joinToken,
   forgetAll,
   saveSession,
   saveShop,
@@ -111,8 +112,12 @@ export function App() {
     if (fromLink) {
       // The link's secret leaves the address bar (and the history) at once.
       history.replaceState(null, "", window.location.pathname + window.location.search);
-      // Opened again after accepting: this phone keeps its own token.
-      if (saved?.id === fromLink.id) return saved;
+      // Opened again after accepting: this phone keeps its own token for that invitation.
+      const own = joinToken(fromLink.id);
+      if (own) {
+        saveJoin({ id: fromLink.id, token: own });
+        return { id: fromLink.id, token: own };
+      }
       saveJoin(fromLink);
     }
     return fromLink ?? saved;
@@ -248,7 +253,10 @@ export function App() {
       const e = error as { kajaCode?: string; status?: number; message?: string; info?: string };
       if (e?.kajaCode === "wrongNetwork") return t.errors.wrongNetwork;
       // An invitation link that expired, was used, or never was: said as such.
+      if (e?.kajaCode === "board" && e.status === 409 && /being paid|already answered/.test(e.message ?? "")) return t.errors.alreadyAnswered;
+      if (e?.kajaCode === "board" && e.status === 429) return t.errors.boardBusy;
       if (e?.kajaCode === "board" && [403, 404, 409, 410].includes(e.status ?? 0)) return t.errors.inviteGone;
+      if (e?.kajaCode === "faucet" && /daily limit/.test(e.message ?? "")) return t.errors.faucetDaily;
       if (e?.kajaCode === "faucet") return e.status === 429 ? t.errors.faucetWait : e.status === 503 ? t.errors.faucetEmpty : t.errors.faucetDown;
       const text = typeof error === "string" ? error : String(e?.info ?? e?.message ?? error);
       if (/declin|reject|cancel/i.test(text) && /user|sign/i.test(text)) return t.errors.cancelled;
@@ -404,7 +412,8 @@ export function App() {
       // A closed pocket's requests can no longer be paid: not shown as waiting.
       const closed = statusRef.current?.managers[i]?.open === false;
       for (const r of list) {
-        if (r.status === "pending" && !closed) pending.push({ request: r, i });
+        // Waiting, or left "paying" for more than ten minutes (a page closed while paying): the owner sees it again, to check.
+        if (!closed && (r.status === "pending" || (r.status === "paying" && Date.now() - (r.payingAt ?? 0) > 10 * 60_000))) pending.push({ request: r, i });
         // What a manager paid within the rules: a row of the money list.
         // Named from the owner's contacts, never by the manager; and said to be the manager's report.
         if (r.status === "paid") paid.push({ id: `mgr-${r.id}`, at: r.createdAt, kind: "pay", title: contactName(shop.contacts, r.to) ?? shortAddress(r.to), amount: `-${r.amount}`, note: [t.approvals.reported, r.note].filter(Boolean).join(" · "), who: m.name, to: r.to, status: "done", tx: r.tx });
@@ -573,17 +582,20 @@ export function App() {
   // Cancelling a scheduled payment: asked first; what comes back goes back
   // into the safe (it comes out of the script to this wallet, then is loaded).
   const [cancelling, setCancelling] = useState<string[]>([]);
+  const keptContacts = useRef<Contact[]>([]);
   const cancelSchedule = async (item: ScheduleItem, title: string) => {
     if (!kaja || !shop) return;
     const key = seenKey(item);
     if (cancelling.includes(key)) return;
     const held = BigInt(item.utxo.output.amount.find((a) => a.unit !== "lovelace")?.quantity ?? "0");
-    if (!window.confirm(t.agenda.cancelConfirm(title, money(held, lang)))) return;
+    // Into the safe, unless the safe is of an earlier version (it cannot take it): then it stays in the wallet, and that is said.
+    const intoSafe = !status?.outdated && !status?.missing;
+    if (!window.confirm(intoSafe ? t.agenda.cancelConfirm(title, money(held, lang)) : t.agenda.cancelToWallet(title, money(held, lang)))) return;
     setCancelling((list) => [...list, key]);
     try {
       await track({ kind: "unschedule", title, amount: held, who: t.you, note: key }, async (step) => {
         const tx = await kaja.cancelScheduled(item.utxo, step);
-        if (held > 0n) await kaja.load(shop, held, step);
+        if (held > 0n && intoSafe) await kaja.load(shop, held, step);
         return tx;
       });
     } finally {
@@ -640,7 +652,8 @@ export function App() {
         track={track}
         activity={activity}
         onOpened={(s) => {
-          setShop(s);
+          setShop(keptContacts.current.length ? { ...s, contacts: [...(s.contacts ?? []), ...keptContacts.current.filter((c) => !(s.contacts ?? []).some((x) => x.address === c.address))] } : s);
+          keptContacts.current = [];
           // What the safe started with: the first row of the money list, so it adds up from the start.
           if (kaja.openedWith > 0n)
             setActivity((list) => {
@@ -670,7 +683,12 @@ export function App() {
       <main className="content">
         {tab === "home" && (
           <Home
-            onNewSafe={() => setShop(null)}
+            onNewSafe={() => {
+              // Asked first; the contacts stay for the new safe (managers need new pockets).
+              if (!window.confirm(t.home.newSafeConfirm)) return;
+              keptContacts.current = shop.contacts ?? [];
+              setShop(null);
+            }}
             t={t}
             lang={lang}
             shop={shop}
@@ -872,6 +890,11 @@ export function App() {
             const { request, i } = sheet;
             setSheet(null);
             void answerRequest(request.id, shop.managers[i].invite!.ownerToken, "rejected").then(() => void refresh()).catch((e) => setToast(explain(e)));
+          }}
+          onBackToPending={() => {
+            const { request, i } = sheet;
+            setSheet(null);
+            void answerRequest(request.id, shop.managers[i].invite!.ownerToken, "pending").then(() => void refresh()).catch((e) => setToast(explain(e)));
           }}
         />
       )}
@@ -1129,7 +1152,10 @@ function ScheduleSheet(p: {
   const total = amount ? amount * BigInt(count) : 0n;
   // The first payment at 09:00, local time, on the chosen day.
   // 09:00 in Argentina (the business's time), whatever the phone's clock says.
-  const firstDue = new Date(`${date}T09:00:00-03:00`).getTime();
+  const nineAR = new Date(`${date}T09:00:00-03:00`).getTime();
+  // Today, after 09:00 has passed: in a few minutes, not in the past.
+  const firstDue = nineAR < Date.now() ? Date.now() + 5 * 60_000 : nineAR;
+  const soonToday = nineAR < Date.now();
   const every = repeat === "weekly" ? 7 * DAY : 30 * DAY;
   // Not before today (a past date would be "paid" at once, with a date in the past).
   const past = date < localDay(new Date());
@@ -1148,6 +1174,7 @@ function ScheduleSheet(p: {
       <label className="field"><span className="k">{repeat === "once" ? t.agenda.when : t.agenda.first}</span><input type="date" lang={lang === "es" ? "es-AR" : "en"} value={date} min={localDay(new Date())} onChange={(e) => setDate(e.target.value)} /></label>
       {repeat !== "once" && <label className="field"><span className="k">{t.agenda.times}</span><input value={times} onChange={(e) => setTimes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" /></label>}
       {past && <p className="err" role="alert" style={{ margin: "4px 2px 8px" }}>{t.agenda.pastDate}</p>}
+      {!past && soonToday && <p className="hint" style={{ margin: "4px 2px 8px" }}>{t.agenda.todaySoon}</p>}
       {timesOff && <p className="hint" style={{ margin: "4px 2px 8px" }}>{t.agenda.timesRange(count)}</p>}
       {amount && over ? <p className="err" role="alert" style={{ margin: "4px 2px 8px" }}>{t.pay.overSafe(money(status?.safe ?? 0n, lang))}</p> : null}
       <label className="field"><span className="k">{t.pay.note}</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder={notePlaceholder(t, contacts, to)} maxLength={120} /></label>
@@ -2053,6 +2080,8 @@ function ApproveSheet(p: {
   i: number;
   /** What the manager's pocket holds now, if known. */
   pocket?: bigint;
+  /** For a request left "paying": back to waiting, when the owner checked it was not paid. */
+  onBackToPending?: () => void;
   onTopUp: () => void;
   busy: boolean;
   onClose: () => void;
@@ -2061,6 +2090,14 @@ function ApproveSheet(p: {
 }) {
   const { t, lang, request } = p;
   const name = p.shop.managers[p.i]?.name ?? "";
+  if (request.status === "paying")
+    return (
+      <SheetFrame title={t.approvals.title} onClose={p.onClose}>
+        <div className="amount" style={{ cursor: "default" }}>{money(request.amount, lang)}</div>
+        <p className="lede">{t.approvals.stuck}</p>
+        {p.onBackToPending && <button className="btn" disabled={p.busy} onClick={p.onBackToPending}>{t.approvals.backToPending}</button>}
+      </SheetFrame>
+    );
   // Who gets the money is named from the owner's own contacts, by address;
   // the name the manager wrote is not shown. A new address must be checked.
   const known = contactName(p.shop.contacts, request.to);
@@ -2092,7 +2129,8 @@ function ApproveSheet(p: {
           <button className="btn sm" style={{ width: "auto" }} onClick={p.onTopUp}>{t.approvals.topUp}</button>
         </div>
       )}
-      <button className="btn accent" disabled={p.busy || (!known && !checked) || (p.pocket !== undefined && p.pocket < BigInt(request.amount))} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
+      {!isKeyAddress(request.to) && <p className="err" role="alert">{t.approvals.notPerson}</p>}
+      <button className="btn accent" disabled={p.busy || !isKeyAddress(request.to) || (!known && !checked) || (p.pocket !== undefined && p.pocket < BigInt(request.amount))} onClick={p.onApprove}>{t.approvals.approve(money(request.amount, lang))}</button>
       <button className="btn ghost" style={{ marginTop: 8 }} disabled={p.busy} onClick={p.onReject}>{t.approvals.reject}</button>
     </SheetFrame>
   );

@@ -28,6 +28,8 @@ export type PayRequest = {
   createdAt: number;
   status: "pending" | "paying" | "approved" | "rejected" | "paid";
   tx?: string;
+  /** When the owner started paying it ("paying"). */
+  payingAt?: number;
 };
 
 async function call<T>(path: string, init?: { method?: string; body?: unknown; token?: string }): Promise<T> {

@@ -3,7 +3,8 @@
 // off-chain library's builders; nothing here assembles one by hand.
 import { isKeyAddress } from "./address";
 import { askFaucet } from "./faucet";
-import { mayRebuild, submitSurely } from "./submit";
+import { readSafeState } from "./safestate";
+import { afterSending, mayRebuild, submitSurely } from "./submit";
 import {
   type BuiltTx,
   deserializeAddress,
@@ -307,20 +308,23 @@ export class KajaApp {
           .catch(() => false),
       pause,
     });
-    step("waiting", built.txHash);
-    await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
-    // An indexer can show the new outputs a moment before it drops the spent
-    // ones; the next transaction must not pick one of those (the safe's, the
-    // wallet's coins): wait until they are gone.
-    const spent = (built.inputs ?? []) as { txHash: string; outputIndex: number; address?: string }[];
-    const at = [...new Set(spent.map((i) => i.address).filter((a): a is string => !!a && a !== scriptStoreAddress(NETWORK)))].slice(0, 3);
-    for (const address of at) {
-      for (let tries = 0, wait = 2_000; tries < 10; tries++, wait = Math.min(wait * 2, 8_000)) {
-        const listed = await this.provider.fetchAddressUTxOs(address).catch(() => []);
-        if (!listed.some((u) => spent.some((i) => i.txHash === u.input.txHash && i.outputIndex === u.input.outputIndex))) break;
-        await pause(wait);
+    // Sent: whatever fails from here on, it went out (or may have): never built again.
+    await afterSending(built.txHash, async () => {
+      step("waiting", built.txHash);
+      await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
+      // An indexer can show the new outputs a moment before it drops the spent
+      // ones; the next transaction must not pick one of those (the safe's, the
+      // wallet's coins): wait until they are gone.
+      const spent = (built.inputs ?? []) as { txHash: string; outputIndex: number; address?: string }[];
+      const at = [...new Set(spent.map((i) => i.address).filter((a): a is string => !!a && a !== scriptStoreAddress(NETWORK)))].slice(0, 3);
+      for (const address of at) {
+        for (let tries = 0, wait = 2_000; tries < 10; tries++, wait = Math.min(wait * 2, 8_000)) {
+          const listed = await this.provider.fetchAddressUTxOs(address).catch(() => []);
+          if (!listed.some((u) => spent.some((i) => i.txHash === u.input.txHash && i.outputIndex === u.input.outputIndex))) break;
+          await pause(wait);
+        }
       }
-    }
+    });
     step("done", built.txHash);
     return built.txHash;
   }
@@ -805,7 +809,9 @@ export class KajaApp {
         };
       }),
     );
-    const sub = safeUtxo ? readSubState(safeUtxo, shop.safe) : null;
+    // A safe of an earlier version may hold no state this version reads: it
+    // is said outdated (with the way to open a new one), not a failed read.
+    const { outdated, sub } = safeUtxo ? readSafeState(() => rulesOutdated(shop.safe, safeUtxo), () => readSubState(safeUtxo, shop.safe)) : { outdated: false, sub: null };
     const period = periodEndAt(Date.now(), shop.safe.subscription.periodLength, shop.safe.subscription.periodOffset);
     const prices = priceUtxo ? pricesOf(priceUtxo) : { base: 0n, lotSize: 1n, lotPrice: 0n };
     const pending = brake?.pending ?? null;
@@ -822,7 +828,7 @@ export class KajaApp {
       base: prices.base,
       brake: brakeState(brake, Date.now()),
       managers,
-      outdated: safeUtxo ? rulesOutdated(shop.safe, safeUtxo) : false,
+      outdated,
       missing: !safeUtxo,
     };
   }

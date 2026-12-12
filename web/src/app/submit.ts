@@ -1,7 +1,10 @@
 // Sending a signed transaction through a public provider, and when an
 // operation may be built again. Light: no chain code, so it can be tested.
 
-const TRANSIENT = /Network\.Socket|socket|ECONN|ETIMEDOUT|timeout|"status":\s*5\d\d|50[0-4]|Bad Gateway|Service Unavailable/i;
+// A provider's failure: not the ledger's answer. Whole numbers only ("Coin 5000000" is not a 500).
+const TRANSIENT = /Network\.Socket|socket|ECONN|ETIMEDOUT|timeout|"status(?:_code)?":\s*5\d\d\b|\b50[0-4]\b|Bad Gateway|Service Unavailable|Gateway Timeout/i;
+// The ledger's own refusal: the transaction surely did not go in.
+const LEDGER = /BadInputs|ValueNotConserved|OutsideValidity|ScriptFailure|FeeTooSmall|ConwayUtxowFailure|ShelleyBasedEra|MissingVKey|InsufficientCollateral/;
 const ALREADY = /already been included|All inputs are spent|BadInputs/i;
 
 const textOf = (error: unknown) => `${String((error as Error)?.message ?? error)} ${String((error as { cause?: unknown })?.cause ?? "")}`;
@@ -31,7 +34,8 @@ export async function submitSurely(o: {
       const text = textOf(error);
       const spentAfterDoubt = doubt && ALREADY.test(text);
       if (await o.seen(spentAfterDoubt || attempt >= 4 ? 300_000 : 20_000)) return;
-      if (TRANSIENT.test(text)) doubt = true;
+      // In doubt only when the provider failed; never when the ledger answered.
+      if (TRANSIENT.test(text) && !LEDGER.test(text)) doubt = true;
       if (spentAfterDoubt || !TRANSIENT.test(text) || attempt >= 4) {
         throw Object.assign(error instanceof Error ? error : new Error(text), { kajaTx: o.txHash, kajaMaybeSent: doubt || /already been included/i.test(text) });
       }
@@ -50,4 +54,17 @@ export function mayRebuild(error: unknown): boolean {
   const text = textOf(error);
   if (/already been included/i.test(text)) return false;
   return /refused|BadInputs|All inputs are spent|OutsideValidity|ValueNotConserved/i.test(text);
+}
+
+/**
+ * Work done after a transaction was sent (waiting for it to show): if it
+ * fails, the error says the transaction went out, or may have, so the
+ * operation is never built and paid again.
+ */
+export async function afterSending<T>(txHash: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { kajaMaybeSent: true, kajaTx: txHash });
+  }
 }

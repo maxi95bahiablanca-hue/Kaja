@@ -86,7 +86,18 @@ export function ManagerApp(p: {
     if (isOwner) return;
     setAccepting(true);
     try {
-      const invite = await acceptInvite(join.id, tok, kaja.address, shopName);
+      // A lost answer is asked again (the board gives the same token to the same phone).
+      let invite: Awaited<ReturnType<typeof acceptInvite>> | null = null;
+      for (let n = 0; ; n++) {
+        try {
+          invite = await acceptInvite(join.id, tok, kaja.address, shopName);
+          break;
+        } catch (error) {
+          const status = (error as { status?: number })?.status;
+          if (n >= 2 || (status !== undefined && status < 500 && status !== 429)) throw error;
+          await new Promise((r) => setTimeout(r, 3_000));
+        }
+      }
       if (invite.managerToken) {
         saveJoin({ id: join.id, token: invite.managerToken });
         setTok(invite.managerToken);
@@ -193,7 +204,7 @@ export function ManagerApp(p: {
                 <div className="card">
                   {requests.filter((r) => r.status !== "paid").slice(0, 5).map((r) => (
                     <div key={r.id} className="row">
-                      <div className={`ic${r.status === "pending" ? " warn" : r.status === "approved" || r.status === "paid" ? " ok" : ""}`}><Icon name={r.status === "pending" ? "clock" : r.status === "approved" || r.status === "paid" ? "check" : "x"} /></div>
+                      <div className={`ic${r.status === "pending" || r.status === "paying" ? " warn" : r.status === "approved" || r.status === "paid" ? " ok" : ""}`}><Icon name={r.status === "pending" || r.status === "paying" ? "clock" : r.status === "approved" || r.status === "paid" ? "check" : "x"} /></div>
                       <div className="meta"><div className="t">{r.toName || nameOf(r.to)}</div><div className="s">{t.manager.requestState[r.status]} · {when(r.createdAt, lang)}{r.note ? ` · «${r.note}»` : ""}</div></div>
                       <div className="amt">{money(r.amount, lang)}</div>
                     </div>
