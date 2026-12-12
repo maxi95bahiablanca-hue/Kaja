@@ -2,6 +2,25 @@
 // which addresses it pays, and how often.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
+/**
+ * A JSON file the service keeps, or `fallback` when there is none or it cannot
+ * be read (cut short by a crash, say): the bad copy is set aside, not lost.
+ */
+export function readJsonOr(file, fallback) {
+  if (!file || !existsSync(file)) return fallback;
+  try {
+    return JSON.parse(readFileSync(file, "utf-8"));
+  } catch (error) {
+    try {
+      renameSync(file, `${file}.bad-${Date.now()}`);
+    } catch {
+      // Nothing more to do: it starts empty.
+    }
+    console.error(`${new Date().toISOString()} ${file} could not be read (${String(error?.message ?? error).slice(0, 120)}); starting empty`);
+    return fallback;
+  }
+}
+
 /** A preprod (test network) base or enterprise address in bech32, nothing else. */
 export function isTestAddress(address) {
   return typeof address === "string" && /^addr_test1[02-9ac-hj-np-z]{50,120}$/.test(address);
@@ -16,13 +35,15 @@ export class Limits {
   constructor({ everyMs = 10 * 60_000, perIpPerDay = 5, perDay = 100, topupsPerAddress = 3, topupEveryMs = 2 * 60_000, file = null } = {}) {
     Object.assign(this, { everyMs, perIpPerDay, perDay, topupsPerAddress, topupEveryMs, file });
     this.topups = new Map();
+    // Payments under way: a second request for the same connection or address waits its turn.
+    this.inFlight = new Set();
     this.lastByIp = new Map();
     this.lastByAddress = new Map();
     this.dayCount = new Map();
     this.day = "";
     this.total = 0;
-    if (file && existsSync(file)) {
-      const s = JSON.parse(readFileSync(file, "utf-8"));
+    const s = readJsonOr(file, null);
+    if (s) {
       this.lastByIp = new Map(s.lastByIp);
       this.lastByAddress = new Map(s.lastByAddress);
       this.dayCount = new Map(s.dayCount);
@@ -34,6 +55,15 @@ export class Limits {
 
   #save() {
     if (!this.file) return;
+    // The limits hold in memory either way: a disk that fails costs only a restart's memory of them.
+    try {
+      this.#write();
+    } catch (error) {
+      console.error(`${new Date().toISOString()} limits not saved: ${String(error?.message ?? error).slice(0, 160)}`);
+    }
+  }
+
+  #write() {
     const s = { lastByIp: [...this.lastByIp], lastByAddress: [...this.lastByAddress], dayCount: [...this.dayCount], day: this.day, total: this.total, topups: [...this.topups] };
     writeFileSync(`${this.file}.tmp`, JSON.stringify(s));
     renameSync(`${this.file}.tmp`, this.file);
@@ -42,6 +72,7 @@ export class Limits {
   /** null when a payment may go now, or the reason it may not. */
   refusal(ip, address, now = Date.now()) {
     this.#rollDay(now);
+    if (this.inFlight.has(`ip:${ip}`) || this.inFlight.has(`address:${address}`)) return "a payment for you is already under way: wait a moment";
     const wait = (last) => (last !== undefined && now - last < this.everyMs ? Math.ceil((this.everyMs - (now - last)) / 60_000) : 0);
     const byIp = wait(this.lastByIp.get(ip));
     if (byIp) return `one request every ${this.everyMs / 60_000} minutes: try again in ${byIp} min`;
@@ -58,12 +89,28 @@ export class Limits {
    * day, a couple of minutes apart. null when it may go now, or why not.
    */
   topupRefusal(address, now = Date.now()) {
+    if (this.inFlight.has(`topup:${address}`)) return "a top-up for this address is already under way: wait a moment";
     const funded = this.lastByAddress.get(address);
     if (funded === undefined || now - funded > 86_400_000) return "only an address the faucet funded today can get a top-up";
     const t = this.topups.get(address);
     if (t && now - t.last < this.topupEveryMs) return `one top-up every ${this.topupEveryMs / 60_000} minutes: try again in ${Math.ceil((this.topupEveryMs - (now - t.last)) / 60_000)} min`;
     if (t && t.count >= this.topupsPerAddress && now - t.first < 86_400_000) return "this address got its top-ups for today";
     return null;
+  }
+
+  /**
+   * Hold a turn while a payment is made: checked and taken at once, so
+   * requests sent together cannot all pass the check before any is paid.
+   * Returns the refusal, or null and the turn is held until `release`.
+   */
+  take(keys, refusal) {
+    if (refusal) return refusal;
+    for (const k of keys) this.inFlight.add(k);
+    return null;
+  }
+
+  release(keys) {
+    for (const k of keys) this.inFlight.delete(k);
   }
 
   /** Record a top-up made now. */

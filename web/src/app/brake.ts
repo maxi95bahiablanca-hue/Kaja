@@ -18,3 +18,13 @@ export function brakeState(s: { paused: boolean; pending: { paused: boolean; app
   return "off";
 }
 
+
+/**
+ * What a tap on the brake asks for, from what the screen shows: pull it when
+ * it is off, apply it when a pause was left pending, release it when it is
+ * on, and while it is being released (a second tap never pulls it again).
+ */
+export function brakeTarget(state: BrakeState | undefined): boolean {
+  if (state === "pending") return true;
+  return !(state === "on" || state === "releasing");
+}

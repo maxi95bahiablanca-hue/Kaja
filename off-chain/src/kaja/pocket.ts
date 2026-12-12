@@ -134,6 +134,17 @@ function toMeshData(json: PlutusJson): Data {
   throw new Error("Unsupported Plutus data in a wallet datum");
 }
 
+/**
+ * Whether a wallet on chain was made by an earlier version of the scripts:
+ * its datum lacks a rule this version runs (a script whose code changed has
+ * another hash), so this version cannot spend it.
+ */
+export function rulesOutdated(w: WalletPlan, walletUtxo: UTxO): boolean {
+  const d = walletDatumOf(walletUtxo);
+  const onChain = new Set([...d.spenders, ...d.depositors].map((e) => e.scriptHash));
+  return delegatedScripts(w).some((script) => !onChain.has(scriptHashOf(script)));
+}
+
 /** The wallet's datum, as recorded on chain, every rule's data included. */
 export function walletDatumOf(walletUtxo: UTxO): WalletDatum {
   const json = deserializeDatum<PlutusJson>(walletUtxo.output.plutusData!);

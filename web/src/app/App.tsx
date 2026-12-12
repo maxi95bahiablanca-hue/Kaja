@@ -6,6 +6,7 @@ import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBo
 import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
+import { brakeTarget as tapTarget } from "./brake";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
 import {
@@ -429,7 +430,8 @@ export function App() {
         saveActivity(owner, next);
         return next;
       });
-      setBusy(true);
+      // Work in the background does not hold the screen.
+      if (!row.quiet) setBusy(true);
       try {
         // A step's own "done" is one transaction of several: the row is done when the task is.
         const result = await task((phase, tx) => update({ status: phase === "done" ? "waiting" : phase, ...(tx ? { tx } : {}) }));
@@ -451,7 +453,7 @@ export function App() {
         setToast(why);
         return undefined;
       } finally {
-        setBusy(false);
+        if (!row.quiet) setBusy(false);
         void refresh();
       }
     },
@@ -487,6 +489,7 @@ export function App() {
   if (!shop)
     return (
       <Preparing
+        explain={explain}
         t={t}
         lang={lang}
         kaja={kaja}
@@ -514,13 +517,14 @@ export function App() {
       <main className="content">
         {tab === "home" && (
           <Home
+            onNewSafe={() => setShop(null)}
             t={t}
             lang={lang}
             shop={shop}
             status={status}
             activity={activity}
             brakeState={brakeState}
-            settingUp={activity.filter((a) => a.kind === "manager" && (a.status === "signing" || a.status === "waiting" || Date.now() - a.at < 180_000)).map((a) => a.title)}
+            settingUp={activity.filter((a) => a.kind === "manager" && (a.status === "signing" || a.status === "waiting" || (a.status === "done" && Date.now() - a.at < 180_000))).map((a) => a.title)}
             busy={busy}
             onSheet={setSheet}
             onTab={setTab}
@@ -556,7 +560,7 @@ export function App() {
               });
             }}
             onBrake={() => {
-              const on = status?.brake === "pending" ? true : !(status?.brake === "on");
+              const on = tapTarget(status?.brake);
               brakeTarget.current = on;
               void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff }, (step) => kaja.setBrake(shop, on, step));
             }}
@@ -872,7 +876,7 @@ function Agenda(p: {
             <div className="ic"><Icon name="calendar" /></div>
             <div className="meta">
               <div className="t">{nameOf(item.schedule.beneficiary)}</div>
-              <div className="s wrap">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}</div>
+              <div className="s wrap">{day(item.schedule.due, lang)} · {t.agenda.left(item.schedule.remaining)}{item.schedule.due < Date.now() - 30 * 60_000 ? ` · ${t.agenda.late}` : ""}</div>
             </div>
             <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
               <div className="amt">{money(item.schedule.amount, lang)}</div>
@@ -1052,6 +1056,7 @@ function Preparing(p: {
   toast: string | null;
   setToast: (s: string | null) => void;
   onSignOut: () => void;
+  explain: (error: unknown) => string;
 }) {
   const { t, kaja } = p;
   const [stage, setStage] = useState(1);
@@ -1065,8 +1070,16 @@ function Preparing(p: {
     setFailed(false);
     if (FAUCET_URL) {
       setStage(1);
-      const ok = await p.track({ kind: "faucet", title: t.kinds.faucet, quiet: true }, (step) => kaja.fundFromFaucet(FAUCET_URL, START_ADA, step));
+      // Quiet (a retried request leaves no row), but why it failed is said here.
+      let why: unknown = null;
+      const ok = await p.track({ kind: "faucet", title: t.kinds.faucet, quiet: true }, (step) =>
+        kaja.fundFromFaucet(FAUCET_URL, START_ADA, step).catch((error) => {
+          why = error;
+          throw error;
+        }),
+      );
       if (ok === undefined && (await kaja.balances()).ada < 100_000_000n) {
+        if (why) p.setToast(p.explain(why));
         setFailed(true);
         return;
       }
@@ -1161,12 +1174,23 @@ function Home(p: {
   onRejectInvite: (inv: PendingInvite) => void;
   soon: ScheduleItem[];
   onCancelScheduled: (item: ScheduleItem, title: string) => void;
+  onNewSafe: () => void;
 }) {
   const { t, lang, status } = p;
   const nameOf = (a: string) => (p.shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…`;
   const [whole, dec] = status ? splitMoney(status.safe, lang) : ["", ""];
   return (
     <>
+      {status?.outdated && (
+        <div className="card notice" role="alert" style={{ marginTop: 14 }}>
+          <div className="ic warn"><Icon name="alert" /></div>
+          <div className="meta">
+            <div className="t">{t.home.outdated}</div>
+            <div className="s">{t.home.outdatedText}</div>
+          </div>
+          <button className="btn accent sm" style={{ width: "auto" }} disabled={p.busy} onClick={p.onNewSafe}>{t.home.outdatedButton}</button>
+        </div>
+      )}
       <section className="balance" aria-live="polite">
         <div className="label">{t.home.balance}</div>
         <div className="big">{status ? <>{whole}<small>{dec} USD</small></> : <span className="skeleton" />}</div>

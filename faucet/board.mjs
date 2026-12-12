@@ -5,7 +5,8 @@
 // key, no recovery phrase, no signature. Each invitation has two random
 // tokens, one for each side; only a token's holder can write that side.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { readJsonOr } from "./limits.mjs";
 import { join } from "node:path";
 
 const MAX_INVITES = 5_000;
@@ -46,7 +47,7 @@ export class Board {
   constructor(dir) {
     this.file = dir ? join(dir, "board.json") : null;
     let data = { invites: {}, requests: {} };
-    if (this.file && existsSync(this.file)) data = JSON.parse(readFileSync(this.file, "utf-8"));
+    data = readJsonOr(this.file, data);
     this.data = { invites: table(data.invites), requests: table(data.requests) };
     this.created = new Map();
     if (dir) mkdirSync(dir, { recursive: true });

@@ -7,7 +7,8 @@
 // it. The chain side is injected (see robot-chain.mjs), so the steps can be
 // tested without a network.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { readJsonOr } from "./limits.mjs";
 import { join } from "node:path";
 
 import { BoardError } from "./board.mjs";
@@ -49,8 +50,8 @@ export class Robots {
     Object.assign(this, { board, chain, now, maxActive, perIpPerDay, payAfterMs, askAfterMs });
     this.file = dir ? join(dir, "robots.json") : null;
     this.data = { next: 0, robots: Object.create(null) };
-    if (this.file && existsSync(this.file)) {
-      const saved = JSON.parse(readFileSync(this.file, "utf-8"));
+    const saved = readJsonOr(this.file, null);
+    if (saved) {
       this.data = { next: saved.next ?? 0, robots: Object.assign(Object.create(null), saved.robots) };
     }
     if (dir) mkdirSync(dir, { recursive: true });
@@ -160,8 +161,13 @@ export class Robots {
       const note = r.lang === "en" ? "Groceries for the shop" : "Compra de mercadería";
       const { wallet } = await this.#wallet(r);
       const tx = await this.chain.pay(plan.view, wallet, { to: plan.to, amount, note });
-      this.board.payment(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: amount.toString(), note, tx });
+      // Paid on chain: from here on it is paid, whatever happens to the note on the board.
       Object.assign(r, { state: "paid", paidAt: now, paid: amount.toString() });
+      try {
+        this.board.payment(r.inviteId, r.token, { to: plan.to, toName: plan.toName, amount: amount.toString(), note, tx });
+      } catch (error) {
+        console.error(`${new Date().toISOString()} robot ${r.index}: paid in ${tx} but the board did not take the note: ${String(error?.message ?? error).slice(0, 120)}`);
+      }
       return;
     }
     if (r.state === "paid") {

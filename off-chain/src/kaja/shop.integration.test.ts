@@ -32,6 +32,7 @@ import {
   readSubState,
   readSupplierCount,
   reclaimReferenceScripts,
+  rulesOutdated,
   setSuppliers,
   SubscriptionLapsedError,
   topUpPocket,
@@ -312,6 +313,12 @@ const holdings = async (provider: YaciProvider, address: string, unit: string) =
     );
 
     expect(readSubState((await findWalletUtxo(provider, safe, network))!, safe).loaded).toBe(100n * TUSD);
+    // This version's own safe and pocket are current; a safe whose rules were made
+    // by other code (here: other terms, so another subscription script) is not.
+    const safeNow = (await findWalletUtxo(provider, safe, network))!;
+    expect(rulesOutdated(safe, safeNow)).toBe(false);
+    expect(rulesOutdated(pocket, (await findWalletUtxo(provider, pocket, network))!)).toBe(false);
+    expect(rulesOutdated({ ...safe, subscription: { ...safe.subscription, grace: safe.subscription.grace + 1 } }, safeNow)).toBe(true);
     expect(await holdings(provider, operator.address, tusd)).toBe(0n);
 
     const pauseSettingsUtxo = async () => (await findSettingsUtxo(provider, pauseRef))!;

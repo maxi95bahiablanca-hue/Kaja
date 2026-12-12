@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { brakeState } from "./brake";
+import { brakeState, brakeTarget } from "./brake";
 
 describe("the brake, as the pockets see it", () => {
   const at = 1_000_000;
@@ -15,5 +15,15 @@ describe("the brake, as the pockets see it", () => {
   it("is off otherwise", () => {
     expect(brakeState({ paused: false, pending: null }, at)).toBe("off");
     expect(brakeState(null, at)).toBe("off");
+  });
+});
+
+describe("a tap on the brake", () => {
+  it("pulls it when off, applies a pending pause, releases it when on or being released", () => {
+    expect(brakeTarget("off")).toBe(true);
+    expect(brakeTarget(undefined)).toBe(true);
+    expect(brakeTarget("pending")).toBe(true);
+    expect(brakeTarget("on")).toBe(false);
+    expect(brakeTarget("releasing")).toBe(false);
   });
 });

@@ -54,6 +54,9 @@ const es = {
     braked: "Frenado: no puede pagar",
     noMoney: "Sin plata en su bolsillo",
     settingUp: "Preparando su bolsillo…",
+    outdated: "Tu caja es de una versión anterior",
+    outdatedText: "Esta versión ya no puede moverla. Abrí una nueva: los dólares de prueba no valen nada.",
+    outdatedButton: "Abrir una nueva",
     brakeOn: "puesto",
     brakeOff: "sacado",
   },
@@ -146,6 +149,7 @@ const es = {
     total: (v: string) => `Se apartan ${v} de la caja`,
     upcoming: "Próximos pagos",
     setting: "Programando…",
+    late: "atrasado: no se pagó en su fecha; podés cancelarlo y recuperar la plata",
     paid: "Pagados",
     noticeText: "Te avisamos en la app un día antes, para que puedas cancelarlo.",
   },
@@ -385,6 +389,9 @@ const en: Text = {
     braked: "Braked: cannot pay",
     noMoney: "Nothing in their pocket",
     settingUp: "Setting up their pocket…",
+    outdated: "Your safe is from an earlier version",
+    outdatedText: "This version can no longer move it. Open a new one: test dollars are worth nothing.",
+    outdatedButton: "Open a new one",
     brakeOn: "on",
     brakeOff: "off",
   },
@@ -477,6 +484,7 @@ const en: Text = {
     total: (v: string) => `${v} is set aside from the safe`,
     upcoming: "Upcoming payments",
     setting: "Scheduling…",
+    late: "late: not paid on its date; you can cancel it and get the money back",
     paid: "Paid",
     noticeText: "We let you know in the app a day before, so you can cancel it.",
   },
@@ -702,7 +710,8 @@ export function parseMoney(text: string, lang: Lang): bigint | null {
   const grouped = new RegExp(`^\\d{1,3}(\\${thousands}\\d{3})+(\\${decimal}\\d*)?$`);
   if (grouped.test(t)) t = t.split(thousands).join("");
   if (lang === "es") t = t.includes(",") ? t.replace(",", ".") : t;
-  else t = t.replace(/,/g, "");
+  // A comma left in English is not a thousands group of three: unclear, so no amount ("1,5" is not 15).
+  else if (t.includes(",")) return null;
   if (!/^\d+(\.\d{0,6})?$/.test(t)) return null;
   const [w, f = ""] = t.split(".");
   return BigInt(w) * 1_000_000n + BigInt((f + "000000").slice(0, 6));

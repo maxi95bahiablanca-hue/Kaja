@@ -152,3 +152,25 @@ test("finished test managers are listed until the faucet takes back what they ho
   assert.deepEqual(robots.finished(), []);
 });
 
+
+test("paid on chain is paid: a board that fails to take the note does not make it pay again", async () => {
+  const { board, robots, chain, calls, invite, advance } = setup();
+  robots.start(invite.id, invite.managerToken, "1.2.3.4");
+  await robots.tick();
+  board.setPocket(invite.id, invite.ownerToken, plan(50n * USD));
+  await robots.tick();
+  chain.state.balance = 50n * USD;
+  await robots.tick();
+  advance(20_000);
+  const payment = board.payment.bind(board);
+  board.payment = () => {
+    throw new Error("disk full");
+  };
+  await robots.tick();
+  board.payment = payment;
+  advance(1_000);
+  await robots.tick();
+  advance(1_000);
+  await robots.tick();
+  assert.equal(calls.filter((c) => c[0] === "pay").length, 1);
+});

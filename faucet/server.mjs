@@ -315,10 +315,16 @@ const server = createServer(async (req, res) => {
     if (parts[0] === "topup" && parts.length === 1 && req.method === "POST") {
       const { address } = await body(req, 2_000);
       if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
-      const refusal = limits.topupRefusal(address);
+      const keys = [`topup:${address}`];
+      const refusal = limits.take(keys, limits.topupRefusal(address));
       if (refusal) return send(res, 429, { error: refusal }, origin);
-      const txHash = await pay(address, { topup: true });
-      limits.recordTopup(address);
+      let txHash;
+      try {
+        txHash = await pay(address, { topup: true });
+        limits.recordTopup(address);
+      } finally {
+        limits.release(keys);
+      }
       console.log(`${new Date().toISOString()} topped up ${TOPUP_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
       return send(res, 200, { txHash, amountAda: Number(TOPUP_ADA) }, origin);
     }
@@ -327,11 +333,17 @@ const server = createServer(async (req, res) => {
     if (req.method !== "POST" || parts.length > 0) return send(res, 405, { error: "POST an address" }, origin);
     const { address } = await body(req, 2_000);
     if (!isTestAddress(address)) return send(res, 400, { error: "send a preprod address (addr_test1...)" }, origin);
-    const refusal = limits.refusal(ip, address);
+    const keys = [`ip:${ip}`, `address:${address}`];
+    const refusal = limits.take(keys, limits.refusal(ip, address));
     if (refusal) return send(res, 429, { error: refusal }, origin);
-    const txHash = await pay(address);
-    // Counted only once paid: a refused or failed payment does not use up the visitor's turn.
-    limits.record(ip, address);
+    let txHash;
+    try {
+      txHash = await pay(address);
+      // Counted only once paid: a refused or failed payment does not use up the visitor's turn.
+      limits.record(ip, address);
+    } finally {
+      limits.release(keys);
+    }
     console.log(`${new Date().toISOString()} paid ${AMOUNT_ADA} tADA to ${address.slice(0, 20)}… in ${txHash}`);
     return send(res, 200, { txHash, amountAda: Number(AMOUNT_ADA), usd: String(USD_AMOUNT) }, origin);
   } catch (error) {
@@ -365,6 +377,7 @@ async function keep() {
     if (why === "not due") continue;
     if (why) {
       skipped.set(ref, Date.now());
+      console.error(`${new Date().toISOString()} keeper: ${ref.slice(0, 20)}… skipped: ${why}`);
       continue;
     }
     // Built and sent in turn with the faucet's other payments; one that fails

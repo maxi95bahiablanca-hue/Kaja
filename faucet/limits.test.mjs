@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { clientIp, isTestAddress, Limits, sameSiteJson } from "./limits.mjs";
+import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson } from "./limits.mjs";
 
 const a = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 const b = "addr_test1qq3z8c65mr63w534n6wa5ch7udp0vkekje7q8fa634le8h3pxstmsmfm6r5xvecways7k3v0y48fxq3uf2vyfeynydqqagqjhs";
@@ -79,4 +79,37 @@ test("a top-up goes only to an address funded today, a few times, minutes apart"
   limits.recordTopup(a, t0 + 200_000);
   assert.match(limits.topupRefusal(a, t0 + 400_000), /for today/);
   assert.match(limits.topupRefusal(a, t0 + 90_000_000), /funded today/);
+});
+
+test("requests sent together: the first holds the turn, the others are refused until it is done", () => {
+  const limits = new Limits({ everyMs: 600_000 });
+  const a = "addr_test1" + "q".repeat(60);
+  const keys = ["ip:1.1.1.1", `address:${a}`];
+  assert.equal(limits.take(keys, limits.refusal("1.1.1.1", a)), null);
+  assert.match(limits.take(keys, limits.refusal("1.1.1.1", a)), /under way/);
+  assert.match(limits.refusal("2.2.2.2", a), /under way/);
+  assert.match(limits.refusal("1.1.1.1", "addr_test1" + "z".repeat(60)), /under way/);
+  // Paid: recorded, then released; the usual limits answer from then on.
+  limits.record("1.1.1.1", a);
+  limits.release(keys);
+  assert.match(limits.refusal("1.1.1.1", a), /every 10 minutes/);
+  // Failed: released without a record, the turn is not used up.
+  const b = "addr_test1" + "w".repeat(60);
+  const other = ["ip:3.3.3.3", `address:${b}`];
+  assert.equal(limits.take(other, limits.refusal("3.3.3.3", b)), null);
+  limits.release(other);
+  assert.equal(limits.refusal("3.3.3.3", b), null);
+  // Top-ups too.
+  assert.equal(limits.take([`topup:${a}`], limits.topupRefusal(a)), null);
+  assert.match(limits.topupRefusal(a), /under way/);
+});
+
+test("a file cut short does not stop the service: it starts empty and keeps the bad copy aside", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kaja-limits-"));
+  const file = join(dir, "limits.json");
+  writeFileSync(file, '{"lastByIp": [["1.1.1.1", 1');
+  const limits = new Limits({ file });
+  assert.equal(limits.refusal("1.1.1.1", "addr_test1" + "q".repeat(60)), null);
+  assert.ok(readdirSync(dir).some((f) => f.startsWith("limits.json.bad-")));
+  assert.deepEqual(readJsonOr(join(dir, "none.json"), { a: 1 }), { a: 1 });
 });

@@ -1,6 +1,8 @@
 // The app's link to the chain, loaded only after the visitor enters: Mesh, the
 // off-chain library and the deployment. Every transaction is built by the
 // off-chain library's builders; nothing here assembles one by hand.
+import { askFaucet } from "./faucet";
+import { mayRebuild, submitSurely } from "./submit";
 import {
   type BuiltTx,
   deserializeAddress,
@@ -55,6 +57,7 @@ import {
   publishWalletScripts,
   readCapState,
   readSubState,
+  rulesOutdated,
   reclaimReferenceScripts,
   remainingToday,
   scriptHashOf,
@@ -162,6 +165,8 @@ export type AppStatus = {
   base: bigint;
   brake: "off" | "on" | "starting" | "releasing" | "pending";
   managers: ManagerStatus[];
+  /** The safe was made by an earlier version of the scripts: this one cannot spend it. */
+  outdated: boolean;
 };
 
 export class KajaApp {
@@ -210,15 +215,9 @@ export class KajaApp {
     const before = (await this.balances()).ada;
     if (before >= minAda) return false;
     step("waiting");
-    const response = await fetch(opts.topup ? `${faucetUrl.replace(/\/$/, "")}/topup` : faucetUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ address: this.address }),
-    });
-    const body = (await response.json().catch(() => ({}))) as { txHash?: string; error?: string };
-    if (!response.ok || !body.txHash) throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { kajaCode: "faucet", status: response.status });
+    const txHash = await askFaucet((url, init) => fetch(url, init), faucetUrl, this.address, !!opts.topup);
     for (let i = 0; i < 60 && (await this.balances()).ada <= before; i++) await pause(5_000);
-    step("done", body.txHash);
+    step("done", txHash);
     return true;
   }
 
@@ -248,7 +247,7 @@ export class KajaApp {
             if (!(await this.fundFromFaucet(this.faucetUrl, have + 1n, () => {}, { topup: true }).catch(() => false))) throw error;
             continue;
           }
-          if (!/refused|BadInputs|All inputs are spent|already been included|OutsideValidity|ValueNotConserved/i.test(text)) throw error;
+          if (!mayRebuild(error)) throw error;
           await pause(12_000);
         }
       }
@@ -265,21 +264,15 @@ export class KajaApp {
     // A public provider's submission endpoint can fail on its side (its node
     // socket, a 5xx): check whether the transaction went out, and send the
     // same signed transaction again; it is never rebuilt.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await built.submit();
-        break;
-      } catch (error) {
-        const found = await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: attempt < 4 ? 20_000 : 120_000 })
+    await submitSurely({
+      txHash: built.txHash,
+      submit: () => built.submit(),
+      seen: (ms) =>
+        awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)], timeoutMs: ms })
           .then(() => true)
-          .catch(() => false);
-        if (found) break;
-        const cause = String((error as { cause?: unknown })?.cause ?? "") + String((error as Error)?.message ?? error);
-        const transient = /Network\.Socket|socket|ECONN|ETIMEDOUT|timeout|"status":\s*5\d\d|50[0-4]|Bad Gateway|Service Unavailable/i.test(cause);
-        if (!transient || attempt >= 4) throw error;
-        await pause(5_000 * attempt);
-      }
-    }
+          .catch(() => false),
+      pause,
+    });
     step("waiting", built.txHash);
     await awaitTx(this.provider, built.txHash, { skip: [scriptStoreAddress(NETWORK)] });
     // An indexer can show the new outputs a moment before it drops the spent
@@ -602,6 +595,8 @@ export class KajaApp {
    */
   async setBrake(shop: AppShop, on: boolean, step: Step): Promise<void> {
     const brake = this.brakeSettings(shop);
+    // Waiting for the instant happens outside the one-at-a-time lock (other
+    // operations go on meanwhile); only applying takes it.
     const applyWhenReady = async (applyAfter: number, onStep: Step) => {
       const deadline = Date.now() + 10 * 60_000;
       for (;;) {
@@ -612,7 +607,11 @@ export class KajaApp {
         // A little after the instant, so the node's clock has passed it too.
         if (t >= applyAfter + 20_000) {
           try {
-            await this.send(await brake.apply(t), onStep);
+            await this.exclusive(0n, async () => {
+              const again = await brake.read();
+              if (!again.pending || again.pending.applyAfter !== applyAfter) return;
+              await this.send(await brake.apply(await this.tipTime()), onStep);
+            });
             return;
           } catch (error) {
             if (Date.now() > deadline) throw error;
@@ -625,7 +624,7 @@ export class KajaApp {
     };
     let state = await brake.read();
     if (state.pending) {
-      await this.exclusive(5_000_000n, () => applyWhenReady(state.pending!.applyAfter, step));
+      await applyWhenReady(state.pending.applyAfter, step);
       for (let n = 0; n < 20 && (state = await brake.read()).pending; n++) await pause(5_000);
     }
     if (state.paused === on) return;
@@ -637,10 +636,10 @@ export class KajaApp {
     // A proposed pause stops the managers as soon as it lands: it is applied
     // in the background. A release holds only once applied: it is waited for.
     if (on) {
-      void this.exclusive(0n, () => applyWhenReady(proposed.applyAfter, () => {})).catch((e) => console.warn("kaja: brake apply", String((e as Error)?.message ?? e).slice(0, 200)));
+      void applyWhenReady(proposed.applyAfter, () => {}).catch((e) => console.warn("kaja: brake apply", String((e as Error)?.message ?? e).slice(0, 200)));
       return;
     }
-    await this.exclusive(0n, () => applyWhenReady(proposed.applyAfter, step));
+    await applyWhenReady(proposed.applyAfter, step);
   }
 
 
@@ -783,6 +782,7 @@ export class KajaApp {
       base: prices.base,
       brake: brakeState(brake, Date.now()),
       managers,
+      outdated: safeUtxo ? rulesOutdated(shop.safe, safeUtxo) : false,
     };
   }
 
