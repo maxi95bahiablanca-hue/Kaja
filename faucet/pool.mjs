@@ -26,6 +26,9 @@ export class Pool {
     const saved = readJsonOr(this.file, null);
     this.ready = Array.isArray(saved?.ready) ? saved.ready.filter((e) => e && typeof e.id === "string" && e.storage && typeof e.storage === "object") : [];
     this.taken = new Map(Array.isArray(saved?.taken) ? saved.taken : []);
+    // A business handed out, kept in memory only (never on disk) for ten
+    // minutes, for the same browser asking again (its answer was lost).
+    this.recent = new Map();
   }
 
   #save() {
@@ -70,7 +73,12 @@ export class Pool {
    * Take one, for one visitor: it leaves the pool in the same step (no other
    * visitor can get it), and its keys are no longer kept here.
    */
-  take(ip) {
+  take(ip, claimId = "") {
+    const now = this.now();
+    for (const [k, v] of this.recent) if (now - v.at > 10 * 60_000) this.recent.delete(k);
+    // The same browser asking again (same id, same connection): the same business, not another.
+    const again = claimId ? this.recent.get(claimId) : undefined;
+    if (again && again.ip === ip) return { id: again.id, storage: again.storage };
     const why = this.refusal(ip);
     if (why) return { refusal: why };
     const entry = this.ready.shift();
@@ -78,6 +86,7 @@ export class Pool {
     const fresh = !t || this.now() - t.first >= DAY_MS;
     this.taken.set(ip, { first: fresh ? this.now() : t.first, count: fresh ? 1 : t.count + 1 });
     this.#save();
+    if (typeof claimId === "string" && claimId.length >= 16) this.recent.set(claimId, { id: entry.id, storage: entry.storage, ip, at: now });
     return { id: entry.id, storage: entry.storage };
   }
 

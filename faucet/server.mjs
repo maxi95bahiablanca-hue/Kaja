@@ -14,7 +14,8 @@
 // and never printed. Chain access is Koios, which needs no key. See README.md.
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -64,8 +65,7 @@ function loadWords() {
 const CHAIN_KEY = (env("DEMETER_PROJECT_ID", "") || env("DEMETER_API_KEY", "")).replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
-/** The reference-script store: read by every pocket's transactions, 5 pages long. */
-const SCRIPT_STORE_ADDRESS = env("SCRIPT_STORE_ADDRESS", "addr_test1wznuzpm03xfnkcgplqxznh29ma55dsa4awd0zajspmgye7cq76hf3");
+
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner
 // and a manager on one wifi do not share one budget; and per connection, a
 // larger one, so new ids buy nothing.
@@ -251,11 +251,11 @@ async function passThrough(req, res, path, search, origin) {
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
   // Kept only when it is a real answer: valid JSON with something in it.
-  // Kept: real answers for their time; an empty list for a few seconds
-  // (Mesh asks for a last, empty page every time); the script store's list
-  // for a minute (it changes only when a pocket is made or closed).
+  // Kept: real answers for their time; an empty list for a few seconds.
+  // A transaction sent: every address list is read again.
+  if (req.method === "POST" && path === "tx/submit" && upstream.status < 300) chainCache.forgetAddresses();
   if (req.method === "GET" && upstream.status === 200) {
-    if (cacheable(body)) chainCache.set(url, { status: 200, type, body }, path.includes(SCRIPT_STORE_ADDRESS) ? Math.max(ttl, 60) : ttl);
+    if (cacheable(body)) chainCache.set(url, { status: 200, type, body }, ttl);
     else if (body.toString("utf-8").trim() === "[]") chainCache.set(url, { status: 200, type, body }, Math.min(ttl, 4));
   }
   // "Not there yet" is a normal answer while waiting for a transaction, or for
@@ -315,8 +315,22 @@ const POOL_APP_URL = env("FAUCET_POOL_APP_URL", "");
 const pool = new Pool({ dir: DATA_DIR, size: Number(env("FAUCET_POOL_SIZE", "3")), perIpPerDay: Number(env("FAUCET_POOL_PER_IP_PER_DAY", "4")) });
 let filling = false;
 let nextFillAt = 0;
+/** Failures in a row: after three the pool stops filling (each one may cost a visitor's worth of ADA) until a restart. */
+let failuresInARow = 0;
+
+/** What a business that failed halfway holds in its own wallet comes back to the faucet. */
+async function takeBack(storage) {
+  const words = JSON.parse(storage["kaja.demo-owner.v1"] ?? "[]");
+  if (!Array.isArray(words) || words.length < 12) return;
+  const from = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+  await from.init();
+  const utxos = await provider.fetchAddressUTxOs(await from.getChangeAddress());
+  if (utxos.length === 0) return;
+  const r = await queue.run(async () => sendBuilt(await new TxBuilder({ network: "preprod", provider }).build([], { payer: from, sendAllTo: faucetAddress })), "taking back");
+  console.log(`${new Date().toISOString()} pool: took back what a failed business held, in ${r.txHash}`);
+}
 async function fillPool() {
-  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt) return;
+  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt || failuresInARow >= 3) return;
   // A business costs a visitor's payment, its top-ups and a test manager's
   // fees: filled only when, after that, the reserve for visitors is still there.
   const boxCost = AMOUNT_ADA + 3n * TOPUP_ADA + 15n;
@@ -324,29 +338,50 @@ async function fillPool() {
   filling = true;
   poolRun = randomBytes(6).toString("hex");
   const out = join(DATA_DIR, `pool-fill-${poolRun}.json`);
+  // Its browser's profile is made here, so it is removed here whatever happens to the child.
+  const profile = mkdtempSync(join(tmpdir(), "kaja-pool-"));
   const started = Date.now();
+  // Its own process group: the browser it starts goes with it.
   const child = spawn(process.execPath, [new URL("./pool-fill.mjs", import.meta.url).pathname], {
-    env: { ...process.env, POOL_APP_URL, POOL_SECRET, POOL_OUT: out, POOL_CHROME: env("FAUCET_POOL_CHROME", "/usr/bin/google-chrome") },
+    env: { ...process.env, POOL_APP_URL, POOL_SECRET, POOL_OUT: out, POOL_PROFILE: profile, POOL_CHROME: env("FAUCET_POOL_CHROME", "/usr/bin/google-chrome") },
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
+  const killGroup = () => {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  };
   const relay = (chunk) => {
     for (const line of String(chunk).split("\n")) if (line.startsWith("pool-fill ")) console.log(`${new Date().toISOString()} ${line.slice(0, 160)}`);
   };
   child.stdout.on("data", relay);
-  // Its errors, a few lines (they never hold a key: the child prints none).
-  child.stderr.on("data", (chunk) => console.error(`${new Date().toISOString()} pool-fill: ${String(chunk).split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`));
-  const timer = setTimeout(() => child.kill("SIGKILL"), 35 * 60_000);
+  // Its errors, a few lines, with no address in them (a payment link's address holds its key).
+  child.stderr.on("data", (chunk) =>
+    console.error(`${new Date().toISOString()} pool-fill: ${String(chunk).replace(/https?:\/\/\S+/g, "<url>").split("\n").filter(Boolean).slice(0, 6).join(" | ").slice(0, 600)}`),
+  );
+  const timer = setTimeout(killGroup, 35 * 60_000);
   child.on("exit", (code) => {
     clearTimeout(timer);
+    killGroup();
+    rmSync(profile, { recursive: true, force: true });
     try {
       if (code !== 0) throw new Error(`exited with ${code}`);
       pool.add(JSON.parse(readFileSync(out, "utf-8")));
+      failuresInARow = 0;
       console.log(`${new Date().toISOString()} pool: a business is ready in ${Math.round((Date.now() - started) / 1000)} s (${pool.count} ready)`);
     } catch (error) {
+      failuresInARow += 1;
       nextFillAt = Date.now() + 15 * 60_000;
-      console.error(`${new Date().toISOString()} pool: preparing failed (${String(error?.message ?? error).slice(0, 120)}); again in 15 min`);
+      console.error(`${new Date().toISOString()} pool: preparing failed (${String(error?.message ?? error).slice(0, 120)}); ${failuresInARow >= 3 ? "three in a row: the pool stops until a restart" : "again in 15 min"}`);
+      // What it was given comes back (its words were kept for that only).
+      const failed = readJsonOr(`${out}.failed`, null);
+      if (failed) void takeBack(failed).catch((e) => console.error(`${new Date().toISOString()} pool: taking back failed: ${String(e?.message ?? e).slice(0, 120)}`));
     } finally {
       rmSync(out, { force: true });
+      rmSync(`${out}.failed`, { force: true });
       filling = false;
     }
   });
@@ -420,7 +455,8 @@ const server = createServer(async (req, res) => {
 
     // A business already prepared, for a visitor who opens the app: once, to one visitor.
     if (parts[0] === "pool" && parts[1] === "claim" && parts.length === 2 && req.method === "POST") {
-      const taken = pool.take(ip);
+      const { claimId } = await body(req, 2_000).catch(() => ({}));
+      const taken = pool.take(ip, typeof claimId === "string" ? claimId.slice(0, 64) : "");
       if (taken.refusal) return send(res, taken.refusal === "none ready" ? 404 : 429, { error: taken.refusal }, origin);
       console.log(`${new Date().toISOString()} pool: a business went to a visitor (${pool.count} ready)`);
       void fillPool().catch(() => {});

@@ -27,7 +27,7 @@ import {
 import { addressToData, slotStart } from "@contracts-library/meshjs";
 
 import { bundledBlueprint, findValidator, LANGUAGE_VERSION } from "../contract.js";
-import { findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts } from "./pocket.js";
+import { findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts, tenMinutes } from "./pocket.js";
 import { inlineDatumOnly, withReferenceScripts, findReferenceScripts } from "./references.js";
 import { type AssetId, unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -143,7 +143,8 @@ export async function findSchedules(
 export async function findLegacySchedules(fetcher: IFetcher, network: NetworkInput, owner: string): Promise<{ utxo: UTxO; schedule: Schedule }[]> {
   const found: { utxo: UTxO; schedule: Schedule }[] = [];
   for (const { address } of legacyAddresses(network)) {
-    const utxos = await fetcher.fetchAddressUTxOs(address).catch(() => []);
+    // A failed read is an error (not "no schedules"): the caller keeps what it had.
+    const utxos = await fetcher.fetchAddressUTxOs(address);
     for (const u of utxos) {
       const schedule = u.output.plutusData !== undefined ? scheduleOf(u, network) : null;
       if (schedule && schedule.owner === owner) found.push({ utxo: inlineDatumOnly(u), schedule });
@@ -255,7 +256,7 @@ export async function executeSchedule(input: ShopInput, utxo: UTxO, now: number,
 }
 
 /** Cancel a scheduled payment (the owner signs): everything comes back. */
-export async function cancelSchedule(input: ShopInput, utxo: UTxO): Promise<BuiltTx> {
+export async function cancelSchedule(input: ShopInput, utxo: UTxO, now?: number): Promise<BuiltTx> {
   const s = scheduleOf(utxo, input.network);
   if (!s) throw new Error("Not a scheduled payment");
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
@@ -269,6 +270,7 @@ export async function cancelSchedule(input: ShopInput, utxo: UTxO): Promise<Buil
       spend.plutus({ utxo, script: legacy?.script ?? scheduledPaymentScript(), redeemer: { data: mConStr1([]) } }),
       output({ address: s.owner, value: utxo.output.amount }),
       guard.pubKey({ keyHash }),
+      ...tenMinutes(builder, now),
     ],
     { payer: input.wallet },
   );

@@ -50,3 +50,12 @@ test("only a real answer is kept: valid JSON with something in it", () => {
   assert.equal(cacheable(Buffer.from("")), false);
   assert.equal(cacheable(Buffer.from("<html>502</html>")), false);
 });
+
+test("a transaction sent makes every address list be read again", () => {
+  const cache = new ShortCache();
+  cache.set("https://x/addresses/addr_test1a/utxos?page=1", { status: 200, body: "[1]" }, 5, 0);
+  cache.set("https://x/txs/ab/utxos", { status: 200, body: "{}" }, 20, 0);
+  cache.forgetAddresses();
+  assert.equal(cache.get("https://x/addresses/addr_test1a/utxos?page=1", 1), null);
+  assert.ok(cache.get("https://x/txs/ab/utxos", 1));
+});

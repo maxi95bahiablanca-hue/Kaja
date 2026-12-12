@@ -26,7 +26,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (text) => console.log(`pool-fill ${((Date.now() - t0) / 1000).toFixed(0)}s ${text}`);
 
-const profile = mkdtempSync(join(tmpdir(), "kaja-pool-"));
+// The service makes the profile (and removes it, whatever happens here).
+const profile = process.env.POOL_PROFILE || mkdtempSync(join(tmpdir(), "kaja-pool-"));
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, protocolTimeout: 30 * 60_000, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"], userDataDir: profile });
 
 /** A page whose requests to the service (only those) carry the pool's mark. */
@@ -77,8 +78,21 @@ const on = (p) => ({
   has: (text) => p.evaluate((t) => document.body.textContent.includes(t), text),
 });
 
+// What the app keeps in this browser for the business (the language aside).
+const dump = (p) =>
+  p.evaluate(() => {
+    const out = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("kaja.") && k !== "kaja.lang.v1") out[k] = localStorage.getItem(k);
+    }
+    return out;
+  });
+
+let owner = null;
+let done = false;
 try {
-  const owner = await page();
+  owner = await page();
   const o = on(owner);
   // #fresh: prepare a new business (the app would otherwise take one from this pool).
   await owner.goto(`${APP}#fresh`, { waitUntil: "domcontentloaded" });
@@ -142,18 +156,19 @@ try {
   await wait(5000);
   log("test manager asked for approval");
 
-  // What the app keeps in this browser for the business (the language aside).
-  const storage = await owner.evaluate(() => {
-    const out = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith("kaja.") && k !== "kaja.lang.v1") out[k] = localStorage.getItem(k);
-    }
-    return out;
-  });
-  writeFileSync(OUT, JSON.stringify(storage), { mode: 0o600 });
+  writeFileSync(OUT, JSON.stringify(await dump(owner)), { mode: 0o600 });
+  done = true;
   log("ready");
+} catch (error) {
+  // Said without any address in it (a link's address holds its key).
+  console.error(`pool-fill failed: ${String(error?.message ?? error).replace(/https?:\/\/\S+/g, "<url>").slice(0, 300)}`);
+  process.exitCode = 1;
 } finally {
+  // Failed after the wallet was funded: its words are kept (POOL_OUT.failed) so the service takes its ADA back.
+  if (!done && owner) {
+    const kept = await dump(owner).catch(() => null);
+    if (kept?.["kaja.demo-owner.v1"]) writeFileSync(`${OUT}.failed`, JSON.stringify(kept), { mode: 0o600 });
+  }
   await browser.close().catch(() => {});
   rmSync(profile, { recursive: true, force: true });
 }

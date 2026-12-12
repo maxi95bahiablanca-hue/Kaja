@@ -67,7 +67,7 @@ type Sheet =
   | null;
 
 export type TrackFn = <R>(
-  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean },
+  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
   task: (step: Step) => Promise<R>,
 ) => Promise<R | undefined>;
 type Tab = "home" | "movements" | "agenda" | "more";
@@ -309,6 +309,9 @@ export function App() {
         const kept0 = loadActivity(k.keyHash)
           .filter((a) => a.status === "done" || a.status === "failed" || a.tx)
           .map((a) => (a.status === "signing" || a.status === "waiting" ? { ...a, status: "unsure" as const } : a));
+        // Rows dropped here stay dropped (the merge with other tabs must not bring them back).
+        const all0 = loadActivity(k.keyHash);
+        for (const a of all0) if (!kept0.some((x) => x.id === a.id)) dropActivity(a.id);
         saveActivity(k.keyHash, kept0);
         setActivity(relabel(kept0, initialLang()));
         const kept = loadShop(k.keyHash);
@@ -406,7 +409,7 @@ export function App() {
       const patch: Partial<Activity> = {
         ...(d.status ? { status: d.status } : {}),
         ...(d.status === "done" && several && row.status !== "done" ? { error: t.errors.lastStepUnsure } : {}),
-        ...(d.status === "failed" ? { error: t.errors.notConfirmed } : {}),
+        ...(d.status === "failed" ? { error: t.errors.notConfirmed, ...(d.expired ? { expired: true } : {}) } : {}),
         ...(answered ? { answered: true } : {}),
       };
       if (Object.keys(patch).length === 0) continue;
@@ -533,7 +536,10 @@ export function App() {
       else {
         // Its money is not there: dropped (with its key) only once its operation surely did not go, a day after.
         const row = activityRef.current.find((a) => a.link === l.id);
-        if (row?.status === "failed" && Date.now() - (row.sentAt ?? row.at) > 24 * 3_600_000) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
+        // Its operation surely did not go: nothing was signed (no transaction), or a day passed after it was taken as not gone.
+        // With no row at all (another page's), the old ten minutes.
+        const goneForSure = row ? row.status === "failed" && (!row.tx || Date.now() - (row.sentAt ?? row.at) > 24 * 3_600_000) : Date.now() - l.at > 10 * 60_000;
+        if (goneForSure) updateShop((shop) => ({ ...shop, links: (shop.links ?? []).filter((x) => x.id !== l.id) }));
       }
     }
     const waiting = (shop.links ?? []).filter((l) => l.state === "waiting" && Date.now() - l.at > 60_000);
@@ -548,9 +554,15 @@ export function App() {
   const polls = useRef({ pollBoard, pollSchedules, pollLinks });
   polls.current = { pollBoard, pollSchedules, pollLinks };
   const refreshing = useRef(false);
+  const refreshAgain = useRef(false);
   const refresh = useCallback(async () => {
     const s = shopRef.current;
-    if (!kaja || !s || refreshing.current) return;
+    if (!kaja || !s) return;
+    // One at a time: asked meanwhile (after an operation), it runs once more right after.
+    if (refreshing.current) {
+      refreshAgain.current = true;
+      return;
+    }
     refreshing.current = true;
     try {
       await Promise.all([
@@ -567,8 +579,14 @@ export function App() {
       console.warn("kaja: status", String((error as Error)?.message ?? error).slice(0, 300));
     } finally {
       refreshing.current = false;
+      if (refreshAgain.current) {
+        refreshAgain.current = false;
+        setTimeout(() => void refreshRef.current(), 0);
+      }
     }
   }, [kaja]);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   const hasShop = !!shop;
   useEffect(() => {
     if (!hasShop) return;
@@ -579,10 +597,16 @@ export function App() {
     return () => clearInterval(id);
   }, [refresh, hasShop]);
   // A test manager acts within seconds: look at the board more often while one is at work.
-  const robotAtWork = !!shop && ((shop.invites ?? []).some((i) => i.robot) || shop.managers.some((m) => m.invite?.robot));
+  // While a test manager is invited, or for its first quarter of an hour with a pocket (it lives three hours, then stops).
+  const robotAtWork =
+    !!shop &&
+    ((shop.invites ?? []).some((i) => i.robot && Date.now() - i.createdAt < 3 * 3_600_000) ||
+      activity.some((a) => a.kind === "manager" && Date.now() - a.at < 15 * 60_000 && shop.managers.some((m) => m.invite?.robot && m.name === a.title)));
   useEffect(() => {
     if (!robotAtWork) return;
-    const id = setInterval(() => void pollBoard(), 5_000);
+    const id = setInterval(() => {
+      if (!document.hidden) void pollBoard();
+    }, 5_000);
     return () => clearInterval(id);
   }, [robotAtWork, pollBoard]);
 
@@ -605,7 +629,7 @@ export function App() {
           return next;
         });
       setActivity((list) => {
-        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, link: row.link, to: row.to, status: "signing", ...(row.requestId ? { requestId: row.requestId, inviteId: row.inviteId } : {}) }, ...list];
+        const next: Activity[] = [{ id, at: Date.now(), kind: row.kind, title: row.title, amount: row.amount?.toString(), note: row.note, who: row.who, link: row.link, to: row.to, status: "signing", ...(row.requestId ? { requestId: row.requestId } : {}), ...(row.inviteId ? { inviteId: row.inviteId } : {}) }, ...list];
         saveActivity(owner, next);
         return next;
       });

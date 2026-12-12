@@ -90,6 +90,7 @@ test("going too fast is refused with when to come back (Retry-After)", async () 
 test("a prepared business goes to the first visitor who asks, once; then there is none, and no key is logged", async () => {
   let logged = "";
   server.stdout.on("data", (c) => (logged += String(c)));
+  server.stderr.on("data", (c) => (logged += String(c)));
   const asks = await Promise.all([post("/grifo/pool/claim", {}), post("/grifo/pool/claim", {}), post("/grifo/pool/claim", {})]);
   const got = asks.filter((r) => r.status === 200);
   assert.equal(got.length, 1);

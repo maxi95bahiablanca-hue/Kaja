@@ -38,10 +38,12 @@ export function ManagerApp(p: {
   const [accepting, setAccepting] = useState(false);
   const lastBalance = useRef<bigint | null>(null);
   const lastPlan = useRef<string | null>(null);
+  const busyPolling = useRef(false);
 
   // A payment that settled later (it was unsure, the page closed): told to the owner then (the board keeps one record per transaction).
   useEffect(() => {
-    const unreported = p.activity.filter((a) => a.kind === "pay" && a.status === "done" && a.tx && a.to && a.amount && !isReported(join.id, a.tx));
+    // Only this invitation's payments (a phone may hold more than one).
+    const unreported = p.activity.filter((a) => a.kind === "pay" && a.inviteId === join.id && a.status === "done" && a.tx && a.to && a.amount && !isReported(join.id, a.tx));
     for (const a of unreported)
       void reportPayment(join.id, tok, { to: a.to!, toName: a.title, amount: (-BigInt(a.amount!)).toString(), note: a.note ?? "", tx: a.tx! }).then(
         () => markReported(join.id, a.tx!),
@@ -156,9 +158,11 @@ export function ManagerApp(p: {
   useEffect(() => {
     void sync();
     void refresh();
+    // Not while the page is hidden; one round at a time.
     const id = setInterval(() => {
-      void sync();
-      void refresh();
+      if (document.hidden || busyPolling.current) return;
+      busyPolling.current = true;
+      void Promise.all([sync(), refresh()]).finally(() => (busyPolling.current = false));
     }, 15_000);
     return () => clearInterval(id);
   }, [sync, refresh]);
@@ -270,7 +274,7 @@ export function ManagerApp(p: {
           onPay={(x) => {
             setPaying(false);
             void p
-              .track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note, to: x.to }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step))
+              .track({ kind: "pay", title: x.name || nameOf(x.to), amount: -x.amount, note: x.note, to: x.to, inviteId: join.id }, (step) => kaja.payFromPocket(shop, 0, x.to, x.amount, x.note, step))
               .then((tx) => {
                 // The owner's list shows it too, with its name and note.
                 // Tried a few times; if the board never takes it, said (the payment itself went out).

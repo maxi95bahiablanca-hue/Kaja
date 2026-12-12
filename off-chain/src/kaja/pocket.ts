@@ -22,6 +22,7 @@ import {
   spend,
   TxBuilder,
   type UTxO,
+  validity,
 } from "@meshsdk/core";
 import {
   SETTINGS_TOKEN_NAME,
@@ -341,11 +342,22 @@ export async function depositIntoWalletParts(input: ShopInput, w: WalletPlan, am
   return withReferenceScripts(parts, await references(input, w));
 }
 
+/**
+ * A transaction's validity, ten minutes from the chain's time `now` (when
+ * given): one that does not show by then never will, so "it did not go" can
+ * be said for sure.
+ */
+export const tenMinutes = (builder: TxBuilder, now?: number): PartEntry[] => {
+  if (now === undefined) return [];
+  const from = slotStart(builder, now);
+  return [validity({ from, until: from + SAFE_TTL_MS })];
+};
+
 export async function depositToWallet(
   input: ShopInput,
   w: WalletPlan,
   amount: bigint,
-  opts: { allowPocket?: boolean } = {},
+  opts: { allowPocket?: boolean; now?: number } = {},
 ): Promise<BuiltTx> {
   if (amount <= 0n) throw new Error("A deposit must be of a positive amount");
   // `allowPocket` builds it anyway, so that a test sees the chain refuse it.
@@ -353,7 +365,7 @@ export async function depositToWallet(
   const walletUtxo = await requireWalletUtxo(input, w);
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const parts = depositParts(walletUtxo, w, [{ unit: unitOf(w.asset), quantity: amount.toString() }]);
-  return builder.build(withReferenceScripts(parts, await references(input, w)), { payer: input.wallet });
+  return builder.build([...withReferenceScripts(parts, await references(input, w)), ...tenMinutes(builder, opts.now)], { payer: input.wallet });
 }
 
 /** How long a spend of the safe stays valid by default; never past a volume period's end. */
@@ -680,7 +692,7 @@ export async function payFromPocket(
 export async function setSuppliers(
   input: ShopInput,
   p: PocketPlan,
-  opts: { suppliers: string[] },
+  opts: { suppliers: string[]; now?: number },
 ): Promise<{ built: BuiltTx; plan: PocketPlan }> {
   const plan: PocketPlan = { ...p, pocket: { ...p.pocket, suppliers: opts.suppliers } };
   const list = pocketSupplierList(plan);
@@ -705,7 +717,7 @@ export async function setSuppliers(
     }),
   ).filter((part) => !(part.kind === "output" && part.label === undefined));
   const built = await builder.build(
-    withReferenceScripts(parts, await references(input, p)),
+    [...withReferenceScripts(parts, await references(input, p)), ...tenMinutes(builder, opts.now)],
     { payer: input.wallet },
   );
   return { built, plan };

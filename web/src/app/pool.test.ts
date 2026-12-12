@@ -32,6 +32,7 @@ describe("opening the app in a new browser", () => {
   it("none ready: false, and nothing is kept", async () => {
     const store = memory();
     expect(await claimPrepared("/grifo", async () => ({ ok: false, json: async () => ({ error: "none ready" }) }), store)).toBe(false);
-    expect(store.m.size).toBe(0);
+    // Only this browser's claim id (to ask again for the same one), nothing of a business.
+    expect([...store.m.keys()]).toEqual(["kaja.app.claim.v1"]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { afterSending, mayRebuild, submitSurely } from "./submit";
+import { afterSending, isTransient, mayRebuild, submitSurely } from "./submit";
 
 const run = (answers: (Error | null)[], seenAfter: number[] = []) => {
   let n = 0;
@@ -69,5 +69,14 @@ describe("after a transaction was sent", () => {
     expect(error.kajaMaybeSent).toBe(true);
     expect(error.kajaTx).toBe("cc");
     expect(mayRebuild(error)).toBe(false);
+  });
+});
+
+describe("a provider's failure, however it is worded", () => {
+  it("Mesh's and the HTTP client's 429 and 5xx are worth trying again; a ledger refusal is not", () => {
+    expect(isTransient("Request failed with status code 429")).toBe(true);
+    expect(isTransient('{"status": 503}')).toBe(true);
+    expect(isTransient("ConwayUtxowFailure BadInputsUTxO")).toBe(false);
+    expect(isTransient("Coin 5000000")).toBe(false);
   });
 });

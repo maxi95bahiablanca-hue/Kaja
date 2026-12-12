@@ -32,6 +32,22 @@ test("one connection can take a few a day (several browsers), not the pool", () 
   assert.ok(pool.take("1.1.1.1").storage);
 });
 
+test("the same browser asking again (its answer was lost) gets the same business, for ten minutes", () => {
+  let now = 1_000_000;
+  const pool = new Pool({ size: 3, now: () => now });
+  pool.add(business(1));
+  pool.add(business(2));
+  const claim = "c".repeat(20);
+  const a = pool.take("1.1.1.1", claim);
+  const again = pool.take("1.1.1.1", claim);
+  assert.equal(again.id, a.id);
+  assert.equal(pool.count, 1);
+  // Another connection with the same id gets nothing of it.
+  assert.notEqual(pool.take("2.2.2.2", claim).id, a.id);
+  now += 11 * 60_000;
+  assert.match(pool.take("1.1.1.1", claim).refusal ?? "", /none ready|for today/);
+});
+
 test("only something that looks like a prepared business goes in", () => {
   const pool = new Pool();
   assert.throws(() => pool.add({ other: "x" }), /not a prepared business/);

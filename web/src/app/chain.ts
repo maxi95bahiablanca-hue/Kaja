@@ -4,7 +4,7 @@
 import { isKeyAddress } from "./address";
 import { askFaucet } from "./faucet";
 import { readSafeState } from "./safestate";
-import { afterSending, mayRebuild, submitSurely } from "./submit";
+import { afterSending, isTransient, mayRebuild, submitSurely } from "./submit";
 import {
   type BuiltTx,
   deserializeAddress,
@@ -366,7 +366,8 @@ export class KajaApp {
         return await task();
       } catch (error) {
         const text = String((error as Error)?.message ?? error);
-        const transient = /"status":\s*(429|5\d\d)|Network Error|ERR_NETWORK|timeout|not found on chain|could not be read/i.test(text);
+        // A provider's 429 or 5xx, in Mesh's words ("status": 429) or the HTTP client's ("status code 429").
+        const transient = isTransient(text);
         if (!transient || attempt >= tries) throw error;
         await pause(4_000 * attempt);
       }
@@ -593,7 +594,7 @@ export class KajaApp {
       for (let have = usd; have < amount; have += TUSD_MAX_MINT) {
         await this.send(await mintTusd(this.input(), TUSD_MAX_MINT), step);
       }
-      return this.send(await this.retry(() => depositToWallet(this.input(), shop.safe, amount)), step);
+      return this.send(await this.retry(async () => depositToWallet(this.input(), shop.safe, amount, { now: await this.tipTime() })), step);
     });
   }
 
@@ -631,7 +632,7 @@ export class KajaApp {
   /** Replace a manager's supplier list. */
   async setSuppliers(shop: AppShop, i: number, suppliers: string[], step: Step): Promise<ManagerEntry> {
     return this.exclusive(5_000_000n, async () => {
-      const { built, plan } = await setSuppliers(this.input(), shop.managers[i].pocket, { suppliers });
+      const { built, plan } = await setSuppliers(this.input(), shop.managers[i].pocket, { suppliers, now: await this.tipTime() });
       await this.send(built, step);
       return { ...shop.managers[i], pocket: plan };
     });
@@ -795,7 +796,7 @@ export class KajaApp {
   /** Take a link's money back into the safe: the link stops working. */
   async reclaimLink(shop: AppShop, linkHash: string, step: Step): Promise<string> {
     return this.exclusive(5_000_000n, async () => {
-      return this.send(await this.retry(() => reclaimLink(this.input(), shop.safe, linkHash)), step);
+      return this.send(await this.retry(async () => reclaimLink(this.input(), shop.safe, linkHash, await this.tipTime())), step);
     });
   }
 
@@ -839,9 +840,13 @@ export class KajaApp {
 
   /** Cancel a scheduled payment: what is left of it comes back to the owner's wallet. */
   async cancelScheduled(utxo: UTxO, step: Step): Promise<string> {
-    this.legacyCache = null;
     return this.exclusive(5_000_000n, async () => {
-      return this.send(await cancelSchedule(this.input(), utxo), step);
+      try {
+        return await this.send(await cancelSchedule(this.input(), utxo, await this.tipTime()), step);
+      } finally {
+        // Read again after it went (or not): earlier versions' schedules may have changed.
+        this.legacyCache = null;
+      }
     });
   }
 
@@ -852,7 +857,11 @@ export class KajaApp {
     const chainNow = await this.tipTime().catch(() => Date.now());
     const [safeUtxo, brake, priceUtxo, wallet] = await Promise.all([
       findWalletUtxo(this.provider, shop.safe, NETWORK),
-      this.brakeSettings(shop).read(),
+      // A provider's failure keeps the last status (it throws); the brake's Settings missing reads as no brake.
+      this.brakeSettings(shop).read().catch((error) => {
+        if (isTransient(String((error as Error)?.message ?? error))) throw error;
+        return null;
+      }),
       this.priceUtxo().catch(() => null),
       this.balances(),
     ]);

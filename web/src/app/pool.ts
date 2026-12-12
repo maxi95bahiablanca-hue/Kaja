@@ -4,6 +4,7 @@
 const SESSION = "kaja.app.session.v1";
 const OWNER_KEY = "kaja.demo-owner.v1";
 const LANG = "kaja.lang.v1";
+const CLAIM = "kaja.app.claim.v1";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -23,7 +24,7 @@ export function firstVisit(o: { join: boolean; claim: boolean }, store: Store = 
   }
 }
 
-type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
 
 /**
  * Ask the pool for a prepared business and keep it in this browser, as the
@@ -31,7 +32,18 @@ type Fetch = (url: string, init: { method: string; headers: Record<string, strin
  * none is ready, or it cannot be kept: then a new one is prepared here.
  */
 export async function claimPrepared(faucetUrl: string, fetchFn: Fetch = (u, i) => fetch(u, i), store: Store = localStorage): Promise<boolean> {
-  const response = await fetchFn(`${faucetUrl.replace(/\/$/, "")}/pool/claim`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  // This browser's id for the claim, kept before asking: asked again (an answer lost), the same business comes.
+  let claimId = store.getItem(CLAIM);
+  if (!claimId) {
+    claimId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+    store.setItem(CLAIM, claimId);
+  }
+  const response = await fetchFn(`${faucetUrl.replace(/\/$/, "")}/pool/claim`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ claimId }),
+    signal: AbortSignal.timeout(20_000),
+  });
   if (!response.ok) return false;
   const { storage } = ((await response.json().catch(() => ({}))) ?? {}) as { storage?: Record<string, unknown> };
   if (!storage || typeof storage[OWNER_KEY] !== "string") return false;

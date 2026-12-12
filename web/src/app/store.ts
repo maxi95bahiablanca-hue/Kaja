@@ -92,6 +92,8 @@ export type Activity = {
   who?: string;
   /** When its (last) transaction was signed and about to be sent: its validity runs from about then. */
   sentAt?: number;
+  /** It failed because its time ran out with no answer from the chain: looked at again for a day. */
+  expired?: boolean;
   /** "unsure": it was sent and may have gone in; the chain decides (pending.ts). */
   status: "signing" | "waiting" | "done" | "failed" | "unsure";
   /** An approval: the manager's request it pays, and the invitation it belongs to. */

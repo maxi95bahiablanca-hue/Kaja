@@ -18,6 +18,8 @@ export type Settlement = {
   status?: "done" | "failed" | "unsure";
   /** It showed on the chain after it had been taken as not gone: said to the person. */
   late?: boolean;
+  /** Taken as not gone because its time ran out (only such rows are looked at again). */
+  expired?: boolean;
   /** For an approval: what the board is told (approved, with the transaction; or back to waiting). */
   answer?: "approved" | "pending";
 };
@@ -40,8 +42,9 @@ export async function settle(rows: Activity[], o: { seen: (tx: string) => Promis
       continue;
     }
     const sentAt = a.sentAt ?? a.at;
-    // Taken as not gone, but with a transaction: looked at again for a day.
-    if (a.status === "failed" && a.tx && o.now - sentAt < LOOK_AGAIN_FOR_MS) {
+    // Taken as not gone only because its time ran out: looked at again for a
+    // day. (A row that failed otherwise may hold an earlier step's transaction.)
+    if (a.status === "failed" && a.expired && a.tx && o.now - sentAt < LOOK_AGAIN_FOR_MS) {
       if ((await o.seen(a.tx)) === true) out.push({ id: a.id, status: "done", late: true, ...(a.requestId ? { answer: "approved" as const } : {}) });
       continue;
     }
@@ -56,7 +59,7 @@ export async function settle(rows: Activity[], o: { seen: (tx: string) => Promis
     if (seen === undefined) continue;
     if (seen) out.push({ id: a.id, status: "done", ...(a.requestId ? { answer: "approved" as const } : {}) });
     // Not there, and past what its validity allows: it did not go.
-    else if (o.now - sentAt > UNSURE_FOR_MS) out.push({ id: a.id, status: "failed", ...(a.requestId ? { answer: "pending" as const } : {}) });
+    else if (o.now - sentAt > UNSURE_FOR_MS) out.push({ id: a.id, status: "failed", expired: true, ...(a.requestId ? { answer: "pending" as const } : {}) });
     else if (a.status !== "unsure") out.push({ id: a.id, status: "unsure" });
   }
   return out;
@@ -75,4 +78,4 @@ export const unsettledFor = (rows: Activity[], requestId: string, same?: { to: s
  * not settled yet: it may have gone, so it is not offered again meanwhile.
  */
 export const unsettledLike = (rows: Activity[], to: string, amount: bigint) =>
-  rows.some((a) => open(a) && a.to === to && a.amount === (-amount).toString());
+  rows.some((a) => open(a) && a.kind === "pay" && a.to === to && a.amount === (-amount).toString());

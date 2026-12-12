@@ -24,7 +24,7 @@ import {
 } from "@meshsdk/core";
 import { slotStart } from "@contracts-library/meshjs";
 
-import { depositIntoWalletParts, findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts } from "./pocket.js";
+import { depositIntoWalletParts, findWalletUtxo, noteText, planSafeSpend, type SafeSpend, safeSpendParts, tenMinutes } from "./pocket.js";
 import { findReferenceScripts, withReferenceScripts } from "./references.js";
 import { unitOf } from "./scripts.js";
 import { paymentKeyHash, type SafePlan, type ShopInput, walletScripts } from "./shop.js";
@@ -126,6 +126,7 @@ export async function claimLink(
   key: string,
   ownerKeyHash: string,
   to: string,
+  now?: number,
 ): Promise<BuiltTx> {
   const linkHash = await linkKeyHash(key, input.network);
   const script = linkScript(linkHash, ownerKeyHash);
@@ -133,7 +134,7 @@ export async function claimLink(
   if (utxos.length === 0) throw new LinkGoneError();
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const built = await builder.build(
-    [...utxos.map((utxo) => spend.native({ utxo, script })), guard.pubKey({ keyHash: linkHash })],
+    [...utxos.map((utxo) => spend.native({ utxo, script })), guard.pubKey({ keyHash: linkHash }), ...tenMinutes(builder, now)],
     { payer: { changeAddress: to, utxos: [] } },
   );
   await built.sign({ signers: [await linkWallet(key, input.network)] });
@@ -144,7 +145,7 @@ export async function claimLink(
  * Take a link's money back into the safe (the owner signs): the link stops
  * working. The ADA that waited with it comes back to the owner's wallet.
  */
-export async function reclaimLink(input: ShopInput, safe: SafePlan, linkHash: string): Promise<BuiltTx> {
+export async function reclaimLink(input: ShopInput, safe: SafePlan, linkHash: string, now?: number): Promise<BuiltTx> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { changeAddress } = await builder.readPayer(input.wallet);
   const owner = paymentKeyHash(changeAddress);
@@ -155,7 +156,7 @@ export async function reclaimLink(input: ShopInput, safe: SafePlan, linkHash: st
   const amount = utxos.reduce((sum, u) => sum + BigInt(u.output.amount.find((a) => a.unit === unit)?.quantity ?? "0"), 0n);
   const deposit: PartEntry[] = amount > 0n ? await depositIntoWalletParts(input, safe, amount) : [];
   return builder.build(
-    [...utxos.map((utxo) => spend.native({ utxo, script })), guard.pubKey({ keyHash: owner }), ...deposit],
+    [...utxos.map((utxo) => spend.native({ utxo, script })), guard.pubKey({ keyHash: owner }), ...deposit, ...tenMinutes(builder, now)],
     { payer: input.wallet },
   );
 }

@@ -69,3 +69,7 @@ export async function afterSending<T>(txHash: string, work: () => Promise<T>): P
     throw Object.assign(error instanceof Error ? error : new Error(String(error)), { kajaMaybeSent: true, kajaTx: txHash });
   }
 }
+
+/** Whether a failure to read or build is the provider's (try again), in Mesh's words or the HTTP client's. */
+export const isTransient = (text: string) =>
+  /"status(?:_code)?":\s*(429|5\d\d)\b|status code (429|5\d\d)\b|Network Error|ERR_NETWORK|timeout|not found on chain|could not be read/i.test(text);
