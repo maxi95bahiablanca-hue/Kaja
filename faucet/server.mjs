@@ -22,10 +22,10 @@ import { join } from "node:path";
 import { BlockfrostProvider, KoiosProvider, mConStr0, MeshWallet, mint, output, TxBuilder } from "@meshsdk/core";
 
 import { Board, BoardError, httpStatus } from "./board.mjs";
-import { Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
+import { askProvider, Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
-import { killPool, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, oneAtATime, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -65,6 +65,8 @@ function loadWords() {
 const CHAIN_KEY = (env("DEMETER_PROJECT_ID", "") || env("DEMETER_API_KEY", "")).replace(/^dmtr_/, "");
 const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0").replace(/\/+$/, "");
 const chainCache = new ShortCache();
+/** Until when the provider is taken as busy (it answered 429): the pool's browser waits meanwhile. */
+let providerBusyUntil = 0;
 
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner
 // and a manager on one wifi do not share one budget; and per connection, a
@@ -250,12 +252,18 @@ async function passThrough(req, res, path, search, origin) {
     }
     payload = Buffer.concat(chunks);
   }
-  const upstream = await fetch(url, {
-    method: req.method,
-    headers: { project_id: CHAIN_KEY, ...(payload ? { "content-type": req.headers["content-type"] ?? "application/cbor" } : {}) },
-    body: payload,
-    signal: AbortSignal.timeout(30_000),
-  });
+  // The pool's own browser waits while the provider is busy: visitors first.
+  if (fromPool(req)) while (Date.now() < providerBusyUntil) await new Promise((r) => setTimeout(r, 2_000));
+  const upstream = await askProvider(
+    () =>
+      fetch(url, {
+        method: req.method,
+        headers: { project_id: CHAIN_KEY, ...(payload ? { "content-type": req.headers["content-type"] ?? "application/cbor" } : {}) },
+        body: payload,
+        signal: AbortSignal.timeout(30_000),
+      }),
+    { method: req.method, onBusy: () => (providerBusyUntil = Date.now() + 60_000) },
+  );
   const body = Buffer.from(await upstream.arrayBuffer());
   const type = upstream.headers.get("content-type") ?? "application/json";
   // Kept only when it is a real answer: valid JSON with something in it.
@@ -321,7 +329,6 @@ setTimeout(robotTick, 5_000);
 // faucet keeps, after one more business, its reserve for visitors.
 const POOL_APP_URL = env("FAUCET_POOL_APP_URL", "");
 const pool = new Pool({ dir: DATA_DIR, size: Number(env("FAUCET_POOL_SIZE", "3")), perIpPerDay: Number(env("FAUCET_POOL_PER_IP_PER_DAY", "4")) });
-let filling = false;
 let nextFillAt = 0;
 /** Failures in a row: after FAUCET_POOL_MAX_FAILURES (3) the pool stops filling (each one may cost a visitor's worth of ADA) until a restart. */
 let failuresInARow = 0;
@@ -398,8 +405,14 @@ async function settleStrays() {
   }
 }
 
-async function fillPool() {
-  if (!POOL_APP_URL || filling || !pool.wants() || Date.now() < nextFillAt || failuresInARow >= MAX_FAILURES) return;
+// Taken before anything is awaited: two callers at once (the minute's tick
+// and a visitor's claim) never start two preparations.
+const filler = oneAtATime((release) => startFill(release));
+const fillPool = () => filler.run();
+
+/** Start one preparation; true when its child runs (it calls `release` when it ends). */
+async function startFill(release) {
+  if (!POOL_APP_URL || !pool.wants() || Date.now() < nextFillAt || failuresInARow >= MAX_FAILURES || Date.now() < providerBusyUntil) return false;
   // A business costs a visitor's payment, its top-ups and a test manager's
   // fees: filled only when, after that, the reserve for visitors is still
   // there (FAUCET_POOL_MIN_ADA can only ask for more).
@@ -407,8 +420,7 @@ async function fillPool() {
   const reserve = MIN_BALANCE_ADA + AMOUNT_ADA * (1n + RESERVE_VISITORS) + boxCost;
   const minAda = Number(env("FAUCET_POOL_MIN_ADA", "0"));
   const asked = Number.isFinite(minAda) && minAda > 0 ? BigInt(Math.ceil(minAda)) : 0n;
-  if ((await balance()) < (asked > reserve ? asked : reserve) * ADA) return;
-  filling = true;
+  if ((await balance()) < (asked > reserve ? asked : reserve) * ADA) return false;
   try {
     poolRun = randomBytes(6).toString("hex");
     const out = join(DATA_DIR, `pool-fill-${poolRun}.json`);
@@ -486,7 +498,7 @@ async function fillPool() {
         } finally {
           rmSync(out, { force: true });
           rmSync(`${out}.failed`, { force: true });
-          filling = false;
+          release();
         }
       })();
     };
@@ -495,12 +507,13 @@ async function fillPool() {
       console.error(`${new Date().toISOString()} pool-fill: could not start (${redact(String(error?.message ?? error)).slice(0, 120)})`);
       finish(1);
     });
+    return true;
   } catch (error) {
     // It could not even start (a full disk, say): counted as a failure, and the pool is free to try later.
-    filling = false;
     failuresInARow += 1;
     nextFillAt = Date.now() + 15 * 60_000;
     console.error(`${new Date().toISOString()} pool: preparing could not start (${redact(String(error?.message ?? error)).slice(0, 120)})`);
+    return false;
   }
 }
 const poolTick = () => settleStrays().then(fillPool).catch((error) => console.error(`${new Date().toISOString()} pool: ${String(error?.message ?? error).slice(0, 160)}`)).finally(() => setTimeout(poolTick, 60_000));

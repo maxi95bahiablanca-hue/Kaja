@@ -105,3 +105,23 @@ export function cacheable(body) {
     return false;
   }
 }
+
+/**
+ * Ask the provider, trying a GET again when it says it is busy (429) or fails
+ * (5xx): at most `retries` more times, after its Retry-After (at most `maxWaitMs`)
+ * or a short back-off with some jitter. `onBusy` is told of every 429.
+ * A POST is never repeated here (a transaction is sent once).
+ */
+export async function askProvider(doFetch, { method = "GET", retries = 2, maxWaitMs = 4_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onBusy = () => {} } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await doFetch();
+    const busy = response.status === 429;
+    if (busy) onBusy();
+    if (method !== "GET" || attempt >= retries || !(busy || response.status >= 500)) return response;
+    const after = Number(response.headers?.get?.("retry-after"));
+    const wait = Number.isFinite(after) && after > 0 ? after * 1000 : 400 * 2 ** attempt + Math.floor(Math.random() * 200);
+    // Its body is not read: drop it, then wait and ask again.
+    await response.arrayBuffer?.().catch(() => {});
+    await sleep(Math.min(wait, maxWaitMs));
+  }
+}

@@ -77,6 +77,33 @@ export function killPool(found, kill = process.kill.bind(process)) {
   }
 }
 
+/**
+ * One preparation at a time, held from before its first await: `start(release)`
+ * returns true when it started something that calls `release` when it ends,
+ * false when it started nothing (then the turn is free again at once).
+ */
+export function oneAtATime(start) {
+  let busy = false;
+  return {
+    get busy() {
+      return busy;
+    },
+    async run() {
+      if (busy) return false;
+      busy = true;
+      let held = false;
+      try {
+        held = await start(() => {
+          busy = false;
+        });
+      } finally {
+        if (!held) busy = false;
+      }
+      return held;
+    },
+  };
+}
+
 export class Pool {
   /**
    * `dir`: where it is kept (one file, readable by the service only); none

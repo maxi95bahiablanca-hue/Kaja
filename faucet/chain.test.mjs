@@ -72,3 +72,30 @@ test("an address list read while a transaction was sent is not kept", () => {
   cache.set("https://x/scripts/ab/cbor", { status: 200, body: "{}" }, 5, 0, seen);
   assert.ok(cache.get("https://x/scripts/ab/cbor", 1));
 });
+
+test("the provider busy or failing: a read is asked again after its Retry-After or a short back-off; a transaction is never sent twice", async () => {
+  const { askProvider } = await import("./chain.mjs");
+  const answers = (statuses) => {
+    const list = [...statuses];
+    let calls = 0;
+    return { doFetch: async () => (calls++, { status: list.shift(), headers: { get: (h) => (h === "retry-after" ? "2" : null) }, arrayBuffer: async () => new ArrayBuffer(0) }), calls: () => calls };
+  };
+  const waits = [];
+  let busy = 0;
+  const a = answers([429, 503, 200]);
+  assert.equal((await askProvider(a.doFetch, { sleep: async (ms) => waits.push(ms), onBusy: () => busy++ })).status, 200);
+  assert.equal(a.calls(), 3);
+  assert.deepEqual(waits, [2000, 2000]);
+  assert.equal(busy, 1);
+  // At most two more times.
+  const b = answers([429, 429, 429, 200]);
+  assert.equal((await askProvider(b.doFetch, { sleep: async () => {} })).status, 429);
+  assert.equal(b.calls(), 3);
+  // A POST (a transaction) once.
+  const c = answers([429, 200]);
+  assert.equal((await askProvider(c.doFetch, { method: "POST", sleep: async () => {} })).status, 429);
+  assert.equal(c.calls(), 1);
+  // A real answer at once.
+  const d = answers([404]);
+  assert.equal((await askProvider(d.doFetch, { sleep: async () => {} })).status, 404);
+});

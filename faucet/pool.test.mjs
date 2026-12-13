@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { killPool, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, oneAtATime, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -140,4 +140,26 @@ test("after a run or a restart, the pool's runner and its browser (in its own gr
   } finally {
     rmSync(proc, { recursive: true, force: true });
   }
+});
+
+test("two callers at once (the tick and a visitor's claim) start one preparation, held until it ends", async () => {
+  let starts = 0;
+  let release = null;
+  const gate = oneAtATime(async (r) => {
+    starts += 1;
+    // The balance is read first: both callers would pass a check made after this await.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    release = r;
+    return true;
+  });
+  const [a, b] = await Promise.all([gate.run(), gate.run()]);
+  assert.deepEqual([a, b].sort(), [false, true]);
+  assert.equal(starts, 1);
+  assert.equal(await gate.run(), false, "held while it runs");
+  release();
+  assert.equal(await gate.run(), true);
+  // One that starts nothing frees the turn at once.
+  const idle = oneAtATime(async () => false);
+  assert.equal(await idle.run(), false);
+  assert.equal(idle.busy, false);
 });

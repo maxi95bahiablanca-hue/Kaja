@@ -12,6 +12,7 @@ import { relabel } from "./relabel";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { claimPrepared, firstVisit } from "./pool";
+import { prepStuck } from "./prep";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
 import {
@@ -786,11 +787,6 @@ export function App() {
   const brakeBusy = activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"));
   // While the brake is being pulled or released, say which: by what was asked, not by the chain's state halfway.
   const brakeState = brakeBusy ? (brakeTarget.current ? "starting" : "releasing") : (status?.brake ?? "off");
-  // When managers pay again, while the brake is released: never moved earlier until the chain shows the release itself.
-  const releaseEstimate = useRef<number | undefined>(undefined);
-  if (brakeState !== "releasing") releaseEstimate.current = undefined;
-  else releaseEstimate.current = nextReleaseEstimate(releaseEstimate.current, releaseReadyAt({ startedAt: releaseStarted.current || Date.now(), pending: status?.brakePending }), !!status?.brakePending && !status.brakePending.paused);
-  const releaseReady = releaseEstimate.current;
 
   return (
     <div className="app">
@@ -866,7 +862,7 @@ export function App() {
                 if (amount > 0n) void track({ kind: "topup", title: inv.name, amount: -amount, who: t.you }, (step) => kaja.topUp(next, i, amount, step));
               });
             }}
-            releaseReady={releaseReady}
+            release={{ startedAt: releaseStarted.current, pending: status?.brakePending ?? null }}
             onBrake={() => {
               const on = tapTarget(status?.brake);
               brakeTarget.current = on;
@@ -1451,6 +1447,18 @@ function Preparing(p: {
   const [editing, setEditing] = useState(() => !readName(kaja.keyHash));
   const started = useRef(false);
   const total = 3;
+  // A step forward (a stage, a transaction): when none comes for too long, it is said, with a retry
+  // that reloads the page (what runs stops; the opening continues where it stopped).
+  const lastProgress = useRef(Date.now());
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    lastProgress.current = Date.now();
+    setStuck(false);
+  }, [stage, failed, p.activity]);
+  useEffect(() => {
+    const id = setInterval(() => setStuck(prepStuck(lastProgress.current, Date.now(), failed)), 15_000);
+    return () => clearInterval(id);
+  }, [failed]);
 
   const run = useCallback(async () => {
     setFailed(false);
@@ -1500,16 +1508,17 @@ function Preparing(p: {
       </header>
       <div className="testnet"><span className="dot" />{t.testnet}</div>
       <main className="content">
-        <div className={`card prep${failed ? " failed" : ""}`} role="status" aria-live="polite">
+        <div className={`card prep${failed || stuck ? " failed" : ""}`} role="status" aria-live="polite">
           <div className="prep-head">
-            <div className={`ic${failed ? " warn" : " ok"}`}><Icon name={failed ? "alert" : "loader"} className={failed ? undefined : "spin"} /></div>
+            <div className={`ic${failed || stuck ? " warn" : " ok"}`}><Icon name={failed || stuck ? "alert" : "loader"} className={failed || stuck ? undefined : "spin"} /></div>
             <div className="meta">
-              <div className="t">{failed ? t.onboarding.failed : t.onboarding.preparing}</div>
-              <div className="s">{failed ? (p.toast ?? t.onboarding.failedText) : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
+              <div className="t">{failed ? t.onboarding.failed : stuck ? t.onboarding.stuck : t.onboarding.preparing}</div>
+              <div className="s wrap">{failed ? (p.toast ?? t.onboarding.failedText) : stuck ? t.onboarding.stuckText : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
             </div>
             {failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
+            {stuck && !failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => window.location.reload()}>{t.onboarding.retry}</button>}
           </div>
-          {!failed && <div className="meter"><span style={{ transform: `scaleX(${(shown - 0.5) / total})` }} /></div>}
+          {!failed && !stuck && <div className="meter"><span style={{ transform: `scaleX(${(shown - 0.5) / total})` }} /></div>}
         </div>
 
         {editing ? (
@@ -1564,8 +1573,8 @@ function Home(p: {
   soon: ScheduleItem[];
   onCancelScheduled: (item: ScheduleItem, title: string) => void;
   onNewSafe: () => void;
-  /** While the brake is being released: when managers can pay again. */
-  releaseReady?: number;
+  /** Releasing the brake: when it was asked here, and the brake's proposal the chain shows (for the countdown). */
+  release: { startedAt: number; pending: { paused: boolean; applyAfter: number } | null };
 }) {
   const { t, lang, status } = p;
   const nameOf = (a: string) => (p.shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…`;
@@ -1690,8 +1699,8 @@ function Home(p: {
         <div className={`ic${p.brakeState === "on" ? " warn" : ""}`}><Icon name="power" className={p.brakeState === "starting" || p.brakeState === "releasing" ? "spin" : undefined} /></div>
         <div className="meta" style={{ flex: 1 }}>
           <div style={{ fontSize: 14.5, fontWeight: 500 }}>{t.home.brake}</div>
-          {p.brakeState === "releasing" && p.releaseReady ? (
-            <ReleaseCountdown t={t} readyAt={p.releaseReady} />
+          {p.brakeState === "releasing" ? (
+            <ReleaseCountdown t={t} startedAt={p.release.startedAt} pending={p.release.pending} />
           ) : (
             <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.home.brakeText[p.brakeState]}</div>
           )}
@@ -1703,13 +1712,17 @@ function Home(p: {
 }
 
 /** Releasing the brake: when managers pay again, counted down each second, and why it takes a while. */
-function ReleaseCountdown({ t, readyAt }: { t: T; readyAt: number }) {
+export function ReleaseCountdown({ t, startedAt, pending }: { t: T; startedAt: number; pending: { paused: boolean; applyAfter: number } | null }) {
   const [now, setNow] = useState(() => Date.now());
+  // Shown only while the brake is being released: its estimate starts with it, and never moves earlier until the chain shows the release itself.
+  const since = useRef(startedAt || Date.now());
+  const estimate = useRef<number | undefined>(undefined);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(id);
   }, []);
-  const left = readyAt - now;
+  estimate.current = nextReleaseEstimate(estimate.current, releaseReadyAt({ startedAt: startedAt || since.current, pending }), !!pending && !pending.paused);
+  const left = estimate.current - now;
   return (
     <>
       <div style={{ fontSize: 12.5, color: "var(--faint)" }} aria-live="polite">{left > 1_000 ? t.home.releasingIn(clock(left)) : t.home.releasingSoon}</div>
@@ -2266,6 +2279,8 @@ function ApproveSheet(p: {
 }) {
   const { t, lang, request } = p;
   const name = p.shop.managers[p.i]?.name ?? "";
+  // Before any return: the request can go from "paying" to waiting while the sheet is open.
+  const [checked, setChecked] = useState(false);
   if (request.status === "paying")
     return (
       <SheetFrame title={t.approvals.title} onClose={p.onClose}>
@@ -2278,7 +2293,6 @@ function ApproveSheet(p: {
   // Who gets the money is named from the owner's own contacts, by address;
   // the name the manager wrote is not shown. A new address must be checked.
   const known = contactName(p.shop.contacts, request.to);
-  const [checked, setChecked] = useState(false);
   return (
     <SheetFrame title={t.approvals.title} onClose={p.onClose}>
       <p className="lede">{t.approvals.card(name)}</p>
