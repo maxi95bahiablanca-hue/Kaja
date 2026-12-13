@@ -9,6 +9,7 @@ import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
 import { brakeTarget as tapTarget, clock, nextReleaseEstimate, releaseReadyAt, shownBrake } from "./brake";
 import { relabel } from "./relabel";
+import { loadingPocket, pocketOf } from "./pocketrows";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
 import { claimPrepared, firstVisit, leaveUnfinished } from "./pool";
@@ -784,8 +785,11 @@ export function App() {
         toast={toast}
         setToast={setToast}
         // Leaving a business never finished: a test wallet of this browser is left behind, so coming back is a new visitor's.
-        onSignOut={() => {
-          if (kaja.kind !== "browser") return signOut();
+        // Leaving after the preparation failed or stalled: a test wallet of this browser is left behind
+        // (asked first), so coming back is a new visitor's. Otherwise, leaving as always.
+        onSignOut={(abandon) => {
+          if (!abandon || kaja.kind !== "browser") return signOut();
+          if (!window.confirm(t.onboarding.leaveConfirm)) return;
           leaveUnfinished();
           window.location.assign("/app.html");
         }}
@@ -794,13 +798,13 @@ export function App() {
             ? undefined
             : async () => {
                 // One already prepared, from the pool, in place of this one (left behind).
-                if (!window.confirm(t.onboarding.readyOneConfirm)) return;
+                if (!window.confirm(t.onboarding.readyOneConfirm)) return true;
                 const taken = await claimPrepared(FAUCET_URL, undefined, undefined, { contacts: keptContacts.current, ownerKept: kaja.ownerKept }).catch(() => false);
                 if (taken) {
                   window.location.reload();
-                  return;
+                  return true;
                 }
-                setToast(t.onboarding.noneReady);
+                return false;
               }
         }
       />
@@ -1471,9 +1475,10 @@ function Preparing(p: {
   onOpened: (s: AppShop) => void;
   toast: string | null;
   setToast: (s: string | null) => void;
-  onSignOut: () => void;
-  /** A browser wallet: start with a business already prepared instead (when the pool has one). */
-  onReadyOne?: () => void;
+  /** `abandon`: the preparation failed or stalled (a browser wallet is then left behind, after asking). */
+  onSignOut: (abandon?: boolean) => void;
+  /** A browser wallet: start with a business already prepared instead; false when none is ready. */
+  onReadyOne?: () => Promise<boolean>;
   explain: (error: unknown) => string;
 }) {
   const { t, kaja } = p;
@@ -1486,8 +1491,7 @@ function Preparing(p: {
   // A step forward (a stage, a transaction): when none comes for too long, it is said, with a retry
   // that reloads the page (what runs stops; the opening continues where it stopped).
   const lastProgress = useRef(Date.now());
-  /** Failures in a row: from the second, a business already prepared is offered first. */
-  const [failures, setFailures] = useState(0);
+
   const [stuck, setStuck] = useState(false);
   useEffect(() => {
     lastProgress.current = Date.now();
@@ -1497,6 +1501,19 @@ function Preparing(p: {
     const id = setInterval(() => setStuck(prepStuck(lastProgress.current, Date.now(), failed)), 15_000);
     return () => clearInterval(id);
   }, [failed]);
+  /** Failures in a row: from the second, a business already prepared is offered first. */
+  const [failures, setFailures] = useState(0);
+  // Offered only while this opening's safe is not on the chain (once it is, it holds money: retrying resumes it).
+  const [safeExists, setSafeExists] = useState(true);
+  const [noneReady, setNoneReady] = useState(false);
+  useEffect(() => {
+    if (!failed && !stuck) return;
+    let live = true;
+    void kaja.unfinishedSafeOnChain().then((on) => live && setSafeExists(on));
+    return () => {
+      live = false;
+    };
+  }, [failed, stuck, kaja]);
 
   const run = useCallback(async () => {
     setFailed(false);
@@ -1544,7 +1561,7 @@ function Preparing(p: {
     <div className="app">
       <header className="top">
         <div className="brand"><div className="logo"><i /></div><span className="name">{name || t.onboarding.defaultName}</span></div>
-        <button className="avatar" onClick={p.onSignOut} aria-label={t.more.signOut} title={t.more.signOut}><Icon name="logout" small /></button>
+        <button className="avatar" onClick={() => p.onSignOut(failed || stuck)} aria-label={t.more.signOut} title={t.more.signOut}><Icon name="logout" small /></button>
       </header>
       <div className="testnet"><span className="dot" />{t.testnet}</div>
       <main className="content">
@@ -1555,12 +1572,15 @@ function Preparing(p: {
               <div className="t">{failed ? t.onboarding.failed : stuck ? t.onboarding.stuck : t.onboarding.preparing}</div>
               <div className="s wrap">{failed ? (p.toast ?? t.onboarding.failedText) : stuck ? t.onboarding.stuckText : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
             </div>
-            {failed && <button className={`btn${failures >= 2 && p.onReadyOne ? "" : " accent"} sm`} style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
+            {failed && <button className={`btn${failures >= 2 && p.onReadyOne && !safeExists ? "" : " accent"} sm`} style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
             {stuck && !failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => window.location.reload()}>{t.onboarding.retry}</button>}
           </div>
           {/* Another way out: a business already prepared, as a new visitor gets (first, after two failures). */}
-          {(failed || stuck) && p.onReadyOne && (
-            <button className={`btn${failures >= 2 ? " accent" : ""}`} style={{ marginTop: 10 }} onClick={p.onReadyOne}>{t.onboarding.readyOne}</button>
+          {(failed || stuck) && p.onReadyOne && !safeExists && (
+            <>
+              <button className={`btn${failures >= 2 ? " accent" : ""}`} style={{ marginTop: 10 }} onClick={() => void p.onReadyOne!().then((taken) => setNoneReady(!taken))}>{t.onboarding.readyOne}</button>
+              {noneReady && <p className="hint" role="status" style={{ marginTop: 6 }}>{t.onboarding.noneReady}</p>}
+            </>
           )}
           {!failed && !stuck && <div className="meter"><span style={{ transform: `scaleX(${(shown - 0.5) / total})` }} /></div>}
         </div>
@@ -1716,6 +1736,7 @@ function Home(p: {
       <div className="section-h"><h2>{t.home.managers}</h2>{p.shop.managers.length > 2 && <button className="linkbtn" onClick={() => p.onSheet({ kind: "team" })}>{t.home.seeAll}</button>}</div>
       <div className="managers">
         {p.shop.managers.slice(0, 3).map((m, i) => {
+          const loadingNow = loadingPocket(p.activity, m.name);
           const s = status?.managers[i];
           return (
             <button key={m.pocket.seedUtxo.txHash + i} className="card mgr" onClick={() => p.onSheet({ kind: "manager", i })}>
@@ -1724,8 +1745,20 @@ function Home(p: {
                 <div className="of" style={{ marginTop: 12 }}>{p.settingUp?.includes(m.name) && i === p.shop.managers.length - 1 ? t.home.settingUp : t.home.closed}</div>
               ) : (
                 <>
-                  <div className="left">{s ? money(s.left < s.balance ? s.left : s.balance, lang) : "—"}</div>
-                  <div className="of">{p.brakeState === "on" || p.brakeState === "releasing" ? t.home.braked : s && s.balance === 0n ? t.home.noMoney : t.home.leftToday(money(m.pocket.pocket.cap, lang))}</div>
+                  {/* Two things, apart: what the pocket holds, and what can still be spent today (the day's limit). */}
+                  <div className="left">{s ? money(s.balance, lang) : "—"}</div>
+                  <div className="of">{t.home.inPocket}</div>
+                  <div className="of">
+                    {loadingNow !== null
+                      ? t.home.loadingPocket(money(loadingNow, lang))
+                      : p.brakeState === "on" || p.brakeState === "releasing"
+                        ? t.home.braked
+                        : s && s.balance === 0n
+                          ? t.home.noMoney
+                          : s
+                            ? t.home.canSpend(money(s.left < s.balance ? s.left : s.balance, lang), money(m.pocket.pocket.cap, lang))
+                            : ""}
+                  </div>
                   <div className="meter"><span style={{ transform: `scaleX(${s ? Number(s.left < s.balance ? s.left : s.balance) / Number(s.cap || 1n) : 0})` }} /></div>
                 </>
               )}
@@ -1809,7 +1842,7 @@ export function Movements({ t, lang, list, links, onLink, onOpen }: { t: T; lang
             <div className="meta">
               <div className="t">{setAside ? t.movements.setAside : a.title}</div>
               <div className="s">
-                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.kind === "unschedule" ? t.kinds.unschedule : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : unsure ? t.status.unsure : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
+                {[setAside ? a.title : a.kind === "topup" ? t.movements.toPocket : fromSetAside ? t.movements.fromSetAside : a.kind === "unschedule" ? t.kinds.unschedule : pocketOf(a, t.you) ? [t.movements.fromPocketNote(pocketOf(a, t.you)!), a.note].filter(Boolean).join(" · ") : a.note ? a.note : t.kinds[a.kind], working ? t.movements.inProgress : unsure ? t.status.unsure : linkState ?? when(a.at, lang)].filter(Boolean).join(" · ")}
                 {a.tx && a.status === "done" && <> · <a href={`${EXPLORER}/transaction/${a.tx}`} target="_blank" rel="noreferrer">{t.seeTx}</a></>}
               </div>
             </div>
@@ -2229,12 +2262,13 @@ function ManagerSheet(p: {
   return (
     <SheetFrame title={m.name} onClose={p.onClose}>
       <div className="kv"><span>{t.team.balance}</span><b>{status ? money(status.balance, lang) : "—"}</b></div>
-      <div className="kv"><span>{t.home.leftToday(money(m.pocket.pocket.cap, lang))}</span><b>{status ? money(status.left < status.balance ? status.left : status.balance, lang) : "—"}</b></div>
+      <div className="kv"><span>{t.home.canSpendLabel(money(m.pocket.pocket.cap, lang))}</span><b>{status ? money(status.left < status.balance ? status.left : status.balance, lang) : "—"}</b></div>
       {!open && <p className="hint">{t.team.closedText}</p>}
       {p.pocketUrl && <a className="linkbtn" href={p.pocketUrl} target="_blank" rel="noreferrer" style={{ display: "block", margin: "8px 2px" }}>{t.team.seePayments}</a>}
       {open && (
         <>
           <p className="label" style={{ margin: "16px 2px 0" }}>{t.team.move}</p>
+          <p className="hint" style={{ margin: "4px 2px 0" }}>{t.team.moveText(m.name)}</p>
           <AmountInput lang={lang} value={text} onChange={setText} />
           <button className="btn accent" disabled={p.busy || !amount} onClick={() => amount && p.onMove(amount)}>{t.team.moveButton(amount ? money(amount, lang) : "")}</button>
 
@@ -2357,7 +2391,8 @@ function ApproveSheet(p: {
           <span>{t.approvals.confirmNew}</span>
         </label>
       )}
-      <p className="legal" style={{ marginBottom: 14 }}>{t.approvals.from(name)}</p>
+      {/* Paid from the manager's pocket: the safe's balance does not move. */}
+      <p className="legal" style={{ marginBottom: 14 }}>{t.movements.fromPocketNote(name)}</p>
       {/* It is paid from the manager's pocket: when it holds less, say so first. */}
       {p.pocket !== undefined && p.pocket < BigInt(request.amount) && (
         <div className="card notice" role="alert">
@@ -2698,11 +2733,13 @@ function MovementSheet(p: { t: T; lang: Lang; kaja: KajaApp; a: Activity; contac
     a.title
   );
   const [before, after] = sentence.split(a.title);
+  const pocket = pocketOf(a, t.you);
   const full = new Date(a.at).toLocaleString(lang === "es" ? "es-AR" : "en-US", { dateStyle: "long", timeStyle: "short", hourCycle: "h23" });
   return (
     <SheetFrame title={t.kinds[a.kind] ?? a.title} onClose={p.onClose}>
       <div className={`amount-big${amount > 0n ? " in" : ""}`} style={{ fontSize: 34, fontWeight: 700, letterSpacing: "-0.02em", textAlign: "center", margin: "6px 0 4px" }}>{money(amount, lang, { sign: true })}</div>
-      <p style={{ textAlign: "center", fontSize: 15.5, margin: "0 0 16px" }}>{after !== undefined ? <>{before}{name}{after}</> : sentence}</p>
+      <p style={{ textAlign: "center", fontSize: 15.5, margin: pocket ? "0 0 6px" : "0 0 16px" }}>{after !== undefined ? <>{before}{name}{after}</> : sentence}</p>
+      {pocket && <p className="hint" style={{ textAlign: "center", margin: "0 0 16px" }}>{t.movements.fromPocketNote(pocket)}</p>}
       <div className="card">
         {a.note && <div className="row"><div className="meta"><div className="s">{t.movement.note}</div><div className="t" style={{ whiteSpace: "normal" }}>{a.note}</div></div></div>}
         <div className="row"><div className="meta"><div className="s">{t.movement.when}</div><div className="t">{full}</div></div></div>

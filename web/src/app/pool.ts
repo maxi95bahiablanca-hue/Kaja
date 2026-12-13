@@ -20,9 +20,14 @@ const DRAFT = "kaja.app.draft.v1";
  * kept aside, unused, so nothing is lost for good.
  */
 export function leaveUnfinished(store: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): void {
-  const words = store.getItem(OWNER_KEY);
-  if (words) store.setItem(`${OWNER_KEY}.left.${Date.now().toString(36)}`, words);
+  setAside(store);
   for (const k of [OWNER_KEY, DRAFT, SESSION, CLAIM]) store.removeItem(k);
+}
+
+/** This browser's test wallet words kept aside, unused (a business it holds is never lost for good). */
+function setAside(store: Pick<Storage, "getItem" | "setItem">): void {
+  const words = store.getItem(OWNER_KEY);
+  if (words) store.setItem(`${OWNER_KEY}.left.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, words);
 }
 
 /**
@@ -81,6 +86,8 @@ export async function claimPrepared(
   // Another tab of this first visit took one (or made a wallet) meanwhile: that one stays.
   if (!replace && store.getItem(OWNER_KEY)) return false;
   if (changed()) return "changed";
+  // Replacing: the words of the wallet left behind are kept aside first (it may hold a business with money).
+  if (replace) setAside(store);
   for (const [k, v] of Object.entries(storage)) if (k.startsWith("kaja.") && k !== LANG && typeof v === "string") store.setItem(k, v);
   // The contacts of the business it replaces, added to the new one's (none twice).
   if (replace && replace.contacts.length > 0) {

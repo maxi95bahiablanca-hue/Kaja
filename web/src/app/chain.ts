@@ -449,6 +449,21 @@ export class KajaApp {
    * subscription's first month free. Several transactions; an interrupted
    * opening continues where it stopped.
    */
+  /**
+   * Whether the safe of an opening not finished here is already on the chain
+   * (its creation went in): then it holds money and the opening is resumed,
+   * never left behind. Unknown (a read that failed) counts as on the chain.
+   */
+  async unfinishedSafeOnChain(): Promise<boolean> {
+    try {
+      const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "{}", (_k, v) => (v && typeof v === "object" && typeof v.$bigint === "string" ? BigInt(v.$bigint) : v)) as Partial<AppShop>;
+      if (!draft.safe || draft.safe.ownerKeyHash !== this.keyHash) return false;
+      return !!(await findWalletUtxo(this.provider, draft.safe, NETWORK));
+    } catch {
+      return true;
+    }
+  }
+
   async openShop(name: string, step: Step, onStage: (stage: number) => void = () => {}): Promise<AppShop> {
     // A step refused because the reads still showed coins an earlier step spent (it went in): the
     // opening continues from the chain as it is, a little later, instead of waiting for nothing.

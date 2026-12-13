@@ -54,6 +54,8 @@ describe("opening the app in a new browser", () => {
     expect(ok).toBe(true);
     expect(asked).not.toBe("first-visit-claim-id");
     expect(store.m.get("kaja.demo-owner.v1")).toBe('["new"]');
+    // The wallet left behind: its words kept aside.
+    expect([...store.m.keys()].filter((k) => k.startsWith("kaja.demo-owner.v1.left.")).map((k) => store.m.get(k))).toEqual(['["old"]']);
     expect(JSON.parse(store.m.get("kaja.app.shop.v3.k")!).contacts.map((c: { address: string }) => c.address)).toEqual(["addr_test1a", "addr_test1b"]);
   });
 
