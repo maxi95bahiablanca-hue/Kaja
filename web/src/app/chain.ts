@@ -235,14 +235,20 @@ export class KajaApp {
   /** A key made and kept in this browser (test network only): no extension needed. */
   static async connectBrowser(): Promise<KajaApp> {
     const provider = makeProvider();
-    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words: browserWords(OWNER_KEY) } });
+    const words = browserWords(OWNER_KEY);
+    const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
     await wallet.init();
-    return new KajaApp(provider, wallet, await wallet.getChangeAddress(), "browser");
+    const app = new KajaApp(provider, wallet, await wallet.getChangeAddress(), "browser");
+    app.ownerKept = JSON.stringify(words);
+    return app;
   }
 
   private input(wallet: TxWallet = this.wallet): ShopInput {
     return { provider: this.provider, network: NETWORK, wallet };
   }
+
+  /** A browser wallet: its words as this browser keeps them (to tell if another tab replaced them since). */
+  ownerKept?: string;
 
   /** What the safe started with, once openShop made it (for the first row of the money list). */
   openedWith = 0n;

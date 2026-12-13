@@ -38,9 +38,16 @@ export async function claimPrepared(
   faucetUrl: string,
   fetchFn: Fetch = (u, i) => fetch(u, i),
   store: Store = localStorage,
-  /** Replacing this browser's test business (one of an earlier version): its contacts go with the new one. */
-  replace?: { contacts: { name: string; address: string }[] },
-): Promise<boolean> {
+  /**
+   * Replacing this browser's test business (one of an earlier version): its
+   * contacts go with the new one. `ownerKept`: its wallet's words as this page
+   * read them; when another tab replaced them meanwhile, nothing is taken
+   * ("changed": this page reloads into that one).
+   */
+  replace?: { contacts: { name: string; address: string }[]; ownerKept?: string },
+): Promise<boolean | "changed"> {
+  const changed = () => replace?.ownerKept !== undefined && store.getItem(OWNER_KEY) !== replace.ownerKept;
+  if (changed()) return "changed";
   // This browser's id for the claim, kept before asking: asked again (an answer lost), the same business comes.
   // A replacement asks with a new id (the one of the first visit would bring back that same business).
   let claimId = replace ? null : store.getItem(CLAIM);
@@ -59,6 +66,7 @@ export async function claimPrepared(
   if (!storage || typeof storage[OWNER_KEY] !== "string") return false;
   // Another tab of this first visit took one (or made a wallet) meanwhile: that one stays.
   if (!replace && store.getItem(OWNER_KEY)) return false;
+  if (changed()) return "changed";
   for (const [k, v] of Object.entries(storage)) if (k.startsWith("kaja.") && k !== LANG && typeof v === "string") store.setItem(k, v);
   // The contacts of the business it replaces, added to the new one's (none twice).
   if (replace && replace.contacts.length > 0) {

@@ -7,7 +7,7 @@ import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBo
 import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
-import { brakeTarget as tapTarget, clock, releaseReadyAt } from "./brake";
+import { brakeTarget as tapTarget, clock, nextReleaseEstimate, releaseReadyAt } from "./brake";
 import { relabel } from "./relabel";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
@@ -786,6 +786,11 @@ export function App() {
   const brakeBusy = activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"));
   // While the brake is being pulled or released, say which: by what was asked, not by the chain's state halfway.
   const brakeState = brakeBusy ? (brakeTarget.current ? "starting" : "releasing") : (status?.brake ?? "off");
+  // When managers pay again, while the brake is released: never moved earlier until the chain shows the release itself.
+  const releaseEstimate = useRef<number | undefined>(undefined);
+  if (brakeState !== "releasing") releaseEstimate.current = undefined;
+  else releaseEstimate.current = nextReleaseEstimate(releaseEstimate.current, releaseReadyAt({ startedAt: releaseStarted.current || Date.now(), pending: status?.brakePending }), !!status?.brakePending && !status.brakePending.paused);
+  const releaseReady = releaseEstimate.current;
 
   return (
     <div className="app">
@@ -805,7 +810,8 @@ export function App() {
               void (async () => {
                 // A test wallet of this browser: a business already prepared, as a new visitor gets, when the pool has one.
                 setBusy(true);
-                const taken = kaja.kind === "browser" && FAUCET_URL ? await claimPrepared(FAUCET_URL, undefined, undefined, { contacts }).catch(() => false) : false;
+                const taken = kaja.kind === "browser" && FAUCET_URL ? await claimPrepared(FAUCET_URL, undefined, undefined, { contacts, ownerKept: kaja.ownerKept }).catch(() => false) : false;
+                // Taken, or another tab already opened a new one: this page goes to it.
                 if (taken) {
                   window.location.reload();
                   return;
@@ -860,7 +866,7 @@ export function App() {
                 if (amount > 0n) void track({ kind: "topup", title: inv.name, amount: -amount, who: t.you }, (step) => kaja.topUp(next, i, amount, step));
               });
             }}
-            releaseReady={brakeState === "releasing" ? releaseReadyAt({ startedAt: releaseStarted.current || Date.now(), pending: status?.brakePending }) : undefined}
+            releaseReady={releaseReady}
             onBrake={() => {
               const on = tapTarget(status?.brake);
               brakeTarget.current = on;

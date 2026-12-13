@@ -54,3 +54,18 @@ describe("releasing the brake: when managers pay again", () => {
     for (const lang of ["es", "en"] as const) expect(TEXT[lang].home.brakeText.releasing).not.toMatch(/6/);
   });
 });
+
+describe("the release countdown between readings", () => {
+  it("does not drop to 'a few seconds' while the release proposal is not visible yet, then follows the chain", async () => {
+    const { nextReleaseEstimate, releaseReadyAt, PROPOSE_TTL_MS, APPLY_MS } = await import("./brake");
+    // Just pulled: the pause is only proposed, applied first.
+    let est = nextReleaseEstimate(undefined, releaseReadyAt({ startedAt: 0, pending: { paused: true, applyAfter: 100_000 } }), false);
+    expect(est).toBe(100_000 + 2 * APPLY_MS + PROPOSE_TTL_MS);
+    // The pause applied, the release not visible yet: computed from the tap it would be earlier; it stays.
+    est = nextReleaseEstimate(est, releaseReadyAt({ startedAt: 0, pending: null }), false);
+    expect(est).toBe(100_000 + 2 * APPLY_MS + PROPOSE_TTL_MS);
+    // The release shows on the chain: its own time decides.
+    est = nextReleaseEstimate(est, releaseReadyAt({ startedAt: 0, pending: { paused: false, applyAfter: 250_000 } }), true);
+    expect(est).toBe(250_000 + APPLY_MS);
+  });
+});

@@ -50,3 +50,13 @@ export const clock = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
+
+/**
+ * The countdown's target from one reading to the next: the chain's release
+ * proposal, once it shows, decides; until then (between a pause applied and
+ * the release proposal showing) it never moves earlier than shown before.
+ */
+export function nextReleaseEstimate(previous: number | undefined, computed: number, releaseSeen: boolean): number {
+  if (releaseSeen || previous === undefined) return computed;
+  return Math.max(previous, computed);
+}

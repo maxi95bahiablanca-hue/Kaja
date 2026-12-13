@@ -62,4 +62,25 @@ describe("opening the app in a new browser", () => {
     expect(await claimPrepared("/grifo", async () => ({ ok: false, json: async () => ({}) }), store, { contacts: [] })).toBe(false);
     expect(store.m.get("kaja.demo-owner.v1")).toBe('["old"]');
   });
+
+  it("replacing, when another tab already replaced this browser's wallet: nothing is taken, and the page goes to that one", async () => {
+    const store = memory({ "kaja.demo-owner.v1": '["opened-by-the-other-tab"]' });
+    let asked = false;
+    const result = await claimPrepared("/grifo", async () => ((asked = true), { ok: true, json: async () => ({ storage: { "kaja.demo-owner.v1": '["new"]' } }) }), store, { contacts: [], ownerKept: '["old"]' });
+    expect(result).toBe("changed");
+    expect(asked).toBe(false);
+    expect(store.m.get("kaja.demo-owner.v1")).toBe('["opened-by-the-other-tab"]');
+  });
+
+  it("replacing, when the other tab replaces it while this one asks: the new one is not written over it", async () => {
+    const store = memory({ "kaja.demo-owner.v1": '["old"]' });
+    const result = await claimPrepared(
+      "/grifo",
+      async () => (store.setItem("kaja.demo-owner.v1", '["other-tab"]'), { ok: true, json: async () => ({ storage: { "kaja.demo-owner.v1": '["new"]' } }) }),
+      store,
+      { contacts: [], ownerKept: '["old"]' },
+    );
+    expect(result).toBe("changed");
+    expect(store.m.get("kaja.demo-owner.v1")).toBe('["other-tab"]');
+  });
 });
