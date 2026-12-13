@@ -282,6 +282,8 @@ export function App() {
       // The pocket's own refusals, said plainly.
       const cap = /Over today's cap: (\d+) left/.exec(text);
       if (cap) return t.errors.overCap(money(BigInt(cap[1]!), lang));
+      const safeHolds = /The safe holds (\d+)/.exec(text);
+      if (safeHolds) return t.errors.safeHolds(money(BigInt(safeHolds[1]!), lang));
       const holds = /The pocket holds (\d+)/.exec(text);
       if (holds) return t.errors.pocketHolds(money(BigInt(holds[1]!), lang));
       if (/is not one of the pocket's suppliers/.test(text)) return t.errors.notSupplier;
@@ -1097,6 +1099,7 @@ export function App() {
           status={status?.managers[sheet.i]}
           busy={busy}
           onClose={() => setSheet(null)}
+          safe={status?.safe}
           onMove={(amount) => {
             const i = sheet.i;
             setSheet(null);
@@ -2136,7 +2139,7 @@ function TeamSheet({ t, lang, shop, status, onClose, onSheet, onRobot }: { t: T;
           return (
             <button key={i} className="row" onClick={() => onSheet({ kind: "manager", i })}>
               <div className="ic">{initials(m.name)}</div>
-              <div className="meta"><div className="t">{m.name}</div><div className="s">{s && !s.open ? t.home.closed : `${s ? money(s.left < s.balance ? s.left : s.balance, lang) : "—"} · ${t.team.perDay(money(m.pocket.pocket.cap, lang))}`}</div></div>
+              <div className="meta"><div className="t">{m.name}</div><div className="s">{s && !s.open ? t.home.closed : s ? `${money(s.balance, lang)} ${t.home.inPocket} · ${t.home.canSpend(money(s.left < s.balance ? s.left : s.balance, lang), money(m.pocket.pocket.cap, lang))}` : "—"}</div></div>
               <Icon name="chev" />
             </button>
           );
@@ -2245,6 +2248,8 @@ function ManagerSheet(p: {
   busy: boolean;
   onClose: () => void;
   onMove: (amount: bigint) => void;
+  /** What the safe holds now: a top-up of the pocket comes out of it. */
+  safe?: bigint;
   onSuppliers: (list: string[], names: { name: string; address: string }[]) => void;
   onClosePocket: () => void;
   /** Everything paid from the pocket, on the explorer (a manager added by address reports nothing to the board). */
@@ -2270,7 +2275,8 @@ function ManagerSheet(p: {
           <p className="label" style={{ margin: "16px 2px 0" }}>{t.team.move}</p>
           <p className="hint" style={{ margin: "4px 2px 0" }}>{t.team.moveText(m.name)}</p>
           <AmountInput lang={lang} value={text} onChange={setText} />
-          <button className="btn accent" disabled={p.busy || !amount} onClick={() => amount && p.onMove(amount)}>{t.team.moveButton(amount ? money(amount, lang) : "")}</button>
+          {amount && p.safe !== undefined && amount > p.safe ? <p className="err" role="alert" style={{ margin: "0 2px 8px", textAlign: "center" }}>{t.pay.overSafe(money(p.safe, lang))}</p> : null}
+          <button className="btn accent" disabled={p.busy || !amount || (p.safe !== undefined && amount > p.safe)} onClick={() => amount && p.onMove(amount)}>{t.team.moveButton(amount ? money(amount, lang) : "")}</button>
 
           <div className="section-h"><h3>{t.team.suppliers}</h3></div>
           <div className="card">
@@ -2398,7 +2404,7 @@ function ApproveSheet(p: {
         <div className="card notice" role="alert">
           <div className="ic warn"><Icon name="alert" /></div>
           <div className="meta"><div className="t">{t.approvals.short(money(p.pocket, lang))}</div></div>
-          <button className="btn sm" style={{ width: "auto" }} onClick={p.onTopUp}>{t.approvals.topUp}</button>
+          <button className="btn sm" style={{ width: "auto" }} onClick={p.onTopUp}>{t.team.move}</button>
         </div>
       )}
       {!isKeyAddress(request.to) && <p className="err" role="alert">{t.approvals.notPerson}</p>}
@@ -2726,7 +2732,13 @@ function MovementSheet(p: { t: T; lang: Lang; kaja: KajaApp; a: Activity; contac
   }, [a.tx, a.status]);
   const amount = a.amount ? BigInt(a.amount) : 0n;
   const shown = money(amount < 0n ? -amount : amount, lang);
-  const sentence = a.who && a.who !== t.you && (a.kind === "pay" || a.kind === "request") ? t.movement.by(a.who, shown, a.title) : (t.movement.sentence[a.kind] ?? t.movement.sentence.pay!)(shown, a.title);
+  // An approval: the owner paid, from the manager's pocket; a manager's own payment: the manager paid.
+  const sentence =
+    a.kind === "request" && a.who
+      ? t.movement.fromPocketBy(shown, a.title, a.who)
+      : a.who && a.who !== t.you && a.kind === "pay"
+        ? t.movement.by(a.who, shown, a.title)
+        : (t.movement.sentence[a.kind] ?? t.movement.sentence.pay!)(shown, a.title);
   const name = p.contact ? (
     <button className="linkbtn" style={{ fontSize: "inherit", padding: 0 }} onClick={() => p.onContact(p.contact!.address)}>{a.title}</button>
   ) : (
@@ -2743,7 +2755,7 @@ function MovementSheet(p: { t: T; lang: Lang; kaja: KajaApp; a: Activity; contac
       <div className="card">
         {a.note && <div className="row"><div className="meta"><div className="s">{t.movement.note}</div><div className="t" style={{ whiteSpace: "normal" }}>{a.note}</div></div></div>}
         <div className="row"><div className="meta"><div className="s">{t.movement.when}</div><div className="t">{full}</div></div></div>
-        {a.who && <div className="row"><div className="meta"><div className="s">{t.movement.who}</div><div className="t">{a.who}</div></div></div>}
+        {a.who && <div className="row"><div className="meta"><div className="s">{t.movement.who}</div><div className="t">{a.kind === "request" ? t.you : a.who}</div></div></div>}
         <div className="row"><div className="meta"><div className="s">{t.movement.state}</div><div className="t">{t.movement.states[a.status]}</div></div></div>
         {fee !== null && <div className="row"><div className="meta"><div className="s">{t.movement.fee}</div><div className="t">{(Number(fee) / 1e6).toLocaleString(lang === "es" ? "es-AR" : "en-US", { maximumFractionDigits: 3 })} ADA</div></div></div>}
       </div>

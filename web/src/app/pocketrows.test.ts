@@ -18,3 +18,13 @@ describe("money that leaves a manager's pocket, not the safe", () => {
     expect(loadingPocket(rows, "Pedro")).toBe(null);
   });
 });
+
+describe("said plainly, in both languages", () => {
+  it("an approval paid from a pocket is the owner's payment, from that pocket; a safe too short says so", async () => {
+    const { TEXT } = await import("./text");
+    expect(TEXT.es.movement.fromPocketBy("50 USD", "Distribuidora Sur", "Lucía")).toBe("Le pagaste 50 USD a Distribuidora Sur desde el bolsillo de Lucía");
+    expect(TEXT.en.movement.fromPocketBy("50 USD", "Distribuidora Sur", "Lucía")).toBe("You paid 50 USD to Distribuidora Sur from Lucía's pocket");
+    expect(TEXT.es.errors.safeHolds("10 USD")).toMatch(/más de lo que tiene la caja/);
+    expect(TEXT.en.team.move).toBe("Top up their pocket");
+  });
+});
