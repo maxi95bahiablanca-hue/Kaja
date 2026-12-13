@@ -7,7 +7,7 @@ import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBo
 import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
-import { brakeTarget as tapTarget } from "./brake";
+import { brakeTarget as tapTarget, clock, releaseReadyAt } from "./brake";
 import { relabel } from "./relabel";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
@@ -131,6 +131,8 @@ export function App() {
   const [pendingRequests, setPendingRequests] = useState<{ request: PayRequest; i: number }[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[] | null>(null);
   const brakeTarget = useRef(true);
+  /** When the owner asked to release the brake (for the countdown until the chain shows the proposal). */
+  const releaseStarted = useRef(0);
   const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string; robotCode?: string }>>({});
   // A payment link this page was opened with: the recipient's screen.
   const [claim] = useState(() => (/cobrar=/.test(window.location.hash) ? { link: payLinkFromHash(window.location.hash) } : null));
@@ -685,6 +687,7 @@ export function App() {
     lastBrakeFix.current = Date.now();
     const on = status.brake === "pending";
     brakeTarget.current = on;
+    if (!on) releaseStarted.current = Date.now();
     void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff, quiet: true }, (step) => kaja.setBrake(shop, on, step));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
@@ -798,8 +801,20 @@ export function App() {
             onNewSafe={() => {
               // Asked first; the contacts stay for the new safe (managers need new pockets).
               if (!window.confirm(t.home.newSafeConfirm)) return;
-              keptContacts.current = shop.contacts ?? [];
-              setShop(null);
+              const contacts = shop.contacts ?? [];
+              void (async () => {
+                // A test wallet of this browser: a business already prepared, as a new visitor gets, when the pool has one.
+                setBusy(true);
+                const taken = kaja.kind === "browser" && FAUCET_URL ? await claimPrepared(FAUCET_URL, undefined, undefined, { contacts }).catch(() => false) : false;
+                if (taken) {
+                  window.location.reload();
+                  return;
+                }
+                setBusy(false);
+                // None ready (or a wallet extension): a new safe for this wallet, prepared here.
+                keptContacts.current = contacts;
+                setShop(null);
+              })();
             }}
             t={t}
             lang={lang}
@@ -845,9 +860,11 @@ export function App() {
                 if (amount > 0n) void track({ kind: "topup", title: inv.name, amount: -amount, who: t.you }, (step) => kaja.topUp(next, i, amount, step));
               });
             }}
+            releaseReady={brakeState === "releasing" ? releaseReadyAt({ startedAt: releaseStarted.current || Date.now(), pending: status?.brakePending }) : undefined}
             onBrake={() => {
               const on = tapTarget(status?.brake);
               brakeTarget.current = on;
+              if (!on) releaseStarted.current = Date.now();
               void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff }, (step) => kaja.setBrake(shop, on, step));
             }}
           />
@@ -1541,6 +1558,8 @@ function Home(p: {
   soon: ScheduleItem[];
   onCancelScheduled: (item: ScheduleItem, title: string) => void;
   onNewSafe: () => void;
+  /** While the brake is being released: when managers can pay again. */
+  releaseReady?: number;
 }) {
   const { t, lang, status } = p;
   const nameOf = (a: string) => (p.shop.contacts ?? []).find((c) => c.address === a)?.name ?? `${a.slice(0, 14)}…`;
@@ -1548,13 +1567,13 @@ function Home(p: {
   return (
     <>
       {status?.outdated && (
-        <div className="card notice" role="alert" style={{ marginTop: 14 }}>
+        <div className="card notice stack" role="alert" style={{ marginTop: 14 }}>
           <div className="ic warn"><Icon name="alert" /></div>
           <div className="meta">
             <div className="t">{t.home.outdated}</div>
-            <div className="s">{t.home.outdatedText}</div>
+            <div className="s wrap">{t.home.outdatedText}</div>
           </div>
-          <button className="btn accent sm" style={{ width: "auto" }} disabled={p.busy} onClick={p.onNewSafe}>{t.home.outdatedButton}</button>
+          <button className="btn accent" disabled={p.busy} onClick={p.onNewSafe}>{t.home.outdatedButton}</button>
         </div>
       )}
       {status?.missing && !status.outdated && (
@@ -1665,10 +1684,30 @@ function Home(p: {
         <div className={`ic${p.brakeState === "on" ? " warn" : ""}`}><Icon name="power" className={p.brakeState === "starting" || p.brakeState === "releasing" ? "spin" : undefined} /></div>
         <div className="meta" style={{ flex: 1 }}>
           <div style={{ fontSize: 14.5, fontWeight: 500 }}>{t.home.brake}</div>
-          <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.home.brakeText[p.brakeState]}</div>
+          {p.brakeState === "releasing" && p.releaseReady ? (
+            <ReleaseCountdown t={t} readyAt={p.releaseReady} />
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--faint)" }}>{t.home.brakeText[p.brakeState]}</div>
+          )}
         </div>
         <span className={`switch${p.brakeState === "on" || p.brakeState === "starting" ? " on" : ""}`} />
       </button>
+    </>
+  );
+}
+
+/** Releasing the brake: when managers pay again, counted down each second, and why it takes a while. */
+function ReleaseCountdown({ t, readyAt }: { t: T; readyAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, []);
+  const left = readyAt - now;
+  return (
+    <>
+      <div style={{ fontSize: 12.5, color: "var(--faint)" }} aria-live="polite">{left > 1_000 ? t.home.releasingIn(clock(left)) : t.home.releasingSoon}</div>
+      <div style={{ fontSize: 12, color: "var(--faint)", marginTop: 2, whiteSpace: "normal" }}>{t.home.releaseWhy}</div>
     </>
   );
 }

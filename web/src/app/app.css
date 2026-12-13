@@ -225,3 +225,10 @@ button.row { width: 100%; background: none; border: 0; color: inherit; font: inh
 .amt.soft { color: var(--soft); }
 
 .app-loading { min-height: 100dvh; display: grid; place-items: center; color: var(--ink-2, #555); background: var(--bg); }
+
+/* A notice with an action: the text first, the button below it, full width, never cut. */
+.notice.stack { flex-wrap: wrap; align-items: flex-start; }
+.notice.stack .meta { flex: 1 1 calc(100% - 60px); min-width: 0; }
+.notice.stack .meta .t { font-weight: 600; margin-bottom: 2px; }
+.notice.stack .meta .s { white-space: normal; overflow: visible; text-overflow: clip; }
+.notice.stack > .btn { flex: 1 0 100%; width: 100%; min-height: 44px; white-space: normal; margin-top: 2px; }

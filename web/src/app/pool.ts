@@ -7,6 +7,7 @@ const SESSION = "kaja.app.session.v1";
 const OWNER_KEY = "kaja.demo-owner.v1";
 const LANG = "kaja.lang.v1";
 const CLAIM = "kaja.app.claim.v1";
+const SHOP_PREFIX = "kaja.app.shop.v3.";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -33,9 +34,16 @@ type Fetch = (url: string, init: { method: string; headers: Record<string, strin
  * app keeps its own (its test wallet, the business, its activity). False when
  * none is ready, or it cannot be kept: then a new one is prepared here.
  */
-export async function claimPrepared(faucetUrl: string, fetchFn: Fetch = (u, i) => fetch(u, i), store: Store = localStorage): Promise<boolean> {
+export async function claimPrepared(
+  faucetUrl: string,
+  fetchFn: Fetch = (u, i) => fetch(u, i),
+  store: Store = localStorage,
+  /** Replacing this browser's test business (one of an earlier version): its contacts go with the new one. */
+  replace?: { contacts: { name: string; address: string }[] },
+): Promise<boolean> {
   // This browser's id for the claim, kept before asking: asked again (an answer lost), the same business comes.
-  let claimId = store.getItem(CLAIM);
+  // A replacement asks with a new id (the one of the first visit would bring back that same business).
+  let claimId = replace ? null : store.getItem(CLAIM);
   if (!claimId) {
     claimId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
     store.setItem(CLAIM, claimId);
@@ -50,7 +58,21 @@ export async function claimPrepared(faucetUrl: string, fetchFn: Fetch = (u, i) =
   const { storage } = ((await response.json().catch(() => ({}))) ?? {}) as { storage?: Record<string, unknown> };
   if (!storage || typeof storage[OWNER_KEY] !== "string") return false;
   // Another tab of this first visit took one (or made a wallet) meanwhile: that one stays.
-  if (store.getItem(OWNER_KEY)) return false;
+  if (!replace && store.getItem(OWNER_KEY)) return false;
   for (const [k, v] of Object.entries(storage)) if (k.startsWith("kaja.") && k !== LANG && typeof v === "string") store.setItem(k, v);
+  // The contacts of the business it replaces, added to the new one's (none twice).
+  if (replace && replace.contacts.length > 0) {
+    const key = Object.keys(storage).find((k) => k.startsWith(SHOP_PREFIX));
+    if (key) {
+      try {
+        const shop = JSON.parse(store.getItem(key) ?? "{}") as { contacts?: { name: string; address: string }[] };
+        const have = shop.contacts ?? [];
+        shop.contacts = [...have, ...replace.contacts.filter((c) => !have.some((x) => x.address === c.address))];
+        store.setItem(key, JSON.stringify(shop));
+      } catch {
+        // The new business keeps its own contacts.
+      }
+    }
+  }
   return true;
 }

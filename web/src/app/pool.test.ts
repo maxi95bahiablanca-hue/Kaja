@@ -43,4 +43,23 @@ describe("opening the app in a new browser", () => {
     expect(store.m.get("kaja.demo-owner.v1")).toBe('["mine"]');
     expect(store.m.has("kaja.app.shop.v3.k")).toBe(false);
   });
+
+  it("replacing a business of an earlier version: a new one from the pool, with a new claim id, keeping the old contacts", async () => {
+    const store = memory({ "kaja.demo-owner.v1": '["old"]', "kaja.app.claim.v1": "first-visit-claim-id" });
+    const storage = { "kaja.demo-owner.v1": '["new"]', "kaja.app.shop.v3.k": JSON.stringify({ name: "Café", contacts: [{ name: "Distribuidora Sur", address: "addr_test1a" }] }) };
+    let asked = "";
+    const ok = await claimPrepared("/grifo", async (_u, init) => ((asked = JSON.parse(init.body).claimId), { ok: true, json: async () => ({ storage }) }), store, {
+      contacts: [{ name: "Mi proveedor", address: "addr_test1b" }, { name: "Distribuidora Sur", address: "addr_test1a" }],
+    });
+    expect(ok).toBe(true);
+    expect(asked).not.toBe("first-visit-claim-id");
+    expect(store.m.get("kaja.demo-owner.v1")).toBe('["new"]');
+    expect(JSON.parse(store.m.get("kaja.app.shop.v3.k")!).contacts.map((c: { address: string }) => c.address)).toEqual(["addr_test1a", "addr_test1b"]);
+  });
+
+  it("replacing with the pool empty: nothing changes here (a new safe is prepared for the same wallet)", async () => {
+    const store = memory({ "kaja.demo-owner.v1": '["old"]' });
+    expect(await claimPrepared("/grifo", async () => ({ ok: false, json: async () => ({}) }), store, { contacts: [] })).toBe(false);
+    expect(store.m.get("kaja.demo-owner.v1")).toBe('["old"]');
+  });
 });

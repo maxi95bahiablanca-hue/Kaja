@@ -28,3 +28,25 @@ export function brakeTarget(state: BrakeState | undefined): boolean {
   if (state === "pending") return true;
   return !(state === "on" || state === "releasing");
 }
+
+/**
+ * When managers can pay again after the owner releases the brake. Releasing
+ * is two steps on the chain (the brake's Settings: a proposal, then applying
+ * it once its time has come): the proposal's time comes PROPOSE_TTL_MS after
+ * it is built (the validity it needs to land; setBrake's proposePaused), and
+ * applying it takes about APPLY_MS more (a margin past that instant, the
+ * transaction, a block). A pause still only proposed is applied first.
+ */
+export const PROPOSE_TTL_MS = 150_000;
+export const APPLY_MS = 60_000;
+export function releaseReadyAt(o: { startedAt: number; pending: { paused: boolean; applyAfter: number } | null | undefined }): number {
+  if (o.pending && !o.pending.paused) return o.pending.applyAfter + APPLY_MS;
+  if (o.pending?.paused) return Math.max(o.pending.applyAfter + APPLY_MS, o.startedAt) + PROPOSE_TTL_MS + APPLY_MS;
+  return o.startedAt + PROPOSE_TTL_MS + APPLY_MS;
+}
+
+/** A countdown as m:ss. */
+export const clock = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};

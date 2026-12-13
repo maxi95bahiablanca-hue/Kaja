@@ -80,7 +80,7 @@ import {
 } from "kaja-off-chain";
 
 import deploymentJson from "../../../deployments/preprod.json";
-import { brakeState } from "./brake";
+import { brakeState, PROPOSE_TTL_MS } from "./brake";
 import type { AppShop, ManagerEntry } from "./store";
 
 export const NETWORK = "preprod" as const;
@@ -199,6 +199,8 @@ export type AppStatus = {
   lotPrice: bigint;
   base: bigint;
   brake: "off" | "on" | "starting" | "releasing" | "pending";
+  /** The brake's proposal not applied yet, if any (when a release binds). */
+  brakePending: { paused: boolean; applyAfter: number } | null;
   managers: ManagerStatus[];
   /** The safe was made by an earlier version of the scripts: this one cannot spend it. */
   outdated: boolean;
@@ -724,7 +726,7 @@ export class KajaApp {
     }
     if (state.paused === on) return;
     const proposed = await this.exclusive(5_000_000n, async () => {
-      const p = await brake.proposePaused(on, await this.tipTime(), 150_000);
+      const p = await brake.proposePaused(on, await this.tipTime(), PROPOSE_TTL_MS);
       await this.send(p.built, step);
       return p;
     });
@@ -900,6 +902,7 @@ export class KajaApp {
       lotPrice: prices.lotPrice,
       base: prices.base,
       brake: brakeState(brake, Date.now()),
+      brakePending: brake?.pending ?? null,
       managers,
       outdated,
       missing: !safeUtxo,

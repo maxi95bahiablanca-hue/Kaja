@@ -27,3 +27,30 @@ describe("a tap on the brake", () => {
     expect(brakeTarget("releasing")).toBe(false);
   });
 });
+
+describe("releasing the brake: when managers pay again", () => {
+  it("the release proposed: its time, and the minute applying it takes", async () => {
+    const { releaseReadyAt, APPLY_MS } = await import("./brake");
+    expect(releaseReadyAt({ startedAt: 0, pending: { paused: false, applyAfter: 200_000 } })).toBe(200_000 + APPLY_MS);
+  });
+  it("still being sent: the proposal's validity, then applying it", async () => {
+    const { releaseReadyAt, PROPOSE_TTL_MS, APPLY_MS } = await import("./brake");
+    expect(releaseReadyAt({ startedAt: 1_000, pending: null })).toBe(1_000 + PROPOSE_TTL_MS + APPLY_MS);
+  });
+  it("just pulled (the pause only proposed): applied first, then the release", async () => {
+    const { releaseReadyAt, PROPOSE_TTL_MS, APPLY_MS } = await import("./brake");
+    expect(releaseReadyAt({ startedAt: 0, pending: { paused: true, applyAfter: 100_000 } })).toBe(100_000 + APPLY_MS + PROPOSE_TTL_MS + APPLY_MS);
+  });
+  it("is shown as m:ss, never negative", async () => {
+    const { clock } = await import("./brake");
+    expect(clock(220_000)).toBe("3:40");
+    expect(clock(59_001)).toBe("1:00");
+    expect(clock(-5)).toBe("0:00");
+  });
+  it("is said in both languages, without promising more than the chain does", async () => {
+    const { TEXT } = await import("./text");
+    expect(TEXT.es.home.releasingIn("3:40")).toBe("Soltando el freno · los encargados vuelven a pagar en 3:40");
+    expect(TEXT.en.home.releasingIn("3:40")).toBe("Releasing the brake · managers can pay again in 3:40");
+    for (const lang of ["es", "en"] as const) expect(TEXT[lang].home.brakeText.releasing).not.toMatch(/6/);
+  });
+});
