@@ -26,6 +26,7 @@ being able to do anything else with the money.
   minutes. To enter with your own wallet instead: More, then Enter with a
   wallet.
 - Demo video (2 min): https://kaja.metaboss.com.ar/kaja-demo.mp4
+  (Music: "Pop 04" by Grigoriy Nuzhny (Mixkit Stock Music Free License))
 - Pitch: https://kaja.metaboss.com.ar/pitch/ (the slides on the web), and as a
   PDF: [`docs/Kaja-pitch.pdf`](docs/Kaja-pitch.pdf).
 
