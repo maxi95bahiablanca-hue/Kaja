@@ -450,6 +450,20 @@ export class KajaApp {
    * opening continues where it stopped.
    */
   async openShop(name: string, step: Step, onStage: (stage: number) => void = () => {}): Promise<AppShop> {
+    // A step refused because the reads still showed coins an earlier step spent (it went in): the
+    // opening continues from the chain as it is, a little later, instead of waiting for nothing.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.openShopOnce(name, step, onStage);
+      } catch (error) {
+        if (!(error as { kajaStale?: boolean })?.kajaStale || attempt >= 4) throw error;
+        console.warn("kaja: a step met coins already spent; continuing from the chain");
+        await pause(15_000 * attempt);
+      }
+    }
+  }
+
+  private async openShopOnce(name: string, step: Step, onStage: (stage: number) => void): Promise<AppShop> {
     type Draft = Partial<AppShop>;
     let draft: Draft = {};
     try {
@@ -499,7 +513,10 @@ export class KajaApp {
         );
         draft.pause = pauseDeployment;
         save();
-        await Promise.all([builtA ? this.send(builtA, step) : null, this.send(builtB, step)]);
+        // Both finish (or fail) before anything else is tried: one failing never leaves the other running.
+        const sent = await Promise.allSettled([builtA ? this.send(builtA, step) : null, this.send(builtB, step)]);
+        const failed = sent.find((r): r is PromiseRejectedResult => r.status === "rejected");
+        if (failed) throw failed.reason;
       }
     }
     if (!draft.pause) {

@@ -40,6 +40,22 @@ describe("sending a transaction", () => {
     expect(mayRebuild(error)).toBe(true);
   });
 
+  it("'all inputs are spent, probably already included' at its first sending, and not on the chain: an earlier step spent them; built again from fresh reads", async () => {
+    const r = run([new Error('{"status":400} ConwayMempoolFailure "All inputs are spent. Transaction has probably already been included"')]);
+    const error = await r.done.catch((e) => e);
+    // Looked for on the chain a minute first: if it were there, it would be done.
+    expect(r.seenCalls).toEqual([60_000]);
+    expect(error.kajaMaybeSent).toBe(false);
+    expect(error.kajaStale).toBe(true);
+    expect(mayRebuild(error)).toBe(true);
+  });
+
+  it("the same refusal for a transaction that is on the chain after all: done", async () => {
+    const r = run([new Error("All inputs are spent. Transaction has probably already been included")], [1]);
+    await r.done;
+    expect(r.submits()).toBe(1);
+  });
+
   it("'already been included' is never built again", () => {
     expect(mayRebuild(new Error("transaction has already been included"))).toBe(false);
   });

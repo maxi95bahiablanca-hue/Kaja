@@ -33,7 +33,12 @@ export async function submitSurely(o: {
     } catch (error) {
       const text = textOf(error);
       const spentAfterDoubt = doubt && ALREADY.test(text);
-      if (await o.seen(spentAfterDoubt || attempt >= 4 ? 300_000 : 20_000)) return;
+      // Its inputs spent at its first sending (no doubt before): the node guesses it "has probably
+      // already been included", but this one was never sent; if the chain does not show it, its
+      // coins were spent by an earlier transaction of this wallet that the reads did not show yet.
+      const staleInputs = !doubt && /All inputs are spent|already been included/i.test(text);
+      if (await o.seen(spentAfterDoubt || attempt >= 4 ? 300_000 : staleInputs ? 60_000 : 20_000)) return;
+      if (staleInputs) throw Object.assign(error instanceof Error ? error : new Error(text), { kajaTx: o.txHash, kajaMaybeSent: false, kajaStale: true });
       // In doubt only when the provider failed; never when the ledger answered.
       if (TRANSIENT.test(text) && !LEDGER.test(text)) doubt = true;
       // The ledger answered (even inside a 5xx from the provider): no retry.
@@ -52,6 +57,8 @@ export async function submitSurely(o: {
  */
 export function mayRebuild(error: unknown): boolean {
   if ((error as { kajaMaybeSent?: boolean })?.kajaMaybeSent) return false;
+  // Never sent before, refused for coins already spent, and not on the chain: built again from fresh reads.
+  if ((error as { kajaStale?: boolean })?.kajaStale) return true;
   const text = textOf(error);
   if (/already been included/i.test(text)) return false;
   return /refused|BadInputs|All inputs are spent|OutsideValidity|ValueNotConserved/i.test(text);
