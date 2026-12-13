@@ -71,15 +71,15 @@ const es = {
     managerAlt: "El panel del encargado: lo disponible hoy, sus proveedores y sus pedidos",
     payAlt: "Pagar en Kaja: a quién, cuánto y una descripción",
   },
-  video: { title: "Mirá cómo se usa", soon: "El video llega muy pronto." },
+  video: { title: "Mirá cómo se usa" },
   price: {
     title: "Cuánto cuesta",
     big: "10 USD",
-    lede: "cada 30 días, los primeros gratis. +5 USD por cada 6.000 USD que salgan de la caja en esos 30 días (a bolsillos, agenda o links), se cobra solo.",
+    lede: "cada 30 días; los primeros 30 días, gratis. +5 USD por cada 6.000 USD que salgan de la caja en esos 30 días (a bolsillos, agenda o links), se cobra solo.",
     items: ["Primeros 30 días gratis", "Sin permanencia: te vas cuando quieras", "Cualquier cambio de precio se avisa con 30 días"],
   },
   final: { title: "Probala hoy", text: "Entrás, abrís tu caja y le das un presupuesto a tu primer encargado.", cta: "Entrar" },
-  footer: { text: "Kaja · red de prueba.", dev: "Para desarrolladores" },
+  footer: { text: "Kaja · Hecho sobre Cardano (red de prueba).", video: "Video (2:17)", pitch: "Presentación", dev: "Para desarrolladores" },
 };
 
 type Strings = typeof es;
@@ -117,7 +117,7 @@ const en: Strings = {
     managerAlt: "The manager's panel: what is available today, their suppliers and their requests",
     payAlt: "Paying in Kaja: to whom, how much and a description",
   },
-  video: { title: "See how it works", soon: "The video is coming very soon." },
+  video: { title: "See how it works" },
   price: {
     title: "Pricing",
     big: "10 USD",
@@ -125,7 +125,7 @@ const en: Strings = {
     items: ["First 30 days free", "No lock-in: leave whenever you want", "Any price change is announced 30 days ahead"],
   },
   final: { title: "Try it today", text: "Enter, open your safe and give your first manager a budget.", cta: "Enter" },
-  footer: { text: "Kaja · test network.", dev: "For developers" },
+  footer: { text: "Kaja · Built on Cardano (test network).", video: "Video (2:17)", pitch: "Pitch", dev: "For developers" },
 };
 
 export const T: Record<Lang, Strings> = { es, en };

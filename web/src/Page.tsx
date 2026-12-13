@@ -4,6 +4,8 @@ import { type Lang, T, useLang } from "./i18n";
 
 const REPO = "https://github.com/maxi95bahiablanca-hue/Kaja";
 const APP = "/app.html";
+const VIDEO = "/kaja-demo.mp4";
+const PITCH = "/pitch/";
 
 function Logo() {
   return (
@@ -129,6 +131,10 @@ export function Page() {
       <footer className="footer">
         <p>
           {s.footer.text}{" "}
+          <a href={VIDEO}>{s.footer.video}</a>
+          {" · "}
+          <a href={PITCH}>{s.footer.pitch}</a>
+          {" · "}
           <a href={REPO} target="_blank" rel="noreferrer">{s.footer.dev}</a>
         </p>
       </footer>

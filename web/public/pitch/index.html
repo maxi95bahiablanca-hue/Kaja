@@ -6,6 +6,14 @@
 <meta name="description" content="Kaja: the business cash box in dollars, on Cardano. Managers pay suppliers inside rules the network enforces.">
 <meta name="theme-color" content="#FAFAF8">
 <title>Kaja · Pitch</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Kaja">
+<meta property="og:title" content="Kaja · Pitch">
+<meta property="og:description" content="Kaja: the business cash box in dollars, on Cardano. Managers pay suppliers inside rules the network enforces.">
+<meta property="og:url" content="https://kaja.metaboss.com.ar/pitch/">
+<meta property="og:image" content="https://kaja.metaboss.com.ar/pitch/clips/owner.webp">
+<meta property="og:image:alt" content="The owner's panel in Kaja">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -37,7 +45,7 @@
         <div class="pills"><span class="pill">Live on preprod</span><span class="pill">Cardano DevX Hackathon · Dec 2026</span></div>
         <div class="cta">
           <a class="btn primary lg" href="/app.html">Try the live app</a>
-          <a class="btn lg" href="/kaja-demo.mp4">Watch the 2-min demo</a>
+          <a class="btn lg" href="/kaja-demo.mp4">Watch the 2:17 demo</a>
           <a class="btn lg" href="https://github.com/maxi95bahiablanca-hue/Kaja">Source code</a>
         </div>
       </div>
@@ -117,8 +125,8 @@
         <figure class="phone w190"><video muted loop playsinline preload="none" poster="clips/link.webp"><source src="clips/link.webm" type="video/webm"><source src="clips/link.mp4" type="video/mp4"></video></figure>
         <figure class="phone w190"><video muted loop playsinline preload="none" poster="clips/claim.webp"><source src="clips/claim.webm" type="video/webm"><source src="clips/claim.mp4" type="video/mp4"></video></figure>
         <div><h3 class="h21">Pay by link</h3>
-          <p>Pay someone who has no account, just a bank alias. Send a link by WhatsApp; they get it with one tap.</p>
-          <p class="mt10">No signup. The network fee comes out of the link. If nobody claims it, the money goes back to the cash box.</p></div>
+          <p>Pay someone with no wallet and no signup: send a link by WhatsApp; they claim it with one tap.</p>
+          <p class="mt10">The network fee comes out of the link. While nobody has claimed it, the owner can take it back to the cash box.</p></div>
       </div>
     </div>
   </div>
@@ -156,9 +164,9 @@
     <div class="kicker">Security and quality</div>
     <h2>Every rule is tested, and every test is proven able to fail.</h2>
     <div class="grid3 mt40">
-      <div class="card pad28"><div class="big">326</div><p class="mt14"><b>On-chain tests</b> in 10 suites: what must pass, what must fail, properties and attack cases.</p></div>
-      <div class="card pad28"><div class="big">173<span class="of">/173</span></div><p class="mt14"><b>Mutants caught.</b> Each condition of each rule is broken in turn; the test that guards it must fail.</p></div>
-      <div class="card pad28"><div class="big">4<span class="of">/4</span></div><p class="mt14"><b>Real findings fixed</b> from two attacker's-eye reviews, the second one independent. One high, three medium.</p></div>
+      <div class="card pad28"><div class="big">354</div><p class="mt14"><b>On-chain tests</b> in 11 suites: what must pass, what must fail, properties and attack cases.</p></div>
+      <div class="card pad28"><div class="big">All</div><p class="mt14"><b>Mutants caught.</b> Every rule has mutation tests: each condition is broken in turn, and each mutant is caught by the test that guards it.</p></div>
+      <div class="card pad28"><div class="big">8<span class="of">/8</span></div><p class="mt14"><b>Real findings fixed</b> from three attacker's-eye reviews, the second one independent. One high, one medium-high, four medium, two low.</p></div>
     </div>
     <div class="stack10 mt30">
       <p class="note"><span class="dot"></span>End-to-end tests on a local devnet, and a whole shop run on preprod: payments, the chain's refusals, brake, link, schedule, subscription.</p>
@@ -174,18 +182,18 @@
     <h2>One subscription per cash box. No cut of payments.</h2>
     <div class="grid2 biz mt34">
       <div class="card pad32">
-        <div class="price"><span class="big">10 USD</span><span class="per">/ month</span></div>
-        <p class="mt8"><b class="acc">First month free.</b></p>
+        <div class="price"><span class="big">10 USD</span><span class="per">/ 30 days</span></div>
+        <p class="mt8"><b class="acc">First 30 days free.</b></p>
         <div class="rule"></div>
         <div class="price"><span class="mid">+5 USD</span></div>
-        <p class="mt6">for every 6,000 USD the cash box loads into pockets in the month.</p>
-        <p class="small mt20">Loaded in a month: 4,000 → 10 USD · 6,000 → 15 · 12,000 → 20</p>
+        <p class="mt6">for every 6,000 USD that leave the cash box in the period (to pockets, scheduled payments or links).</p>
+        <p class="small mt20">Loaded in a period: 4,000 → 10 USD · 6,000 → 15 · 12,000 → 20</p>
       </div>
       <div class="stack18">
         <div><h3 class="h18"><span class="dot"></span>Charged automatically, on-chain</h3><p class="ind">Paid from the cash box itself. No card, no plan to choose.</p></div>
         <div><h3 class="h18"><span class="dot"></span>7 days of grace</h3><p class="ind">Managers keep paying for 7 days, then stop until the owner pays. The owner is never blocked.</p></div>
         <div><h3 class="h18"><span class="dot"></span>30 days' notice</h3><p class="ind">Prices live on-chain in a ContractsLibrary Settings. Any change shows 30 days ahead, under ceilings fixed in each cash box.</p></div>
-        <div><h3 class="h18"><span class="dot"></span>Already collecting on preprod</h3><p class="ind">The demo shop paid 15 tUSD: a month ahead (10) and the 6,000 step (5), taken by the same top-up that crossed it.</p></div>
+        <div><h3 class="h18"><span class="dot"></span>Already collecting on preprod</h3><p class="ind">The demo shop paid 15 tUSD: 30 days ahead (10) and the 6,000 step (5), taken by the same top-up that crossed it.</p></div>
       </div>
     </div>
   </div>
@@ -247,7 +255,7 @@
     <div class="split end">
       <div class="col">
         <div class="kicker">Try it</div>
-        <h1 class="h56">Open a cash box<br>in seconds.</h1>
+        <h1 class="h56">Open the app and a ready cash box is there in seconds.</h1>
         <p class="lead">No account and no wallet needed. Test network, test dollars.</p>
         <div class="lrows">
           <a class="lrow" href="/app.html"><span class="k">APP</span><span class="v">kaja.metaboss.com.ar/app.html</span></a>
