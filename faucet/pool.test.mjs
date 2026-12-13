@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { killPool, oneAtATime, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, oneAtATime, Pool, poolProcesses, poolWaits, redact, strayAction } from "./pool.mjs";
 
 const business = (n) => ({ "kaja.demo-owner.v1": JSON.stringify([`word${n}`]), "kaja.app.session.v1": '{"kind":"browser"}' });
 
@@ -162,4 +162,14 @@ test("two callers at once (the tick and a visitor's claim) start one preparation
   const idle = oneAtATime(async () => false);
   assert.equal(await idle.run(), false);
   assert.equal(idle.busy, false);
+});
+
+test("visitors first: the pool's browser waits while the provider is busy, and goes slowly while visitors read", () => {
+  const yes = () => true;
+  const no = () => false;
+  assert.equal(poolWaits({ now: 1_000, busyUntil: 2_000, lastVisitorRead: 0, allow: yes }), true);
+  assert.equal(poolWaits({ now: 200_000, busyUntil: 0, lastVisitorRead: 150_000, allow: no }), true);
+  assert.equal(poolWaits({ now: 200_000, busyUntil: 0, lastVisitorRead: 150_000, allow: yes }), false);
+  // No visitor for two minutes: at full pace.
+  assert.equal(poolWaits({ now: 300_000, busyUntil: 0, lastVisitorRead: 150_000, allow: no }), false);
 });

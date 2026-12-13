@@ -7,7 +7,7 @@ import { answerRequest, cancelInvite, createInvite, getInvite, givePocket, hasBo
 import type { AppStatus, KajaApp, Step } from "./chain";
 import type { PocketPlan } from "kaja-off-chain";
 import { ManagerApp } from "./ManagerApp";
-import { brakeTarget as tapTarget, clock, nextReleaseEstimate, releaseReadyAt } from "./brake";
+import { brakeTarget as tapTarget, clock, nextReleaseEstimate, releaseReadyAt, shownBrake } from "./brake";
 import { relabel } from "./relabel";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
@@ -71,7 +71,7 @@ type Sheet =
   | null;
 
 export type TrackFn = <R>(
-  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
+  row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; background?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
   task: (step: Step) => Promise<R>,
 ) => Promise<R | undefined>;
 type Tab = "home" | "movements" | "agenda" | "more";
@@ -134,6 +134,8 @@ export function App() {
   const brakeTarget = useRef(true);
   /** When the owner asked to release the brake (for the countdown until the chain shows the proposal). */
   const releaseStarted = useRef(0);
+  /** What the owner last asked of the brake, shown until the chain shows it (a few minutes at most). */
+  const brakeIntent = useRef<{ on: boolean; until: number } | null>(null);
   const [inviteState, setInviteState] = useState<Record<string, { status: string; address?: string; robotCode?: string }>>({});
   // A payment link this page was opened with: the recipient's screen.
   const [claim] = useState(() => (/cobrar=/.test(window.location.hash) ? { link: payLinkFromHash(window.location.hash) } : null));
@@ -614,7 +616,7 @@ export function App() {
   /** Run an operation as one row of the activity list, which changes state in place. */
   const track = useCallback(
     async <T,>(
-      row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
+      row: { kind: ActivityKind; title: string; amount?: bigint; note?: string; who?: string; link?: string; to?: string; quiet?: boolean; background?: boolean; requestId?: string; inviteId?: string; onUnsure?: () => void },
       task: (step: Step) => Promise<T>,
     ): Promise<T | undefined> => {
       if (!kaja) return undefined;
@@ -633,7 +635,8 @@ export function App() {
         return next;
       });
       // Work in the background does not hold the screen.
-      if (!row.quiet) setBusy(true);
+      const holds = !row.quiet && !row.background;
+      if (holds) setBusy(true);
       try {
         // A step's own "done" is one transaction of several: the row is done when the task is.
         const result = await task((phase, tx) => update({ status: phase === "done" ? "waiting" : phase, ...(tx ? { tx, sentAt: Date.now() } : {}) }));
@@ -667,7 +670,7 @@ export function App() {
         return undefined;
       } finally {
         running.current.delete(id);
-        if (!row.quiet) setBusy(false);
+        if (holds) setBusy(false);
         // Again a little later too: the chain's indexer (and a short cache
         // in front of it) can show the old balance for some seconds.
         void refresh();
@@ -786,7 +789,7 @@ export function App() {
 
   const brakeBusy = activity.some((a) => a.kind === "brake" && (a.status === "signing" || a.status === "waiting"));
   // While the brake is being pulled or released, say which: by what was asked, not by the chain's state halfway.
-  const brakeState = brakeBusy ? (brakeTarget.current ? "starting" : "releasing") : (status?.brake ?? "off");
+  const brakeState = shownBrake({ working: brakeBusy, target: brakeTarget.current, chain: status?.brake ?? "off", intent: brakeIntent.current, now: Date.now() });
 
   return (
     <div className="app">
@@ -863,11 +866,17 @@ export function App() {
               });
             }}
             release={{ startedAt: releaseStarted.current, pending: status?.brakePending ?? null }}
+            brakeWorking={brakeBusy}
             onBrake={() => {
-              const on = tapTarget(status?.brake);
+              const on = tapTarget(brakeState);
               brakeTarget.current = on;
+              brakeIntent.current = { on, until: Date.now() + (on ? 4 : 10) * 60_000 };
               if (!on) releaseStarted.current = Date.now();
-              void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff }, (step) => kaja.setBrake(shop, on, step));
+              // In the background: the rest of the app stays usable while the brake changes (it says so itself).
+              void track({ kind: "brake", title: on ? t.home.brakeOn : t.home.brakeOff, background: true }, (step) => kaja.setBrake(shop, on, step).then(() => true)).then((done) => {
+                // Not done (it failed, or may not have gone): the chain's state is what is shown.
+                if (!done) brakeIntent.current = null;
+              });
             }}
           />
         )}
@@ -1139,6 +1148,8 @@ export function App() {
             const link: SentLink = { id: linkHash, key, name: x.name, note: x.note, amount: x.amount.toString(), at: Date.now(), state: "waiting" };
             // Kept with its key before the money goes: a page closed meanwhile can still share it or take it back.
             updateShop((shop) => ({ ...shop, links: [{ ...link, state: "sending" }, ...(shop.links ?? [])] }));
+            // Shown at once, with its progress: ready to share as soon as the money is on the chain.
+            setSheet({ kind: "linkReady", link: { ...link, state: "sending" } });
             let unsure = false;
             const tx = await track({ kind: "link", title: x.name, amount: -x.amount, note: x.note, who: t.you, link: linkHash, onUnsure: () => (unsure = true) }, (step) => kaja.sendByLink(shop, linkHash, x.amount, x.note, step));
             // Sent: waiting (put back if a poll dropped it meanwhile). Maybe sent: kept "sending", with its key,
@@ -1147,8 +1158,12 @@ export function App() {
               const others = (shop.links ?? []).filter((l) => l.id !== linkHash);
               return { ...shop, links: tx ? [link, ...others] : unsure ? [{ ...link, state: "sending" }, ...others] : others };
             });
-            if (!tx) return;
-            setSheet({ kind: "linkReady", link });
+            // Not sent: its sheet closes (the row says why).
+            if (!tx) {
+              setSheet((s) => (s?.kind === "linkReady" && s.link.id === linkHash ? null : s));
+              return;
+            }
+            setSheet((s) => (s === null || (s.kind === "linkReady" && s.link.id === linkHash) ? { kind: "linkReady", link } : s));
           })();
         }} />
       )}
@@ -1573,6 +1588,8 @@ function Home(p: {
   soon: ScheduleItem[];
   onCancelScheduled: (item: ScheduleItem, title: string) => void;
   onNewSafe: () => void;
+  /** The brake's own operation is running (in the background): not tapped again meanwhile. */
+  brakeWorking: boolean;
   /** Releasing the brake: when it was asked here, and the brake's proposal the chain shows (for the countdown). */
   release: { startedAt: number; pending: { paused: boolean; applyAfter: number } | null };
 }) {
@@ -1695,7 +1712,7 @@ function Home(p: {
       <div className="section-h"><h2>{t.home.movements}</h2>{p.activity.length > 4 && <button className="linkbtn" onClick={() => p.onTab("movements")}>{t.home.seeAll}</button>}</div>
       <Movements t={t} lang={lang} list={p.activity.slice(0, 4)} links={p.shop.links} onLink={(link) => p.onSheet({ kind: "linkReady", link })} onOpen={(a) => p.onSheet({ kind: "movement", id: a.id })} />
 
-      <button className={`card brake${p.brakeState === "on" ? " on" : ""}`} onClick={p.onBrake} disabled={p.busy} aria-pressed={p.brakeState === "on"}>
+      <button className={`card brake${p.brakeState === "on" ? " on" : ""}`} onClick={p.onBrake} disabled={p.busy || p.brakeWorking} aria-pressed={p.brakeState === "on"}>
         <div className={`ic${p.brakeState === "on" ? " warn" : ""}`}><Icon name="power" className={p.brakeState === "starting" || p.brakeState === "releasing" ? "spin" : undefined} /></div>
         <div className="meta" style={{ flex: 1 }}>
           <div style={{ fontSize: 14.5, fontWeight: 500 }}>{t.home.brake}</div>
@@ -2464,6 +2481,12 @@ function LinkReadySheet(p: { t: T; lang: Lang; link: SentLink; url: string; shop
         <div className="label" style={{ marginTop: 10 }}>{state}</div>
         <div className="legal" style={{ marginTop: 6 }}>{new Date(link.at).toLocaleString(lang === "es" ? "es-AR" : "en-US", { dateStyle: "long", timeStyle: "short", hourCycle: "h23" })}</div>
       </div>
+      {link.state === "sending" && (
+        <div className="row" role="status" aria-live="polite" style={{ marginTop: 12 }}>
+          <div className="ic"><Icon name="loader" className="spin" /></div>
+          <div className="meta"><div className="t">{t.link.preparing}</div><div className="s wrap">{t.link.preparingText}</div></div>
+        </div>
+      )}
       {link.state === "waiting" && (
         <>
           <p className="hint" style={{ textAlign: "center" }}>{t.link.ready(link.name)}</p>

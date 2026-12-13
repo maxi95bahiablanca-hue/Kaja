@@ -25,7 +25,7 @@ import { Board, BoardError, httpStatus } from "./board.mjs";
 import { askProvider, Budget, cacheable, cleanQuery, route, ShortCache } from "./chain.mjs";
 import { clientIp, isTestAddress, Limits, readJsonOr, sameSiteJson, writeAtomic } from "./limits.mjs";
 import { paysForItself, soundSchedule } from "./keeper.mjs";
-import { killPool, oneAtATime, Pool, poolProcesses, redact, strayAction } from "./pool.mjs";
+import { killPool, oneAtATime, Pool, poolProcesses, poolWaits, redact, strayAction } from "./pool.mjs";
 import { Robots } from "./robot.mjs";
 import { SendQueue, settledAt, submitSurely } from "./sender.mjs";
 import { contactAccount, robotAccount, robotChain, sweep, TEST_CONTACTS, testContacts } from "./robot-chain.mjs";
@@ -67,6 +67,10 @@ const CHAIN_BASE = env("CHAIN_UPSTREAM", "https://cardano-preprod.blockfrost-m1.
 const chainCache = new ShortCache();
 /** Until when the provider is taken as busy (it answered 429): the pool's browser waits meanwhile. */
 let providerBusyUntil = 0;
+/** When a visitor's page last read the chain; the pool's reads allowed a minute meanwhile. */
+let lastVisitorRead = 0;
+let lastBudgetLog = 0;
+const poolReads = new Budget(Number(env("FAUCET_POOL_READS_WHILE_VISITORS", "40")));
 
 // Per page (the app sends a random id per tab, x-kaja-session), so an owner
 // and a manager on one wifi do not share one budget; and per connection, a
@@ -239,7 +243,15 @@ async function passThrough(req, res, path, search, origin) {
     if (hit) return reply(res, hit.status, hit.type, hit.body);
   }
   // Only what reaches the provider counts against a visitor's budget.
-  if (!chainBudget.allow(`${ipOf(req)}|${sessionOf(req)}`) || !chainBudgetIp.allow(ipOf(req)) || !chainBudgetAll.allow("all")) return send(res, 429, { error: "too many requests; slow down" }, origin);
+  const refusedBy = !chainBudget.allow(`${ipOf(req)}|${sessionOf(req)}`) ? "page" : !chainBudgetIp.allow(ipOf(req)) ? "connection" : !chainBudgetAll.allow("all") ? "all visitors" : null;
+  if (refusedBy) {
+    // Which budget said no, once in a while (no address, no page id): to tell a page reading too much from a crowd on one wifi.
+    if (Date.now() - lastBudgetLog > 10_000) {
+      lastBudgetLog = Date.now();
+      console.error(`${new Date().toISOString()} chain: a read refused by the ${refusedBy} budget (${path.split("/")[0]})`);
+    }
+    return send(res, 429, { error: "too many requests; slow down" }, origin);
+  }
   if (req.method === "POST" && !submitBudget.allow(ipOf(req))) return send(res, 429, { error: "too many transactions; slow down" }, origin);
   let payload;
   if (req.method === "POST") {
@@ -252,8 +264,11 @@ async function passThrough(req, res, path, search, origin) {
     }
     payload = Buffer.concat(chunks);
   }
-  // The pool's own browser waits while the provider is busy: visitors first.
-  if (fromPool(req)) while (Date.now() < providerBusyUntil) await new Promise((r) => setTimeout(r, 2_000));
+  // Visitors first: the pool's own browser waits while the provider is busy,
+  // and goes slowly (POOL_READS_WHILE_VISITORS a minute) while visitors use it.
+  if (fromPool(req)) {
+    while (poolWaits({ now: Date.now(), busyUntil: providerBusyUntil, lastVisitorRead, allow: () => poolReads.allow("pool") })) await new Promise((r) => setTimeout(r, 2_000));
+  } else lastVisitorRead = Date.now();
   const upstream = await askProvider(
     () =>
       fetch(url, {

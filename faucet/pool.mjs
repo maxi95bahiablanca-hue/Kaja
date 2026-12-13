@@ -104,6 +104,18 @@ export function oneAtATime(start) {
   };
 }
 
+/**
+ * Whether a read of the pool's own browser waits now: visitors first. It
+ * waits while the provider is busy (it answered 429), and while a visitor
+ * read in the last two minutes it goes only as `allow()` lets it (a small
+ * budget a minute).
+ */
+export function poolWaits({ now, busyUntil, lastVisitorRead, allow }) {
+  if (now < busyUntil) return true;
+  if (now - lastVisitorRead < 120_000) return !allow();
+  return false;
+}
+
 export class Pool {
   /**
    * `dir`: where it is kept (one file, readable by the service only); none

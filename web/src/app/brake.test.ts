@@ -69,3 +69,23 @@ describe("the release countdown between readings", () => {
     expect(est).toBe(250_000 + APPLY_MS);
   });
 });
+
+describe("what the brake shows after a tap", () => {
+  it("pulled: 'pulling' until the chain shows it on, never back to off in between", async () => {
+    const { shownBrake } = await import("./brake");
+    const intent = { on: true, until: 300_000 };
+    expect(shownBrake({ working: true, target: true, chain: "off", intent, now: 1 })).toBe("starting");
+    // The operation ended (the proposal sent), the last read still from before.
+    expect(shownBrake({ working: false, target: true, chain: "off", intent, now: 40_000 })).toBe("starting");
+    expect(shownBrake({ working: false, target: true, chain: "on", intent, now: 45_000 })).toBe("on");
+    // An intent that never showed is not kept for ever.
+    expect(shownBrake({ working: false, target: true, chain: "off", intent, now: 400_000 })).toBe("off");
+  });
+  it("released: 'releasing' until the chain shows it off", async () => {
+    const { shownBrake } = await import("./brake");
+    const intent = { on: false, until: 600_000 };
+    expect(shownBrake({ working: false, target: false, chain: "on", intent, now: 1 })).toBe("releasing");
+    expect(shownBrake({ working: false, target: false, chain: "releasing", intent, now: 2 })).toBe("releasing");
+    expect(shownBrake({ working: false, target: false, chain: "off", intent, now: 3 })).toBe("off");
+  });
+});

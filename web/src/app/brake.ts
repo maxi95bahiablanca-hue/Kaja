@@ -60,3 +60,17 @@ export function nextReleaseEstimate(previous: number | undefined, computed: numb
   if (releaseSeen || previous === undefined) return computed;
   return Math.max(previous, computed);
 }
+
+/**
+ * What the brake shows: while the operation runs, what was asked; after it,
+ * what was asked until the chain shows it (`intent`, kept a few minutes: a
+ * pause is in force as soon as its proposal lands, but the next read of the
+ * chain may come before that), then the chain's own state.
+ */
+export function shownBrake(o: { working: boolean; target: boolean; chain: BrakeState; intent: { on: boolean; until: number } | null; now: number }): BrakeState {
+  if (o.working) return o.target ? "starting" : "releasing";
+  const intent = o.intent && o.now < o.intent.until ? o.intent : null;
+  if (intent?.on && (o.chain === "off" || o.chain === "pending")) return "starting";
+  if (intent && !intent.on && o.chain === "on") return "releasing";
+  return o.chain;
+}

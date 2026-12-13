@@ -15,4 +15,12 @@ describe("the activity in the language on screen", () => {
     expect(en[2]).toBe(list[2]);
     expect(relabel(en, "es")[0]).toMatchObject({ title: TEXT.es.home.brakeOff, who: TEXT.es.you });
   });
+
+  it("a manager's payment 'reported by the manager' is said in the language on screen; the manager's own words stay", () => {
+    const paid: Activity = { id: "m", at: 0, kind: "pay", title: "Distribuidora Sur", note: `${TEXT.es.approvals.reported} · Compra de mercadería`, status: "done" };
+    const en = relabel([paid], "en")[0]!;
+    expect(en.note).toBe(`${TEXT.en.approvals.reported} · Compra de mercadería`);
+    expect(relabel([en], "es")[0]!.note).toBe(paid.note);
+    expect(relabel([{ ...paid, note: TEXT.es.approvals.reported }], "en")[0]!.note).toBe(TEXT.en.approvals.reported);
+  });
 });

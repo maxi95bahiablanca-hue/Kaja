@@ -121,8 +121,8 @@ const PAGE_SESSION = Math.random().toString(36).slice(2, 12);
 
 function makeProvider() {
   if (usesBlockfrost) {
-    // Two retries at most on a 429 (the service says when), then an error: never a silent empty answer.
-    const provider = blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "", { maxRetries: 2 });
+    // Three retries at most on a 429 (the service says when), then an error: never a silent empty answer.
+    const provider = blockfrostProvider(CHAIN_URL.startsWith("/") ? `${window.location.origin}${CHAIN_URL}` : CHAIN_URL, "", { maxRetries: 3 });
     // This page's own budget at the site's service (see faucet/server.mjs), and a pace of its own below it.
     const http = (provider as unknown as { _axiosInstance?: { defaults: { headers: { common: Record<string, string> } }; interceptors: { request: { use: (f: (c: unknown) => Promise<unknown>) => void } } } })._axiosInstance;
     if (http && CHAIN_URL.startsWith("/")) http.defaults.headers.common["x-kaja-session"] = PAGE_SESSION;
@@ -721,14 +721,22 @@ export class KajaApp {
       const deadline = Date.now() + 10 * 60_000;
       for (;;) {
         // Applied meanwhile (by the background apply of a pull, or elsewhere): nothing left to do.
-        const current = await brake.read();
+        // A read the provider refuses (busy) is tried again later, not the end of the operation.
+        let current: Awaited<ReturnType<typeof brake.read>>;
+        try {
+          current = await brake.read();
+        } catch (error) {
+          if (!isTransient(String((error as Error)?.message ?? error)) || Date.now() > deadline) throw error;
+          await pause(10_000);
+          continue;
+        }
         if (!current.pending || current.pending.applyAfter !== applyAfter) return;
-        const t = await this.tipTime();
+        const t = await this.tipTime().catch(() => 0);
         // A little after the instant, so the node's clock has passed it too.
         if (t >= applyAfter + 20_000) {
           try {
             await this.exclusive(0n, async () => {
-              const again = await brake.read();
+              const again = await this.retry(() => brake.read(), 5);
               if (!again.pending || again.pending.applyAfter !== applyAfter) return;
               await this.send(await brake.apply(await this.tipTime()), onStep);
             });
@@ -742,10 +750,10 @@ export class KajaApp {
         await pause(10_000);
       }
     };
-    let state = await brake.read();
+    let state = await this.retry(() => brake.read(), 5);
     if (state.pending) {
       await applyWhenReady(state.pending.applyAfter, step);
-      for (let n = 0; n < 20 && (state = await brake.read()).pending; n++) await pause(5_000);
+      for (let n = 0; n < 20 && (state = await this.retry(() => brake.read(), 5)).pending; n++) await pause(5_000);
     }
     if (state.paused === on) return;
     const proposed = await this.exclusive(5_000_000n, async () => {

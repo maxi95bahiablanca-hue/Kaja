@@ -20,9 +20,18 @@ export function relabel(list: Activity[], lang: Lang): Activity[] {
     }
     return s;
   };
+  // A note that starts with a fixed label (a manager's payment "reported by the manager"): the label in `lang`, the rest as written.
+  const label = TEXT[lang].approvals.reported;
+  const others = (["es", "en"] as Lang[]).filter((l) => l !== lang).map((l) => TEXT[l].approvals.reported);
+  const swapNote = (n?: string) => {
+    if (n === undefined) return n;
+    for (const o of others) if (n === o || n.startsWith(`${o} · `)) return label + n.slice(o.length);
+    return n;
+  };
   return list.map((a) => {
     const title = swap(a.title)!;
     const who = swap(a.who);
-    return title === a.title && who === a.who ? a : { ...a, title, who };
+    const note = swapNote(a.note);
+    return title === a.title && who === a.who && note === a.note ? a : { ...a, title, who, note };
   });
 }

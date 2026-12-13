@@ -22,4 +22,18 @@ describe("asking the faucet", () => {
     expect(error.kajaCode).toBe("faucet");
     expect(error.status).toBe(429);
   });
+
+  it("a top-up asked for too soon after the last one: waited for, then asked once more (the operation does not fail)", async () => {
+    let n = 0;
+    const waits: number[] = [];
+    const tx = await askFaucet(
+      async () => (n++ === 0 ? reply(429, { error: "one top-up every 2 minutes: try again in 2 min" }) : reply(200, { txHash: "cc" })),
+      "/grifo",
+      "addr_test1x",
+      true,
+      async (ms) => waits.push(ms),
+    );
+    expect(tx).toBe("cc");
+    expect(waits).toEqual([122_000]);
+  });
 });
