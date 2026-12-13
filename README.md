@@ -25,6 +25,9 @@ being able to do anything else with the money.
   reload comes back to it. When none is ready, one is prepared in a couple of
   minutes. To enter with your own wallet instead: More, then Enter with a
   wallet.
+- Demo video (2 min): https://kaja.metaboss.com.ar/kaja-demo.mp4
+- Pitch: https://kaja.metaboss.com.ar/pitch/ (the slides on the web), and as a
+  PDF: [`docs/Kaja-pitch.pdf`](docs/Kaja-pitch.pdf).
 
 **Pitch** (who pays, how Kaja earns, measured costs, path to mainnet), in
 Spanish and English: [`docs/PITCH.md`](docs/PITCH.md).
@@ -191,7 +194,7 @@ with Google through UTXOS; until then the button does not show).
 
 ```bash
 just build          # or the app alone: just -f web/Justfile build
-# output: web/dist/  (index.html, app.html, assets/, shots/, demo/ (leads to app.html); no server code, no secrets)
+# output: web/dist/  (index.html, app.html, assets/, shots/, demo/ (leads to app.html), pitch/ (the slides), kaja-demo.mp4; no server code, no secrets)
 ```
 
 A host that has only Node 22 (no Aiken, no `just`) builds it from the

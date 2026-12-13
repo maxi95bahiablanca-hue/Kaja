@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Kaja: the business cash box in dollars, on Cardano. Managers pay suppliers inside rules the network enforces.">
+<meta name="theme-color" content="#FAFAF8">
+<title>Kaja · Pitch</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap">
+<link rel="stylesheet" href="deck.css">
+<script src="deck.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/" aria-label="Kaja home"><span class="mark"><i></i></span>Kaja</a>
+  <nav class="links" aria-label="Links">
+    <a class="btn primary" href="/app.html">Try the app</a>
+    <a class="btn" href="/kaja-demo.mp4">Demo video</a>
+    <a class="btn hide-s" href="https://github.com/maxi95bahiablanca-hue/Kaja">Code</a>
+  </nav>
+</header>
+
+<main class="deck" id="deck" aria-live="polite">
+<div class="track" id="track">
+
+<!-- 1 Hook -->
+<section class="slide" aria-label="1 of 11: Kaja">
+  <div class="canvas">
+    <div class="split hero">
+      <div class="col">
+        <div class="logo"><span class="mark big"><i></i></span><span>Kaja</span></div>
+        <h1>The business cash box in dollars, on&nbsp;Cardano.</h1>
+        <p class="lead">Managers pay suppliers on their own, inside rules the network enforces. The owner sees every payment and can stop everything with one tap.</p>
+        <div class="pills"><span class="pill">Live on preprod</span><span class="pill">Cardano DevX Hackathon · Dec 2026</span></div>
+        <div class="cta">
+          <a class="btn primary lg" href="/app.html">Try the live app</a>
+          <a class="btn lg" href="/kaja-demo.mp4">Watch the 2-min demo</a>
+          <a class="btn lg" href="https://github.com/maxi95bahiablanca-hue/Kaja">Source code</a>
+        </div>
+      </div>
+      <figure class="phone w290"><video muted loop playsinline preload="none" poster="clips/owner.webp"><source src="clips/owner.webm" type="video/webm"><source src="clips/owner.mp4" type="video/mp4"></video></figure>
+    </div>
+  </div>
+</section>
+
+<!-- 2 Problem -->
+<section class="slide" aria-label="2 of 11: The problem">
+  <div class="canvas">
+    <div class="kicker">The problem</div>
+    <h2>Owners hand day-to-day payments to managers, and lose control.</h2>
+    <p class="lead">A business that runs on dollars has managers who pay suppliers: the distributor, the rent, the bakery. When the owner is away, there are only two options.</p>
+    <div class="grid2 mt40">
+      <div class="card pad28"><div class="over">OPTION 1</div><h3 class="h24">Make every payment yourself</h3><p>The owner becomes the bottleneck. Suppliers wait, and the shop waits with them.</p></div>
+      <div class="card pad28"><div class="over">OPTION 2</div><h3 class="h24">Hand over the bank login or the cash</h3><p>Trust is the only limit. Cash, transfers and receipts drift apart, and when something goes wrong the owner finds out late.</p></div>
+    </div>
+    <p class="note mt34"><span class="dot"></span>We see it every week in Argentina, where many small businesses keep their money and pay suppliers in dollars, and owners with several branches run each one through a manager.</p>
+  </div>
+</section>
+
+<!-- 3 Solution -->
+<section class="slide" aria-label="3 of 11: The solution">
+  <div class="canvas">
+    <div class="split top">
+      <div class="col grow">
+        <div class="kicker">The solution</div>
+        <h2>One cash box. A pocket for each manager.</h2>
+        <p class="lead">Each pocket spends only inside the owner's rules. The rules are enforced on-chain, not by trust.</p>
+        <div class="grid2 tight mt30">
+          <div class="card"><h3>Daily cap</h3><p>A manager cannot spend more per day than the owner set.</p></div>
+          <div class="card"><h3>Approved suppliers only</h3><p>Payments to anyone else are refused.</p></div>
+          <div class="card"><h3>Owner approval</h3><p>Over the cap? The manager asks; the owner approves or rejects from the phone.</p></div>
+          <div class="card"><h3>Emergency brake</h3><p>One tap and no manager can pay anything.</p></div>
+        </div>
+        <p class="note mt20"><span class="dot"></span>Non-custodial: Kaja never holds the money. The owner can close a pocket and take everything back in one operation.</p>
+      </div>
+      <figure class="phone w240"><video muted loop playsinline preload="none" poster="clips/approve.webp"><source src="clips/approve.webm" type="video/webm"><source src="clips/approve.mp4" type="video/mp4"></video><figcaption>A request over the cap, approved from the phone</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<!-- 4 How it works -->
+<section class="slide" aria-label="4 of 11: How it works">
+  <div class="canvas">
+    <div class="kicker">How it works</div>
+    <h2 class="h36">From zero to a manager paying, on a phone.</h2>
+    <div class="steps">
+      <div class="step"><figure class="phone"><video muted loop playsinline preload="none" poster="clips/entry.webp"><source src="clips/entry.webm" type="video/webm"><source src="clips/entry.mp4" type="video/mp4"></video></figure>
+        <p><b>1 · Enter.</b> No account. The cash box opens with 1,000 test dollars.</p></div>
+      <div class="step"><figure class="phone"><video muted loop playsinline preload="none" poster="clips/pay.webp"><source src="clips/pay.webm" type="video/webm"><source src="clips/pay.mp4" type="video/mp4"></video></figure>
+        <p><b>2 · Pay.</b> Pick a supplier, add a note. Every movement shows who paid.</p></div>
+      <div class="step"><figure class="phone"><video muted loop playsinline preload="none" poster="clips/team.webp"><source src="clips/team.webm" type="video/webm"><source src="clips/team.mp4" type="video/mp4"></video></figure>
+        <p><b>3 · Add a manager.</b> Match a 4-digit code, give them a pocket with a daily cap.</p></div>
+      <div class="step"><figure class="phone"><video muted loop playsinline preload="none" poster="clips/manager.webp"><source src="clips/manager.webm" type="video/webm"><source src="clips/manager.mp4" type="video/mp4"></video></figure>
+        <p><b>4 · Manager pays.</b> Within the cap, alone. Over it, they send a request.</p></div>
+      <div class="step"><figure class="phone"><video muted loop playsinline preload="none" poster="clips/brake.webp"><source src="clips/brake.webm" type="video/webm"><source src="clips/brake.mp4" type="video/mp4"></video></figure>
+        <p><b>5 · Approve or brake.</b> The owner approves from the panel, or stops everyone.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 5 Schedule + link -->
+<section class="slide" aria-label="5 of 11: Beyond managers">
+  <div class="canvas">
+    <div class="kicker">Beyond managers</div>
+    <h2>Payments that run themselves, and pay anyone.</h2>
+    <div class="beyond">
+      <div class="feat">
+        <figure class="phone w190"><video muted loop playsinline preload="none" poster="clips/agenda.webp"><source src="clips/agenda.webm" type="video/webm"><source src="clips/agenda.mp4" type="video/mp4"></video></figure>
+        <div><h3 class="h21">Scheduled payments</h3>
+          <p>Rent, wages and regular suppliers are paid on their date: once, weekly or monthly.</p>
+          <p class="mt10">The money is set aside and can only reach the person the owner chose. The owner can cancel anytime.</p></div>
+      </div>
+      <div class="feat">
+        <figure class="phone w190"><video muted loop playsinline preload="none" poster="clips/link.webp"><source src="clips/link.webm" type="video/webm"><source src="clips/link.mp4" type="video/mp4"></video></figure>
+        <figure class="phone w190"><video muted loop playsinline preload="none" poster="clips/claim.webp"><source src="clips/claim.webm" type="video/webm"><source src="clips/claim.mp4" type="video/mp4"></video></figure>
+        <div><h3 class="h21">Pay by link</h3>
+          <p>Pay someone who has no account, just a bank alias. Send a link by WhatsApp; they get it with one tap.</p>
+          <p class="mt10">No signup. The network fee comes out of the link. If nobody claims it, the money goes back to the cash box.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 Why Cardano -->
+<section class="slide" aria-label="6 of 11: Why Cardano">
+  <div class="canvas">
+    <div class="kicker">Why Cardano</div>
+    <h2>The rules live in validators. A payment that breaks them can't even be signed.</h2>
+    <div class="grid2 wide mt36">
+      <div class="stack20">
+        <div><h3 class="h19"><span class="dot"></span>Enforced by the network</h3><p class="ind">Cap, supplier list, brake and subscription are checked by on-chain scripts. Outside the rules, no valid transaction exists.</p></div>
+        <div><h3 class="h19"><span class="dot"></span>Built on ContractsLibrary</h3><p class="ind">The cash box and each pocket are library Smart Wallets with delegated rules. Signers, the brake and prices live in library Settings.</p></div>
+        <div><h3 class="h19"><span class="dot"></span>Native dollars</h3><p class="ind">The cap is counted on the stablecoin itself. The currency is a parameter: test dollars today, a real one tomorrow.</p></div>
+      </div>
+      <div>
+        <div class="over">NETWORK FEE PER OPERATION, MEASURED</div>
+        <table>
+          <tr><td>Manager pays from a pocket (all rules, one script)</td><td class="num">0.50 ADA</td></tr>
+          <tr><td>Owner pays from the cash box</td><td class="num">0.50 ADA</td></tr>
+          <tr><td>Send by link</td><td class="num">0.51 ADA</td></tr>
+          <tr><td>Receive a link (paid by the link)</td><td class="num">0.18 ADA</td></tr>
+          <tr><td>Take a link back to the cash box</td><td class="num">0.41 ADA</td></tr>
+        </table>
+        <p class="small mt14">Joining a pocket's five rules into one script cut a manager's payment from 0.75–0.78 to 0.50–0.51 ADA. Measured on preprod or a local devnet with preprod's fee parameters.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 7 Security -->
+<section class="slide" aria-label="7 of 11: Security and quality">
+  <div class="canvas">
+    <div class="kicker">Security and quality</div>
+    <h2>Every rule is tested, and every test is proven able to fail.</h2>
+    <div class="grid3 mt40">
+      <div class="card pad28"><div class="big">326</div><p class="mt14"><b>On-chain tests</b> in 10 suites: what must pass, what must fail, properties and attack cases.</p></div>
+      <div class="card pad28"><div class="big">173<span class="of">/173</span></div><p class="mt14"><b>Mutants caught.</b> Each condition of each rule is broken in turn; the test that guards it must fail.</p></div>
+      <div class="card pad28"><div class="big">4<span class="of">/4</span></div><p class="mt14"><b>Real findings fixed</b> from two attacker's-eye reviews, the second one independent. One high, three medium.</p></div>
+    </div>
+    <div class="stack10 mt30">
+      <p class="note"><span class="dot"></span>End-to-end tests on a local devnet, and a whole shop run on preprod: payments, the chain's refusals, brake, link, schedule, subscription.</p>
+      <p class="note"><span class="dot"></span>Threat model and full specification in the repo. Testnet only today: an external audit comes before real money.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 8 Business model -->
+<section class="slide" aria-label="8 of 11: Business model">
+  <div class="canvas">
+    <div class="kicker">Business model</div>
+    <h2>One subscription per cash box. No cut of payments.</h2>
+    <div class="grid2 biz mt34">
+      <div class="card pad32">
+        <div class="price"><span class="big">10 USD</span><span class="per">/ month</span></div>
+        <p class="mt8"><b class="acc">First month free.</b></p>
+        <div class="rule"></div>
+        <div class="price"><span class="mid">+5 USD</span></div>
+        <p class="mt6">for every 6,000 USD the cash box loads into pockets in the month.</p>
+        <p class="small mt20">Loaded in a month: 4,000 → 10 USD · 6,000 → 15 · 12,000 → 20</p>
+      </div>
+      <div class="stack18">
+        <div><h3 class="h18"><span class="dot"></span>Charged automatically, on-chain</h3><p class="ind">Paid from the cash box itself. No card, no plan to choose.</p></div>
+        <div><h3 class="h18"><span class="dot"></span>7 days of grace</h3><p class="ind">Managers keep paying for 7 days, then stop until the owner pays. The owner is never blocked.</p></div>
+        <div><h3 class="h18"><span class="dot"></span>30 days' notice</h3><p class="ind">Prices live on-chain in a ContractsLibrary Settings. Any change shows 30 days ahead, under ceilings fixed in each cash box.</p></div>
+        <div><h3 class="h18"><span class="dot"></span>Already collecting on preprod</h3><p class="ind">The demo shop paid 15 tUSD: a month ahead (10) and the 6,000 step (5), taken by the same top-up that crossed it.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 9 Market & GTM -->
+<section class="slide" aria-label="9 of 11: Market and go-to-market">
+  <div class="canvas">
+    <div class="kicker">Market and go-to-market</div>
+    <h2>First customers: businesses that already run on our software.</h2>
+    <div class="grid2 mt32">
+      <div class="card pad26"><h3>Who pays</h3><p>The owner. We start with shops already using ChefBoss, our ordering and operations system: a pizza chain with branches in three Argentine cities, where owners already run each branch through a manager.</p></div>
+      <div class="card pad26"><h3>Why now</h3><p>AlphaGrowth's DeFi audit scores Cardano 51.3/100, with Multisig &amp; treasury at 43.8 and Wallets at 50.0, and suggests business smart accounts. A digital dollar is ready: USDCx is live on Cardano mainnet since 27 Feb 2026.</p></div>
+    </div>
+    <div class="timeline mt38">
+      <div><i class="on"></i><p><b>Preprod, today</b><br>Live app; a whole shop run end to end.</p></div>
+      <div><i></i><p><b>Mainnet pilot</b><br>With the first shops, under low caps.</p></div>
+      <div><i></i><p><b>Real stablecoin</b><br>USDCx or USDM: the currency is already a parameter.</p></div>
+      <div><i></i><p><b>Local exchange partners</b><br>Pesos in and out of the cash box.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 10 Roadmap -->
+<section class="slide" aria-label="10 of 11: Roadmap">
+  <div class="canvas">
+    <div class="kicker">Roadmap</div>
+    <h2>What works today, and what comes next.</h2>
+    <div class="grid2 wide mt36">
+      <div>
+        <div class="over acc">BUILT AND RUNNING ON PREPROD</div>
+        <ul class="list">
+          <li><span class="dot"></span>Cash box and pockets on ContractsLibrary Smart Wallets</li>
+          <li><span class="dot"></span>Cap, supplier list, brake and subscription in one script</li>
+          <li><span class="dot"></span>Owner approvals for requests over the cap</li>
+          <li><span class="dot"></span>Scheduled payments and pay by link</li>
+          <li><span class="dot"></span>On-chain subscription with prices in Settings</li>
+          <li><span class="dot"></span>Mobile web app for owner and manager</li>
+        </ul>
+      </div>
+      <div>
+        <div class="over">NEXT</div>
+        <ul class="list">
+          <li><span class="dot hollow"></span>External audit of the contracts before real money</li>
+          <li><span class="dot hollow"></span>Swap the test dollar for USDCx; same rules</li>
+          <li><span class="dot hollow"></span>Change a pocket's manager or rules after it is made</li>
+          <li><span class="dot hollow"></span>Rule upgrades via ContractsLibrary's UpdatePermissions</li>
+          <li><span class="dot hollow"></span>Prices in a protocol-operated Settings, same 30-day notice</li>
+          <li><span class="dot hollow"></span>Peso prices, once a peso stablecoin exists on Cardano</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 11 Try it -->
+<section class="slide" aria-label="11 of 11: Try it">
+  <div class="canvas">
+    <div class="split end">
+      <div class="col">
+        <div class="kicker">Try it</div>
+        <h1 class="h56">Open a cash box<br>in seconds.</h1>
+        <p class="lead">No account and no wallet needed. Test network, test dollars.</p>
+        <div class="lrows">
+          <a class="lrow" href="/app.html"><span class="k">APP</span><span class="v">kaja.metaboss.com.ar/app.html</span></a>
+          <a class="lrow" href="/kaja-demo.mp4"><span class="k">VIDEO</span><span class="v">kaja.metaboss.com.ar/kaja-demo.mp4</span></a>
+          <a class="lrow" href="/pitch/"><span class="k">SLIDES</span><span class="v">kaja.metaboss.com.ar/pitch</span></a>
+          <a class="lrow" href="https://github.com/maxi95bahiablanca-hue/Kaja"><span class="k">CODE</span><span class="v ink">github.com/maxi95bahiablanca-hue/Kaja</span></a>
+        </div>
+      </div>
+      <div class="qgrid">
+        <a class="qcard" href="/app.html"><img src="img/qr-app.svg" alt="QR code to the app"><span>Open the app</span></a>
+        <a class="qcard" href="/kaja-demo.mp4"><img src="img/qr-video.svg" alt="QR code to the demo video"><span>Watch the demo</span></a>
+        <a class="qcard" href="/pitch/"><img src="img/qr-pitch.svg" alt="QR code to this presentation"><span>Web presentation</span></a>
+        <a class="qcard" href="https://github.com/maxi95bahiablanca-hue/Kaja"><img src="img/qr-repo.svg" alt="QR code to the source code"><span>Source code</span></a>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</main>
+
+<footer class="nav" aria-label="Slide navigation">
+  <button class="arrow" id="prev" type="button" aria-label="Previous slide">&#8592;</button>
+  <div class="progress"><div class="fill" id="fill"></div></div>
+  <span class="count" id="count">1 / 11</span>
+  <button class="arrow" id="next" type="button" aria-label="Next slide">&#8594;</button>
+</footer>
+</body>
+</html>
