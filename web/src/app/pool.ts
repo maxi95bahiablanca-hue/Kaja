@@ -11,6 +11,20 @@ const SHOP_PREFIX = "kaja.app.shop.v3.";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
+const DRAFT = "kaja.app.draft.v1";
+
+/**
+ * Leave behind a business this browser never finished preparing (its test
+ * wallet, its draft, the session): the next visit starts as a new visitor's
+ * (a business from the pool, or a new one). Test money only; the old words are
+ * kept aside, unused, so nothing is lost for good.
+ */
+export function leaveUnfinished(store: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): void {
+  const words = store.getItem(OWNER_KEY);
+  if (words) store.setItem(`${OWNER_KEY}.left.${Date.now().toString(36)}`, words);
+  for (const k of [OWNER_KEY, DRAFT, SESSION, CLAIM]) store.removeItem(k);
+}
+
 /**
  * Whether this is a first visit that should go in on its own: no session to
  * come back to and no wallet made here before (someone who signed out sees

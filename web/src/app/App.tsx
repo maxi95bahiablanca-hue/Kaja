@@ -11,7 +11,7 @@ import { brakeTarget as tapTarget, clock, nextReleaseEstimate, releaseReadyAt, s
 import { relabel } from "./relabel";
 import { linkGoneForSure, payingStuck, settle, settledElsewhere, unsettledFor, unsettledLike } from "./pending";
 import { contactChanges, contactName, isKeyAddress, shortAddress } from "./address";
-import { claimPrepared, firstVisit } from "./pool";
+import { claimPrepared, firstVisit, leaveUnfinished } from "./pool";
 import { prepStuck } from "./prep";
 import { GoogleMark, Icon } from "./icons";
 import { looksLikeBankAlias, type PayLink, payLinkFromHash, payLinkUrl } from "./paylink";
@@ -783,7 +783,26 @@ export function App() {
         }}
         toast={toast}
         setToast={setToast}
-        onSignOut={signOut}
+        // Leaving a business never finished: a test wallet of this browser is left behind, so coming back is a new visitor's.
+        onSignOut={() => {
+          if (kaja.kind !== "browser") return signOut();
+          leaveUnfinished();
+          window.location.assign("/app.html");
+        }}
+        onReadyOne={
+          kaja.kind !== "browser" || !FAUCET_URL
+            ? undefined
+            : async () => {
+                // One already prepared, from the pool, in place of this one (left behind).
+                if (!window.confirm(t.onboarding.readyOneConfirm)) return;
+                const taken = await claimPrepared(FAUCET_URL, undefined, undefined, { contacts: keptContacts.current, ownerKept: kaja.ownerKept }).catch(() => false);
+                if (taken) {
+                  window.location.reload();
+                  return;
+                }
+                setToast(t.onboarding.noneReady);
+              }
+        }
       />
     );
 
@@ -1453,6 +1472,8 @@ function Preparing(p: {
   toast: string | null;
   setToast: (s: string | null) => void;
   onSignOut: () => void;
+  /** A browser wallet: start with a business already prepared instead (when the pool has one). */
+  onReadyOne?: () => void;
   explain: (error: unknown) => string;
 }) {
   const { t, kaja } = p;
@@ -1465,6 +1486,8 @@ function Preparing(p: {
   // A step forward (a stage, a transaction): when none comes for too long, it is said, with a retry
   // that reloads the page (what runs stops; the opening continues where it stopped).
   const lastProgress = useRef(Date.now());
+  /** Failures in a row: from the second, a business already prepared is offered first. */
+  const [failures, setFailures] = useState(0);
   const [stuck, setStuck] = useState(false);
   useEffect(() => {
     lastProgress.current = Date.now();
@@ -1492,6 +1515,7 @@ function Preparing(p: {
       if (low) {
         if (why) p.setToast(p.explain(why));
         setFailed(true);
+        setFailures((n) => n + 1);
         return;
       }
     }
@@ -1500,6 +1524,7 @@ function Preparing(p: {
       .catch(() => undefined);
     if (!shop) {
       setFailed(true);
+      setFailures((n) => n + 1);
       return;
     }
     p.onOpened({ ...shop, name: readName(kaja.keyHash) || t.onboarding.defaultName });
@@ -1530,9 +1555,13 @@ function Preparing(p: {
               <div className="t">{failed ? t.onboarding.failed : stuck ? t.onboarding.stuck : t.onboarding.preparing}</div>
               <div className="s wrap">{failed ? (p.toast ?? t.onboarding.failedText) : stuck ? t.onboarding.stuckText : `${t.onboarding.stage[shown - 1]} · ${shown} ${t.onboarding.of} ${total} · ${t.onboarding.eta}`}</div>
             </div>
-            {failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
+            {failed && <button className={`btn${failures >= 2 && p.onReadyOne ? "" : " accent"} sm`} style={{ width: "auto" }} onClick={() => void run()}>{t.onboarding.retry}</button>}
             {stuck && !failed && <button className="btn accent sm" style={{ width: "auto" }} onClick={() => window.location.reload()}>{t.onboarding.retry}</button>}
           </div>
+          {/* Another way out: a business already prepared, as a new visitor gets (first, after two failures). */}
+          {(failed || stuck) && p.onReadyOne && (
+            <button className={`btn${failures >= 2 ? " accent" : ""}`} style={{ marginTop: 10 }} onClick={p.onReadyOne}>{t.onboarding.readyOne}</button>
+          )}
           {!failed && !stuck && <div className="meter"><span style={{ transform: `scaleX(${(shown - 0.5) / total})` }} /></div>}
         </div>
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { claimPrepared, firstVisit } from "./pool";
+import { claimPrepared, firstVisit, leaveUnfinished } from "./pool";
 
 const memory = (init: Record<string, string> = {}) => {
   const m = new Map(Object.entries(init));
@@ -82,5 +82,15 @@ describe("opening the app in a new browser", () => {
     );
     expect(result).toBe("changed");
     expect(store.m.get("kaja.demo-owner.v1")).toBe('["other-tab"]');
+  });
+
+  it("leaving a business never finished: the next visit is a new visitor's (the old words kept aside, unused)", () => {
+    const m = new Map<string, string>(Object.entries({ "kaja.demo-owner.v1": '["stuck"]', "kaja.app.draft.v1": "{}", "kaja.app.session.v1": '{"kind":"browser"}', "kaja.app.claim.v1": "c", "kaja.lang.v1": "es" }));
+    const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    leaveUnfinished(store);
+    expect(firstVisit({ join: false, claim: false }, store, "")).toBe(true);
+    expect([...m.keys()].filter((k) => k.startsWith("kaja.demo-owner.v1.left.")).map((k) => m.get(k))).toEqual(['["stuck"]']);
+    expect(m.get("kaja.lang.v1")).toBe("es");
+    expect(m.has("kaja.app.draft.v1")).toBe(false);
   });
 });
